@@ -1,0 +1,17 @@
+{
+    "name": "canvas-plugin-ecommerce-suite",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "description": "ComfyUI 电商套图设计入口插件 (适配 ComfyUI-EcommerceSkill 0.3.1)",
+    "scripts": {
+        "build": "node build.mjs",
+        "dev": "node build.mjs --watch",
+        "typecheck": "tsc --noEmit"
+    },
+    "devDependencies": {
+        "@xhcy-canvas/plugin-sdk": "file:../sdk",
+        "@types/react": "19.1.12",
+        "typescript": "^5"
+    }
+}

@@ -1,0 +1,6 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- 占位图标：换成自己的品牌 logo 时直接覆盖本文件即可，文件名保持 logo.svg。 -->
+  <rect x="8" y="8" width="48" height="48" rx="12" stroke="currentColor" stroke-width="4" />
+  <circle cx="23" cy="23" r="5" fill="currentColor" />
+  <path d="M10 45L23 32L36 43L46 34L54 40" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

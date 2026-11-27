@@ -1,0 +1,455 @@
+.ec-node {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    width: 100%;
+    padding: 12px;
+    box-sizing: border-box;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    gap: 8px;
+    overflow: hidden;
+}
+
+.ec-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+    cursor: grab;
+}
+
+.ec-title {
+    font-weight: 600;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ec-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.ec-badge-ok {
+    background: rgba(16, 185, 129, 0.16);
+    color: #10b981;
+}
+
+.ec-badge-warn {
+    background: rgba(245, 158, 11, 0.16);
+    color: #f59e0b;
+}
+
+.ec-badge-err {
+    background: rgba(239, 68, 68, 0.16);
+    color: #ef4444;
+}
+
+.ec-badge-info {
+    background: rgba(59, 130, 246, 0.16);
+    color: #3b82f6;
+}
+
+.ec-scroll {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-right: 4px;
+}
+
+.ec-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.ec-label {
+    font-size: 11px;
+    font-weight: 500;
+    opacity: 0.8;
+    display: flex;
+    justify-content: space-between;
+}
+
+.ec-input,
+.ec-select,
+.ec-textarea {
+    width: 100%;
+    box-sizing: border-box;
+    border-radius: 6px;
+    border: 1px solid rgba(128, 128, 128, 0.3);
+    background: rgba(128, 128, 128, 0.08);
+    color: inherit;
+    padding: 5px 8px;
+    font-size: 12px;
+    outline: none;
+    font-family: inherit;
+}
+
+.ec-input:focus,
+.ec-select:focus,
+.ec-textarea:focus {
+    border-color: #3b82f6;
+}
+
+.ec-textarea {
+    resize: vertical;
+    min-height: 48px;
+    line-height: 1.4;
+}
+
+.ec-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.ec-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(128, 128, 128, 0.3);
+    background: rgba(128, 128, 128, 0.12);
+    color: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 0.15s, background 0.15s;
+}
+
+.ec-btn:hover:not(:disabled) {
+    background: rgba(128, 128, 128, 0.22);
+}
+
+.ec-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.ec-btn-primary {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #fff;
+}
+
+.ec-btn-primary:hover:not(:disabled) {
+    background: #1d4ed8;
+}
+
+.ec-btn-danger {
+    background: rgba(239, 68, 68, 0.15);
+    border-color: rgba(239, 68, 68, 0.4);
+    color: #ef4444;
+}
+
+.ec-img-box {
+    position: relative;
+    border: 1px dashed rgba(128, 128, 128, 0.35);
+    border-radius: 8px;
+    min-height: 90px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0.04);
+}
+
+.ec-img-preview {
+    width: 100%;
+    max-height: 220px;
+    object-fit: contain;
+    display: block;
+}
+
+.ec-alert {
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 1.4;
+}
+
+.ec-alert-err {
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    color: #ef4444;
+}
+
+.ec-alert-warn {
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.3);
+    color: #d97706;
+}
+
+.ec-alert-ok {
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.3);
+    color: #059669;
+}
+
+.ec-shot-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.ec-shot-item {
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    background: rgba(128, 128, 128, 0.05);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ec-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+/* 待确认提案：agent 写的方案，用户确认后才花钱 */
+.ec-proposal {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    border-radius: 8px;
+    background: rgba(245, 158, 11, 0.08);
+    font-size: 11px;
+}
+
+.ec-proposal-title {
+    font-weight: 600;
+    color: #f59e0b;
+}
+
+.ec-proposal-summary {
+    line-height: 1.5;
+    opacity: 0.92;
+    white-space: pre-wrap;
+}
+
+.ec-proposal-meta {
+    font-size: 10px;
+    opacity: 0.7;
+}
+
+/* 自动质检结果 */
+.ec-qc {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(128, 128, 128, 0.28);
+    font-size: 11px;
+}
+
+.ec-qc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-weight: 600;
+}
+
+.ec-qc-pass {
+    border-color: rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.08);
+}
+
+.ec-qc-warn,
+.ec-qc-checking {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.08);
+}
+
+.ec-qc-fail,
+.ec-qc-error {
+    border-color: rgba(239, 68, 68, 0.45);
+    background: rgba(239, 68, 68, 0.08);
+}
+
+.ec-qc-summary {
+    opacity: 0.9;
+    line-height: 1.5;
+}
+
+.ec-qc-issues {
+    margin: 0;
+    padding-left: 16px;
+    opacity: 0.88;
+    line-height: 1.5;
+}
+
+/* 详情页：单屏编辑块 */
+.ec-dp-screen {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 8px;
+    border: 1px solid rgba(128, 128, 128, 0.24);
+    border-radius: 8px;
+    background: rgba(128, 128, 128, 0.04);
+}
+
+.ec-dp-screen-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+/* 参考图库选图网格 */
+.ec-pose-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+}
+
+.ec-pose-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid rgba(128, 128, 128, 0.25);
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+    overflow: hidden;
+}
+
+.ec-pose-cell:hover {
+    border-color: rgba(236, 72, 153, 0.8);
+}
+
+.ec-pose-cell.is-picked {
+    border-color: #ec4899;
+    box-shadow: 0 0 0 1px #ec4899 inset;
+}
+
+.ec-pose-cell img {
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    object-fit: cover;
+    border-radius: 4px;
+    display: block;
+}
+
+.ec-pose-cell span {
+    font-size: 9px;
+    line-height: 1.2;
+    opacity: 0.8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 五维质量门面板 */
+.ec-gate {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(128, 128, 128, 0.3);
+    font-size: 11px;
+}
+
+.ec-gate-pass {
+    border-color: rgba(16, 185, 129, 0.5);
+    background: rgba(16, 185, 129, 0.07);
+}
+
+.ec-gate-fail {
+    border-color: rgba(239, 68, 68, 0.5);
+    background: rgba(239, 68, 68, 0.07);
+}
+
+.ec-gate-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.ec-gate-driver {
+    opacity: 0.85;
+}
+
+.ec-gate-dims {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 2px 10px;
+}
+
+.ec-gate-dim {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.ec-gate-top3 {
+    margin: 2px 0 0;
+    padding-left: 16px;
+    opacity: 0.85;
+    line-height: 1.5;
+}
+
+.ec-gate-review {
+    margin: 0;
+    max-height: 180px;
+    overflow: auto;
+    white-space: pre-wrap;
+    font-size: 10px;
+    line-height: 1.5;
+    opacity: 0.85;
+    font-family: inherit;
+}
+
+/* 步骤条：让小白一眼知道现在在第几步 */
+.ec-steps {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    opacity: 0.72;
+}
+
+.ec-steps .is-now {
+    opacity: 1;
+    font-weight: 600;
+    color: #60a5fa;
+}
+
+.ec-steps .is-done {
+    opacity: 0.95;
+    color: #10b981;
+}
+
+.ec-steps-arrow {
+    opacity: 0.4;
+}

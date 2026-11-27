@@ -1,0 +1,20 @@
+{
+  "name": "xhcy-canvas",
+  "version": "0.1.0",
+  "description": "Use ZCode to read and operate XHCY Canvas through the local Canvas Agent MCP server.",
+  "author": {
+    "name": "xiaogangamaz-vv",
+    "url": "https://canvas.best/"
+  },
+  "homepage": "https://canvas.best/",
+  "repository": "https://github.com/xiaogangamaz-vv/xhcy-Local-Canvas",
+  "license": "MIT",
+  "keywords": ["xhcy-canvas", "canvas", "mcp", "agent"],
+  "skills": "skills",
+  "mcpServers": {
+    "xhcy-canvas": {
+      "command": "npx",
+      "args": ["-y", "@xhcy/canvas-agent@latest", "mcp"]
+    }
+  }
+}

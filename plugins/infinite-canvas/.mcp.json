@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "xhcy-canvas": {
+      "command": "npx",
+      "args": ["-y", "@xhcy/canvas-agent@latest", "mcp"],
+      "startup_timeout_sec": 20,
+      "tool_timeout_sec": 90
+    }
+  }
+}
