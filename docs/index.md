@@ -21,7 +21,7 @@
 
 ## Business
 
-- [Open-source License](/docs/business/license)
+- [License](/docs/business/license)
 - [Business Cooperation](/docs/business/business)
 
 ## Support and Security

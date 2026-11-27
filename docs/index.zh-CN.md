@@ -20,7 +20,7 @@
 
 ## 商务合作
 
-- [开源协议](/zh-CN/docs/business/license)
+- [使用许可](/zh-CN/docs/business/license)
 - [商务合作](/zh-CN/docs/business/business)
 
 ## 支持与安全

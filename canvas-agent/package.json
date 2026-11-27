@@ -1,7 +1,7 @@
 {
   "name": "@xhcy/canvas-agent",
   "version": "0.6.0",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../LICENSE",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

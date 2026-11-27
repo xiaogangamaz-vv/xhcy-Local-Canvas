@@ -2,7 +2,7 @@
   "name": "@xiaogangamaz-vv/canvas-proxy",
   "version": "0.1.0",
   "description": "Minimal local forwarding proxy that lets the XHCY Canvas web app call AI provider APIs without CORS restrictions.",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../LICENSE",
   "type": "module",
   "main": "./index.js",
   "bin": {
