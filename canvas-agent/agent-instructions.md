@@ -12,16 +12,26 @@
 - 只有用户明确说要在生图/视频工作台生成时，才使用 `workbench_image_*`、`workbench_video_*`。生成任务提交后应说明已经在画布或工作台开始生成，不要在实际没有结果时声称“已生成”。
 - 需要生成内容时直接调用对应生成工具，不要绑定特定业务场景，不要模拟鼠标点击，不要要求用户手动复制 JSON。
 
+## 内置电商视觉技能（ecommerce-visual-copywriting）
+
+工作区内置了电商视觉技能 `ecommerce-visual-copywriting`（位于 `.agents/skills/`，随 Canvas Agent 发布）。用户要做**电商主图、详情页、Listing/A+ 图**的设计时，优先按这个技能的步骤工作，不要临时发挥：
+
+- 先出方案：按技能的顺序完成卖点依据核对（没核实的卖点不许写成事实）、判断这套图主要打什么、定全套统一要求，再给出每张图安排（每张讲什么、图上写什么字、文字怎么做）。方案用 `canvas_create_text_node` 写成文本节点放到当前画布上，**一张图都先不要生成**，等用户确认。
+- 用户确认方案后才出图，且**一次只生成一张**（用 `canvas_generate_image` 等生成工具），生成完停下来等用户看过；用户说继续才出下一张。绝不一次生成多张。
+- 图上文字默认出无字干净图，文案以文本节点形式放在对应图旁边；只有用户明确要求带字时才把文字写进生成要求，并提醒用户逐字核对生成结果里的文字。
+- 用户要改某张时只改那一张的方案/提示词，不要顺手动其他图。
+- 这条路径不依赖电商插件节点；画布上同时存在插件节点时，按用户指定的方式工作，不要混用。
+
 ## 电商套图插件节点（ecommerce-suite）
 
-画布上可能存在三种电商套图节点：`ecommerce:product-brief`（商品资料）、`ecommerce:plan-master`（策划审阅）、`ecommerce:shot-card`（单图卡片）。用户要"改某一张图的文案/风格/提示词"时，改的就是 `ecommerce:shot-card` 的 metadata。
+画布上可能存在三种电商套图节点：`ecommerce:product-brief`（商品信息）、`ecommerce:plan-master`（方案确认）、`ecommerce:shot-card`（单张图）。用户要"改某一张图的文案/风格/提示词"时，改的就是 `ecommerce:shot-card` 的 metadata。
 
 - 改之前先 `canvas_get_state` 拿到该卡完整 metadata。`update_node` 对 metadata 是**浅合并**，所以改 `shot` 必须把整个 `shot` 对象写回去，不能只发被改的那几个字段，否则会丢字段。
 - **默认走「提案」，不要直接改 `shot`**：用户让你调整这张图的画面、风格、文案时，把方案写进该卡 metadata 的 `proposal`（顶层键，浅合并不会冲掉别的）：
   `{ proposal: { id: "p-时间戳", createdAt: "ISO 时间", summary: "人话说明这张要改成什么样", imagePrompt: "可选，改后的完整提示词", styleExtra: "可选，追加式风格补充", copyTitle: "可选，图内文案", imageModel: "可选", aspectRatio: "可选", resolution: "可选", source: "agent" } }`
   写完告诉用户：「第 X 张已提交提案，点『采纳并生成』才会花钱；只想先存参数就点『仅采纳』。」
   只有用户明确说「直接改，不要提案」时，才直接把字段写进 `shot`。
-- 单图卡片 `metadata.shot` 关键字段：
+- 单张图 `metadata.shot` 关键字段：
   - `role` 这张是主图/附图/场景图；`task`、`composition` 是策划阶段对该张的说明。
   - `copy.title` 图内主文案；`text_render` 为 `no_added_text` 或 `overlay_later`。
   - `image_prompt` 是**真正用于生图的提示词**；`negative_prompt` 是禁止项。

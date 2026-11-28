@@ -107,14 +107,14 @@ args = ["-y", "@xhcy/canvas-agent@latest", "mcp"]
 default_tools_approval_mode = "approve"
 ```
 
-可用工具：
+可用工具（共 34 个，以 `canvas-agent/src/canvas/schemas.ts` 的 `toolNames` 为准）：
 
-- `canvas_get_state`
-- `canvas_get_selection`
-- `canvas_export_snapshot`
-- `canvas_apply_ops`
-- `canvas_create_text_node`
-- `canvas_create_image_prompt_flow`
+- 站点与画布读取：`site_navigate`、`canvas_list_projects`、`canvas_get_state`、`canvas_get_selection`、`canvas_export_snapshot`
+- 节点操作：`canvas_apply_ops`、`canvas_create_node`、`canvas_create_attachment_nodes`、`canvas_create_text_node`、`canvas_create_text_nodes`、`canvas_create_config_node`、`canvas_update_node`、`canvas_update_node_text`、`canvas_move_nodes`、`canvas_resize_node`、`canvas_delete_nodes`、`canvas_connect_nodes`、`canvas_select_nodes`、`canvas_set_viewport`
+- 生成：`canvas_create_image_prompt_flow`、`canvas_create_generation_flow`、`canvas_generate_text`、`canvas_generate_image`、`canvas_generate_video`、`canvas_generate_audio`、`canvas_run_generation`、`generation_get_status`
+- 工作台与素材：`workbench_image_get_config`、`workbench_image_generate`、`workbench_video_get_config`、`workbench_video_generate`、`prompts_search`、`assets_list`、`assets_add`
+
+注意：MCP 工具调用经本地 Canvas Agent 的 HTTP 服务转发到已连接的画布网页。若只启动了 MCP（`mcp` 子命令）而未启动 Canvas Agent 本体，工具调用会明确报错提示先启动 Canvas Agent；Agent 已启动但网页未连接画布时，工具会返回“当前没有已连接画布”。
 
 `canvas_apply_ops` 示例：
 

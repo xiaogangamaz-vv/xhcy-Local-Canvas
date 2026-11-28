@@ -61,7 +61,7 @@ export async function generateShotImageWithCanvas(
     return image;
 }
 
-/** 用画布文本模型产出策划 JSON。 */
+/** 用画布文本模型产出方案 JSON。 */
 export async function generatePlanWithCanvas(
     ctx: CanvasNodeContext,
     params: { system: string; user: string; model?: string; onDelta?: (text: string) => void },
@@ -82,7 +82,7 @@ export type ObjectiveQc = {
     issues: string[];
 };
 
-/** 客观项质检：只算能算的（尺寸、画幅、白底占比），不猜内容。 */
+/** 客观项成图检查：只算能算的（尺寸、画幅、白底占比），不猜内容。 */
 export async function inspectImage(dataUrl: string, expectedRatio?: string): Promise<ObjectiveQc> {
     const issues: string[] = [];
     try {

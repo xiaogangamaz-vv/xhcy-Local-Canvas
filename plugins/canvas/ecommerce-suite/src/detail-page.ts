@@ -1,4 +1,4 @@
-// 详情页（长图）编排：结构策划 → 逐屏配图 → 前端合成带字屏 → 拼成长图导出。
+// 详情页（长图）编排：结构方案 → 逐屏配图 → 前端合成带字屏 → 拼成长图导出。
 // 文字一律由 canvas 绘制，不指望模型出字（模型出的字不可靠、也无法编辑）。
 import type { CanvasNodeContext } from "../../sdk/src/types";
 import { generatePlanWithCanvas, generateShotImageWithCanvas } from "./engine";
@@ -127,7 +127,7 @@ export function buildDetailStructurePrompts(params: {
     screenCount: number;
 }): { system: string; user: string } {
     const kindList = params.preset.kinds.map((item) => `- ${item.kind}：${item.hint}`).join("\n");
-    const system = `你是电商详情页策划。只输出一个 JSON 对象，不要 markdown 代码围栏，不要解释。
+    const system = `你是电商详情页方案。只输出一个 JSON 对象，不要 markdown 代码围栏，不要解释。
 
 任务：把商品资料编排成 ${params.screenCount} 屏详情页，每屏一个论点，顺序要能说服人。
 

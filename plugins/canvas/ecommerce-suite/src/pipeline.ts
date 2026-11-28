@@ -90,7 +90,7 @@ function collectPlanResult(outputs: Record<string, Record<string, unknown>>, fal
     };
 }
 
-/** 只跑策划（1 次对话费用），不提交任何生图。
+/** 只跑方案（1 次对话费用），不提交任何生图。
  *  engine=canvas 时用画布自己的文本模型 + 本地校验，完全不碰 ComfyUI；engine=comfy 时走技能包节点。 */
 export async function runPlanFromBrief(params: {
     ctx?: CanvasNodeContext;
@@ -103,9 +103,9 @@ export async function runPlanFromBrief(params: {
 
     if (brief.engine !== "comfy" && ctx) {
         const task = buildPlanningTask(brief);
-        // 一次对话同时产出「成交驱动力 + 策划」（技能 Step 2 + Step 4）
+        // 一次对话同时产出「成交驱动力 + 方案」（技能 Step 2 + Step 4）
         const prompts = buildCombinedPrompts(brief, task, brief.driver);
-        onEvent?.({ type: "status", message: "正在判断成交驱动力并生成策划（1 次对话）...", progress: 10 });
+        onEvent?.({ type: "status", message: "正在判断成交驱动力并生成方案（1 次对话）...", progress: 10 });
         const text = await generatePlanWithCanvas(ctx, {
             system: prompts.system,
             user: prompts.user,
@@ -115,9 +115,9 @@ export async function runPlanFromBrief(params: {
         let driver = combined.driver;
         let plan = combined.plan;
 
-        // 二合一偶尔只回了驱动力：用驱动力再补一次策划（多一次对话，但比没有策划好）
+        // 二合一偶尔只回了驱动力：用驱动力再补一次方案（多一次对话，但比没有方案好）
         if (!plan) {
-            onEvent?.({ type: "status", message: "补跑策划（模型只回了驱动力）...", progress: 40 });
+            onEvent?.({ type: "status", message: "补跑方案（模型只回了驱动力）...", progress: 40 });
             const retry = buildPlanOnlyPrompts(brief, task, driver);
             const text2 = await generatePlanWithCanvas(ctx, { system: retry.system, user: retry.user, model: brief.canvasTextModel });
             plan = extractPlanJson(text2);
@@ -146,7 +146,7 @@ export async function runPlanFromBrief(params: {
     return { ...collectPlanResult(res.outputs), uploadedProductImageName: uploaded };
 }
 
-/** 只校验/审阅一段已存在的策划 JSON，不调用模型、不联网。 */
+/** 只校验/确认一段已存在的方案 JSON，不调用模型、不联网。 */
 export async function reviewPlanJson(params: {
     comfyUrl: string;
     planJson: string;
@@ -155,7 +155,7 @@ export async function reviewPlanJson(params: {
 }): Promise<PlanRunResult> {
     const { planJson, brief, onEvent } = params;
     if (brief?.engine !== "comfy") {
-        onEvent?.({ type: "status", message: "正在本地校验策划 JSON...", progress: 20 });
+        onEvent?.({ type: "status", message: "正在本地校验方案 JSON...", progress: 20 });
         const plan = extractPlanJson(planJson);
         const task = brief ? buildPlanningTask(brief) : undefined;
         const problems = validatePlan(plan, task);
@@ -175,7 +175,7 @@ export async function reviewPlanJson(params: {
     return collectPlanResult(res.outputs, planJson);
 }
 
-/** 依据策划，在总控节点右侧排布 8 张（或 N 张）卡片；已存在同序号的卡片则原地更新。 */
+/** 依据方案，在总控节点右侧排布单张图；已存在同序号的单张图则原地更新。传 onlySlotIndex 时只建/更新那一张，其余单张图不动。 */
 export function buildShotCardOps(params: {
     planNodeId: string;
     planNodePosition: { x: number; y: number };
@@ -184,8 +184,9 @@ export function buildShotCardOps(params: {
     rawPlanJson: string;
     brief: ProductBriefData;
     existingByIndex?: Map<number, string>;
+    onlySlotIndex?: number;
 }): { ops: CanvasAgentOp[]; cardIdBySlot: Record<number, string> } {
-    const { planNodeId, planNodePosition, planNodeWidth, plan, rawPlanJson, brief, existingByIndex } = params;
+    const { planNodeId, planNodePosition, planNodeWidth, plan, rawPlanJson, brief, existingByIndex, onlySlotIndex } = params;
     const ops: CanvasAgentOp[] = [];
     const cardIdBySlot: Record<number, string> = {};
     const cardW = 340;
@@ -198,6 +199,7 @@ export function buildShotCardOps(params: {
 
     plan.shots.forEach((shot, i) => {
         const slotIndex = i + 1;
+        if (onlySlotIndex && slotIndex !== onlySlotIndex) return;
         const col = i % cols;
         const row = Math.floor(i / cols);
         const cardMeta: ShotCardMetadata = {
@@ -246,7 +248,11 @@ export function buildShotCardOps(params: {
     return { ops, cardIdBySlot };
 }
 
-/** 批量出图（N 次生图费用）。返回每张的结果，调用方负责写回卡片。 */
+/**
+ * 单张出图（1 次生图费用）。返回该张的结果，调用方负责写回单张图。
+ * 单张模式是硬约束：一次只允许生成 1 张，避免批量出图浪费算力；
+ * 任何调用方传多张都会直接报错，不会提交任何生图请求。
+ */
 export async function runShots(params: {
     ctx?: CanvasNodeContext;
     comfyUrl: string;
@@ -258,8 +264,11 @@ export async function runShots(params: {
     onEvent?: (evt: ComfyExecutionEvent) => void;
 }): Promise<{ outcomes: ShotOutcome[]; uploadedProductImageName?: string }> {
     const { ctx, comfyUrl, brief, planJson, slots, apiKey, shotBySlot, onEvent } = params;
+    if (slots.length !== 1) {
+        throw new Error(`单张模式：一次只能生成 1 张图（本次请求了 ${slots.length} 张，已全部拦截，未提交任何生图）。请逐张确认提示词后单张生成。`);
+    }
 
-    // 画布直连：逐张串行调用画布渠道（避免并发触发限流），不需要 ComfyUI
+    // 画布直连：只生成选中的这一张，不需要 ComfyUI
     if (brief.engine !== "comfy" && ctx) {
         const outcomes: ShotOutcome[] = [];
         let index = 0;
@@ -267,7 +276,7 @@ export async function runShots(params: {
             index += 1;
             const shot = shotBySlot?.[slotIndex];
             if (!shot) {
-                outcomes.push({ slotIndex, ok: false, error: "缺少该张的分镜数据" });
+                outcomes.push({ slotIndex, ok: false, error: "缺少该张的每张图数据" });
                 continue;
             }
             onEvent?.({ type: "progress", message: `画布直连：正在生成第 ${slotIndex} 张（${index}/${slots.length}）…`, progress: Math.round((index / slots.length) * 100) });
@@ -296,7 +305,7 @@ export async function runShots(params: {
     if (!refName && brief.productImageDataUrl) {
         refName = await uploadDataUrlToComfy(comfyUrl, brief.productImageDataUrl, "product_ref.png");
     }
-    if (!refName) throw new Error("缺少商品参考图，请先在「商品资料」节点上传商品图。");
+    if (!refName) throw new Error("缺少商品参考图，请先在「商品信息」节点上传商品图。");
     const baseRef: string = refName;
 
     const slotsPayload = await Promise.all(
@@ -336,7 +345,7 @@ export async function runShots(params: {
     return { outcomes, uploadedProductImageName: brief.productImageName ? undefined : baseRef };
 }
 
-/** 把出图结果写回卡片节点（合并到原 shot 上，保留用户改过的文案/提示词）。 */
+/** 把出图结果写回单张图节点（合并到原 shot 上，保留用户改过的文案/提示词）。 */
 export function buildShotResultOps(params: {
     cardIdBySlot: Record<number, string>;
     shotBySlot: Record<number, ShotSpec | undefined>;
@@ -377,7 +386,7 @@ export function buildShotResultOps(params: {
     return ops;
 }
 
-/** 从画布上下文里找出某类下游插件节点（用于卡片序号 → 节点 id 的映射）。 */
+/** 从画布上下文里找出某类下游插件节点（用于单张图序号 → 节点 id 的映射）。 */
 export function indexDownstreamBySlot(ctx: CanvasNodeContext, type: string): Map<number, string> {
     const map = new Map<number, string>();
     for (const node of ctx.getDownstream()) {
@@ -431,10 +440,10 @@ function parseQcText(text: string): QcResult {
             // fall through
         }
     }
-    return { verdict: "warn", summary: text.slice(0, 200) || "质检未返回可用结论", issues: [], raw };
+    return { verdict: "warn", summary: text.slice(0, 200) || "成图检查未返回可用结论", issues: [], raw };
 }
 
-/** 自动质检：1 次对话，不重新生图。 */
+/** 自动成图检查：1 次对话，不重新生图。 */
 export async function runQc(params: {
     comfyUrl: string;
     imageUrl: string;

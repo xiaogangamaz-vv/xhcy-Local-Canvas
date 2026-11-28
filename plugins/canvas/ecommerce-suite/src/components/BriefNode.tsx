@@ -2,7 +2,7 @@ import { useEffect, useState } from "../runtime-react";
 import type { CanvasNodeContext } from "../../../sdk/src/types";
 import { checkComfyHealth } from "../comfyui-client";
 import { defaultCanvasModel, listCanvasModels } from "../engine";
-import { buildShotCardOps, runPlanFromBrief } from "../pipeline";
+import { runPlanFromBrief } from "../pipeline";
 import { DRIVERS } from "../local-skill";
 import { getApiKey, getPricing, saveApiKey, savePricing, type PricingSettings } from "../settings";
 import {
@@ -133,7 +133,7 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 type: "add_node",
                 id: newId,
                 nodeType: "ecommerce:plan-master",
-                title: `策划审阅 · ${brief.productName || "未命名商品"}`,
+                title: `方案确认 · ${brief.productName || "未命名商品"}`,
                 x: ctx.node.position.x + ctx.node.width + 60,
                 y: ctx.node.position.y,
                 width: 480,
@@ -157,7 +157,7 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
         setRunning(true);
         setProgressMsg("正在连接 ComfyUI...");
         try {
-            setProgressMsg("已提交策划任务 (不调用付费生图)...");
+            setProgressMsg("已提交方案任务 (不调用付费生图)...");
             const res = await runPlanFromBrief({
                 ctx,
                 comfyUrl: brief.comfyUrl,
@@ -176,9 +176,9 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 driver: res.driver ?? null,
                 quality: res.quality ?? null,
                 status: res.ok && res.plan ? "ready" : "error",
-                statusMessage: res.ok ? "策划审阅通过，请确认后派生卡片或生成" : "策划审阅存在问题，请查看详情",
+                statusMessage: res.ok ? "方案已生成。确认没问题后，点下一步生成「每张图安排」。" : "方案存在问题，请查看上面的提示",
             });
-            setProgressMsg("策划完成，已输出到右侧审阅节点。");
+            setProgressMsg("方案完成，已输出到右侧确认节点。");
         } catch (err) {
             setErrorMsg(err instanceof Error ? err.message : String(err));
         } finally {
@@ -186,7 +186,7 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
         }
     };
 
-    // 一键：策划 → 建审阅节点 → 派生卡片 → 全套出图。中间任何一步不过审都直接停，不硬着头皮花钱。
+    // 一键：方案 → 建确认节点 → 派生单张图（到此为止，不出图）。中间任何一步不过审都直接停，不硬着头皮花钱；出图在确认/单张图节点逐张手动进行。
     const handleOneClick = async () => {
         setErrorMsg("");
         if (!brief.productName.trim()) {
@@ -203,10 +203,10 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 if (!health.ok) throw new Error(health.message);
                 if (!health.hasEcommerceSkill || !health.hasXhcyai) throw new Error(health.message);
             } else {
-                setProgressMsg("画布直连模式，开始生成策划...");
+                setProgressMsg("画布直连模式，开始生成方案...");
             }
 
-            setProgressMsg("① 正在生成策划方案...");
+            setProgressMsg("① 正在生成方案方案...");
             const planRes = await runPlanFromBrief({
                 ctx,
                 comfyUrl: brief.comfyUrl,
@@ -216,8 +216,8 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             });
             const blocking = planRes.problems.filter((p) => p.severity !== "hint");
             if (!planRes.ok || !planRes.plan || !planRes.plan.shots?.length || blocking.length) {
-                const reason = blocking.map((p) => p.message).join("；") || "策划未通过审阅";
-                throw new Error(`策划未通过，已停止：${reason}`);
+                const reason = blocking.map((p) => p.message).join("；") || "方案未通过确认";
+                throw new Error(`方案未通过，已停止：${reason}`);
             }
 
             const planBrief: ProductBriefData = {
@@ -239,24 +239,15 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 driver: planRes.driver ?? null,
                 quality: planRes.quality ?? null,
                 status: "ready",
-                statusMessage: "策划已就绪。请先逐张确认提示词/风格，再决定出哪几张",
+                statusMessage: "方案已就绪。先看卖点依据、全套统一要求和出图前检查，确认后点下一步生成「每张图安排」。",
             };
-            const { ops: cardOps } = buildShotCardOps({
-                planNodeId,
-                planNodePosition: { x: planX, y: planY },
-                planNodeWidth: 480,
-                plan: planRes.plan,
-                rawPlanJson: planRes.rawPlanJson,
-                brief: planBrief,
-            });
-
-            setProgressMsg(`② 策划通过，正在建 ${planRes.plan.shots.length} 张卡片...`);
+            setProgressMsg("② 方案通过，正在生成右侧「方案确认」节点...");
             ctx.applyOps([
                 {
                     type: "add_node",
                     id: planNodeId,
                     nodeType: "ecommerce:plan-master",
-                    title: `策划审阅 · ${brief.productName || "未命名商品"}`,
+                    title: `方案确认 · ${brief.productName || "未命名商品"}`,
                     x: planX,
                     y: planY,
                     width: 480,
@@ -264,12 +255,11 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     metadata: planMeta as unknown as Record<string, unknown>,
                 },
                 { type: "connect_nodes", fromNodeId: ctx.node.id, toNodeId: planNodeId },
-                ...cardOps,
             ]);
 
-            // 到卡片为止，**不提交任何生图**：每张图的提示词/风格由你在卡片上逐张改，改完再单张出。
-            ctx.updateMetadata({ statusMessage: `策划完成，已建 ${planRes.plan.shots.length} 张卡片（未出图）` } as unknown as Record<string, unknown>);
-            setProgressMsg(`已建 ${planRes.plan.shots.length} 张卡片，未提交生图。请逐张改提示词/风格后单张生成，或到审阅节点用「先试第2张 / 全套生成」批量出。`);
+            // A 版链路：到「方案确认」为止，不建单张图、不出图。下一步在方案确认节点生成「每张图安排」，再逐张建图出图。
+            ctx.updateMetadata({ statusMessage: "方案完成，已生成「方案确认」节点（未建图、未出图）" } as unknown as Record<string, unknown>);
+            setProgressMsg("方案完成，右侧是「方案确认」节点。先在那里看卖点依据和出图前检查，确认后点「下一步：生成每张图安排」。");
         } catch (err) {
             setErrorMsg(err instanceof Error ? err.message : String(err));
         } finally {
@@ -286,14 +276,14 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             ok: false,
             reviewText: "",
             status: "idle",
-            statusMessage: "可在此粘贴已有策划 JSON (如 08 复用策划) 进行审阅与生成。",
+            statusMessage: "可在此粘贴已有方案 JSON (如 08 复用方案) 进行确认与生成。",
         });
     };
 
     return (
         <div className="ec-node" data-canvas-no-zoom style={{ color: ctx.theme.node.text }}>
             <div className="ec-header">
-                <div className="ec-title">🛍️ 电商套图 · 商品资料与策划入口</div>
+                <div className="ec-title">🛍️ 电商套图 · 商品信息</div>
                 <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
                     <span className={`ec-badge ${connStatus.warn ? "ec-badge-warn" : connStatus.ok ? "ec-badge-ok" : connStatus.checked ? "ec-badge-err" : "ec-badge-info"}`}>
                         {brief.engine !== "comfy"
@@ -499,8 +489,8 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     </div>
                     <div className="ec-field">
                         <div className="ec-label">
-                            <span>成交驱动力</span>
-                            <span style={{ opacity: 0.6 }}>决定 8 张各自讲什么</span>
+                            <span>这套图主要打什么</span>
+                            <span style={{ opacity: 0.6 }}>决定每张各自讲什么</span>
                         </div>
                         <select
                             className="ec-select"
@@ -516,7 +506,7 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 </div>
                 <div className="ec-row">
                     <div className="ec-field">
-                        <div className="ec-label">叠字规则</div>
+                        <div className="ec-label">图片上加字</div>
                         <select className="ec-select" value={brief.overlayRule} onChange={(e) => updateBrief({ overlayRule: e.target.value })}>
                             {OVERLAY_CHOICES.map((o) => (
                                 <option key={o} value={o}>{o}</option>
@@ -571,7 +561,7 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
                             <div className="ec-row">
                                 <div className="ec-field">
-                                    <div className="ec-label">策划对话模型</div>
+                                    <div className="ec-label">方案对话模型</div>
                                     <select className="ec-select" value={brief.chatModel} onChange={(e) => updateBrief({ chatModel: e.target.value })}>
                                         {CHAT_MODEL_CHOICES.map((m) => (
                                             <option key={m} value={m}>{m}</option>
@@ -660,7 +650,7 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                                             setPricingState(next);
                                             savePricing(next);
                                         }}
-                                        placeholder="策划 / 质检各算 1 次"
+                                        placeholder="方案 / 成图检查各算 1 次"
                                     />
                                 </div>
                             </div>
@@ -678,12 +668,12 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     <span className="ec-steps-arrow">→</span>
                     <span className={running ? "is-now" : ""}>② 出方案</span>
                     <span className="ec-steps-arrow">→</span>
-                    <span>③ 逐张出图</span>
+                    <span>③ 每张图安排</span>
                     <span className="ec-steps-arrow">→</span>
-                    <span>④ 导出</span>
+                    <span>④ 逐张出图 → 导出</span>
                 </div>
                 <div style={{ fontSize: 10, opacity: 0.72, lineHeight: 1.5 }}>
-                    点下面这个按钮：右边会自动出现「方案 + 8 张卡片」，这一步只花 1 次对话、<b>不出图不花图钱</b>。
+                    点下面这个按钮：右边会出现「方案确认」节点，这一步只花 1 次对话、<b>不出图不花图钱</b>。之后一步一步往右走：方案确认 → 每张图安排 → 单张图出图，一次只出 1 张。
                 </div>
                 <button
                     type="button"
@@ -692,11 +682,11 @@ export function BriefNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     onClick={handleOneClick}
                     disabled={running}
                 >
-                    {running ? "正在出方案…" : "🚀 一键出方案 + 建好 8 张卡片"}
+                    {running ? "正在出方案…" : "🚀 出方案（下一步：方案确认）"}
                 </button>
                 <div style={{ display: "flex", gap: 6 }}>
                     <button type="button" className="ec-btn" style={{ flex: 1, fontSize: 11 }} onClick={handleGeneratePlan} disabled={running}>
-                        只出方案（不建卡片）
+                        只出方案（打开确认节点）
                     </button>
                     <button type="button" className="ec-btn" style={{ flex: 1, fontSize: 11 }} onClick={handleOpenEmptyPlanMaster} disabled={running}>
                         我已有方案

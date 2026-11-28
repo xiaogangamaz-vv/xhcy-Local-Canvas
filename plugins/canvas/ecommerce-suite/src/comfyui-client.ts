@@ -86,7 +86,7 @@ export async function checkComfyHealth(baseUrl: string): Promise<ComfyHealthResu
             // ignore object_info errors
         }
         const missing: string[] = [];
-        if (!hasEcommerceSkill) missing.push("缺 ComfyUI-EcommerceSkill（策划/审阅节点不在）");
+        if (!hasEcommerceSkill) missing.push("缺 ComfyUI-EcommerceSkill（方案/确认节点不在）");
         if (!hasXhcyai) missing.push("缺 comfyui-xhcyai（对话/出图节点不在）");
         let hint = "";
         // 常见情况：本机同时开着两套 ComfyUI，电商技能装在另一套上。

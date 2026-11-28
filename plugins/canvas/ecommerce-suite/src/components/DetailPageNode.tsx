@@ -59,7 +59,7 @@ export function DetailPageNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             return;
         }
         setBusy(true);
-        setMsg("正在用画布文本模型编排详情页结构（1 次对话）...");
+        setMsg("正在安排每一屏讲什么（1 次对话）...");
         try {
             const next = await planDetailScreens(ctx, {
                 preset,
@@ -69,8 +69,8 @@ export function DetailPageNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 screenCount,
                 model: meta.canvasTextModel,
             });
-            update({ screens: next, status: "idle", statusMessage: `已生成 ${next.length} 屏结构，确认文案后再出图` });
-            setMsg(`已生成 ${next.length} 屏结构。下一步：逐屏出图。`);
+            update({ screens: next, status: "idle", statusMessage: `已安排 ${next.length} 屏，逐屏确认文字后再出图` });
+            setMsg(`已安排 ${next.length} 屏。下一步：逐屏出图，一次只出 1 屏。`);
         } catch (error) {
             setErr(error instanceof Error ? error.message : String(error));
         } finally {
@@ -113,44 +113,8 @@ export function DetailPageNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
         }
     };
 
-    const generateAll = async () => {
-        setErr("");
-        if (!screens.length) {
-            setErr("先生成结构。");
-            return;
-        }
-        const ok = window.confirm(`将逐屏生成 ${screens.length} 张配图（${screens.length} 次生图费用），确认开始？`);
-        if (!ok) return;
-        setBusy(true);
-        let working = screens.slice();
-        try {
-            for (let i = 0; i < working.length; i++) {
-                setMsg(`正在生成第 ${i + 1}/${working.length} 屏...`);
-                try {
-                    const raw = await generateScreenImage(ctx, {
-                        screen: working[i],
-                        preset,
-                        referenceDataUrl: meta.productImageDataUrl,
-                        model: meta.canvasImageModel,
-                        styleText,
-                    });
-                    const composed = await compose({ ...working[i], rawImageUrl: raw }, i, working);
-                    working = working.map((item, idx) =>
-                        idx === i ? { ...item, rawImageUrl: raw, imageDataUrl: composed, status: "done" as const, message: "" } : item,
-                    );
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
-                    working = working.map((item, idx) => (idx === i ? { ...item, status: "error" as const, message } : item));
-                }
-                update({ screens: working });
-            }
-            update({ screens: working, statusMessage: "全部屏已出图" });
-            setMsg("全部屏已出图，可以合成导出了。");
-        } finally {
-            setBusy(false);
-        }
-    };
-
+    // 单屏模式：不再提供“全部出图”。每一屏都在自己的单张图上单独点「生成这屏」（1 次生图），
+    // 逐屏确认文案与提示词后再出下一屏，避免一次多图浪费算力。重排文字不调用生图，不受此限。
     const recomposeAll = async () => {
         setBusy(true);
         setMsg("正在按最新文案重新合成...");
@@ -238,7 +202,7 @@ export function DetailPageNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     hasImage: Boolean(screen.imageDataUrl),
                 })),
             };
-            entries.push({ name: "结构.json", data: textBytes(JSON.stringify(structure, null, 2)) });
+            entries.push({ name: "每屏安排.json", data: textBytes(JSON.stringify(structure, null, 2)) });
             entries.push({
                 name: "交付说明.txt",
                 data: textBytes(
@@ -278,11 +242,11 @@ export function DetailPageNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
         <div className="ec-node" data-canvas-no-zoom style={{ color: ctx.theme.node.text }}>
             <div className="ec-header">
                 <div className="ec-title">
-                    <span>📄 详情页编排</span>
+                    <span>📄 详情页 · 逐屏设计</span>
                     <span className="ec-badge ec-badge-info">{preset.label}</span>
                 </div>
                 <span className={`ec-badge ${screens.length ? "ec-badge-ok" : "ec-badge-warn"}`}>
-                    {screens.length ? `${screens.length} 屏` : "待策划"}
+                    {screens.length ? `${screens.length} 屏` : "待方案"}
                 </span>
             </div>
 
@@ -433,11 +397,9 @@ export function DetailPageNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
 
             <div className="ec-footer" style={{ flexWrap: "wrap", gap: 6 }}>
                 <button type="button" className="ec-btn" disabled={busy} onClick={() => void handlePlan()}>
-                    ① 生成结构
+                    ① 出每屏安排
                 </button>
-                <button type="button" className="ec-btn" disabled={busy || !screens.length} onClick={() => void generateAll()}>
-                    ② 全部出图
-                </button>
+                <span style={{ fontSize: 10, opacity: 0.7, alignSelf: "center" }}>② 逐屏出图：在每一屏下面点「生成这屏」，一次只出 1 屏</span>
                 <button type="button" className="ec-btn" disabled={busy || !screens.some((s) => s.rawImageUrl)} onClick={() => void recomposeAll()}>
                     重排文字
                 </button>
@@ -445,7 +407,7 @@ export function DetailPageNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     ③ 合成并下载长图
                 </button>
                 <button type="button" className="ec-btn" style={{ flexBasis: "100%" }} disabled={busy || !screens.some((s) => s.imageDataUrl)} onClick={() => void handleExportPack()}>
-                    ④ 导出交付包（zip：逐屏图 + 长图 + 结构 + 说明）
+                    ④ 导出成品包（zip：逐屏图 + 长图 + 每屏安排 + 说明）
                 </button>
             </div>
         </div>

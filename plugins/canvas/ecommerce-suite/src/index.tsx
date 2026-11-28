@@ -4,6 +4,7 @@ import styles from "./styles.css";
 import { BriefNodeContent } from "./components/BriefNode";
 import { DetailPageNodeContent } from "./components/DetailPageNode";
 import { PlanMasterNodeContent } from "./components/PlanMasterNode";
+import { ImageListNodeContent } from "./components/ImageListNode";
 import { PoseReferenceNodeContent } from "./components/PoseReferenceNode";
 import { ShotCardNodeContent } from "./components/ShotCardNode";
 import { DEFAULT_BRIEF } from "./types";
@@ -16,13 +17,13 @@ export default function createEcommerceSuitePlugin(): CanvasPlugin {
     return {
         id: "ecommerce-suite",
         name: "电商套图 / 详情页设计",
-        version: "0.2.0",
-        description: "电商主图套图 + 详情页长图：可用画布渠道独立运行，也可切到 ComfyUI 技能包；含策划审阅、单图卡片、提案确认、质检与长图合成。",
+        version: "0.4.0",
+        description: "电商主图套图 + 详情页长图：一条链逐步推进 — 商品信息 → 方案确认 → 每张图安排 → 单张图。每步可编辑确认，一次只出 1 张图，不批量出图。",
         css: styles,
         nodes: [
             {
                 type: "ecommerce:product-brief",
-                title: "电商套图 · 商品资料",
+                title: "电商套图 · 商品信息",
                 icon: "🛍️",
                 description: "上传商品图、填写真实卖点、选择平台与套图张数 (6-8张)",
                 defaultSize: { width: 420, height: 600 },
@@ -34,9 +35,9 @@ export default function createEcommerceSuitePlugin(): CanvasPlugin {
             },
             {
                 type: "ecommerce:plan-master",
-                title: "电商套图 · 策划审阅",
+                title: "电商套图 · 方案确认",
                 icon: "📋",
-                description: "审阅 Skill 策划 JSON、查看证据账本与风格锁定、派生套图卡片",
+                description: "看方案、卖点依据和全套统一要求，确认没问题后生成「每张图安排」节点",
                 defaultSize: { width: 480, height: 620 },
                 defaultMetadata: {
                     brief: DEFAULT_BRIEF,
@@ -53,10 +54,30 @@ export default function createEcommerceSuitePlugin(): CanvasPlugin {
                 Content: ({ ctx }: { ctx: CanvasNodeContext }) => <PlanMasterNodeContent ctx={ctx} />,
             },
             {
+                type: "ecommerce:image-list",
+                title: "电商套图 · 每张图安排",
+                icon: "🗂️",
+                description: "列出每张图讲什么、图片上写什么字，逐张建单张图节点（这里不出图）",
+                defaultSize: { width: 400, height: 540 },
+                defaultMetadata: {
+                    brief: DEFAULT_BRIEF,
+                    plan: null,
+                    rawPlanJson: "",
+                    problems: [],
+                    ok: false,
+                    reviewText: "",
+                    status: "idle",
+                } as unknown as Record<string, unknown>,
+                minimapColor: "#0ea5e9",
+                showInCreateMenu: true,
+                hasSourceHandle: true,
+                Content: ({ ctx }: { ctx: CanvasNodeContext }) => <ImageListNodeContent ctx={ctx} />,
+            },
+            {
                 type: "ecommerce:shot-card",
-                title: "电商套图 · 单图卡片",
+                title: "电商套图 · 单张图",
                 icon: "🖼️",
-                description: "单张主图/附图设计卡片，支持编辑文案与提示词、单独上传参考图及「只重做这张」",
+                description: "一张主图/附图的设计与出图：改图片上的文字和画面描述、单独上传参考图、只生成这一张",
                 defaultSize: { width: 340, height: 480 },
                 defaultMetadata: {
                     slotIndex: 1,
@@ -69,9 +90,9 @@ export default function createEcommerceSuitePlugin(): CanvasPlugin {
             },
             {
                 type: "ecommerce:detail-page",
-                title: "电商详情页 · 长图编排",
+                title: "电商详情页 · 逐屏设计",
                 icon: "📄",
-                description: "淘宝/京东/抖音/A+ 详情页：结构策划 → 逐屏出图 → 前端合成文字 → 拼长图导出",
+                description: "淘宝/京东/抖音/A+ 详情页：先定每屏安排 → 逐屏出图（一次一屏）→ 合成文字 → 拼长图导出",
                 defaultSize: { width: 460, height: 720 },
                 defaultMetadata: {
                     platform: "taobao",
@@ -88,7 +109,7 @@ export default function createEcommerceSuitePlugin(): CanvasPlugin {
                 type: "ecommerce:pose-reference",
                 title: "参考图库 · 姿势/服装/人像",
                 icon: "🧍",
-                description: "本地图库（1439 姿势 + 1407 服装 + 1499 人像），选中即可设为卡片的参考图",
+                description: "本地图库（1439 姿势 + 1407 服装 + 1499 人像），选中即可设为单张图的参考图",
                 defaultSize: { width: 460, height: 640 },
                 defaultMetadata: { kind: "pose", keyword: "", category: "", sfw: true } as unknown as Record<string, unknown>,
                 minimapColor: "#ec4899",

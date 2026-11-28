@@ -72,7 +72,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
         updateShot({ customRefDataUrl: undefined, customRefName: undefined });
     };
 
-    // 自动质检：拉回生成图 → 让对话模型对照这张的分镜要求挑错。1 次对话，不重新生图。
+    // 自动成图检查：拉回生成图 → 让对话模型对照这张图的要求挑错。1 次对话，不重新生图。
     const runQualityCheck = async (imageUrl: string, shotLike: ShotSpec) => {
         const engine = meta.engine ?? "canvas";
         if (engine === "canvas") {
@@ -85,8 +85,8 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             setStatusMsg(qc.status === "pass" ? "客观项正常（内容仍需人工看）" : "客观项有提醒，请查看");
             return;
         }
-        ctx.updateMetadata({ qc: { status: "checking", message: "正在质检..." } } as unknown as Record<string, unknown>);
-        setStatusMsg("正在自动质检（看图对照分镜要求）...");
+        ctx.updateMetadata({ qc: { status: "checking", message: "正在成图检查..." } } as unknown as Record<string, unknown>);
+        setStatusMsg("正在自动成图检查（看图对照每张图要求）...");
         try {
             const result = await runQc({
                 comfyUrl,
@@ -107,13 +107,13 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 },
             } as unknown as Record<string, unknown>);
             setStatusMsg(
-                result.verdict === "pass" ? "质检通过" : result.verdict === "fail" ? "质检不合格，建议重做" : "质检有提醒，请查看",
+                result.verdict === "pass" ? "成图检查通过" : result.verdict === "fail" ? "成图检查不合格，建议重做" : "成图检查有提醒，请查看",
             );
         } catch (err) {
             ctx.updateMetadata({
                 qc: { status: "error", message: err instanceof Error ? err.message : String(err) },
             } as unknown as Record<string, unknown>);
-            setStatusMsg("出图完成，但质检没跑起来（不影响图片本身）");
+            setStatusMsg("出图完成，但成图检查没跑起来（不影响图片本身）");
         }
     };
 
@@ -127,7 +127,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
         skipConfirm?: boolean;
     };
 
-    // 单张生成。overrides 用于「采纳提案」：提案里的提示词/风格/模型优先于卡片当前值。
+    // 单张生成。overrides 用于「采纳修改建议」：修改建议里的提示词/风格/模型优先于单张图当前值。
     const runGeneration = async (overrides: GenOverrides = {}) => {
         setErrorMsg("");
         const effective: ShotSpec = {
@@ -141,7 +141,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
         const resolution = overrides.resolution || meta.resolution || "1k";
 
         if (!effective.image_prompt.trim()) {
-            setErrorMsg("生图提示词不能为空。");
+            setErrorMsg("画面描述不能为空。");
             return;
         }
         const issues = scanShotCopyIssues(effective, platform, slotIndex);
@@ -153,10 +153,10 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             const pricing = getPricing();
             const cost = formatCost([
                 { label: "生图", count: 1, unit: pricing.imagePrice },
-                { label: "质检对话", count: 1, unit: pricing.chatPrice },
+                { label: "成图检查对话", count: 1, unit: pricing.chatPrice },
             ]);
             const confirmRun = window.confirm(
-                `确认只重做第 ${slotIndex} 张 (${effective.role}) 吗？\n不会重新调用策划模型，也不会影响其他卡片。\n本次：${cost}`,
+                `确认只重做第 ${slotIndex} 张 (${effective.role}) 吗？\n不会重新调用方案模型，也不会影响其他单张图。\n本次：${cost}`,
             );
             if (!confirmRun) return;
         }
@@ -221,7 +221,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             if (meta.planJson) {
                 planObj = JSON.parse(meta.planJson) as EcommercePlan;
             } else {
-                throw new Error("缺少策划 JSON，请先从策划总控派生卡片。");
+                throw new Error("缺少方案 JSON，请先从方案总控派生单张图。");
             }
             if (Array.isArray(planObj.shots) && planObj.shots[slotIndex - 1]) {
                 planObj.shots[slotIndex - 1] = {
@@ -281,7 +281,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     ...prevHistory.slice(0, 9),
                 ],
             } as unknown as Record<string, unknown>);
-            setStatusMsg("单图重做完成，开始质检...");
+            setStatusMsg("单图重做完成，开始成图检查...");
             await runQualityCheck(viewUrl, effective);
         } catch (err) {
             setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -292,7 +292,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
 
     const handleRedoThisShot = () => void runGeneration();
 
-    // agent 提案：先写进 metadata.proposal，用户点「采纳并生成」才真正花钱。
+    // agent 修改建议：先写进 metadata.proposal，用户点「采纳并生成」才真正花钱。
     const proposal = meta.proposal;
     const adoptProposal = async (andGenerate: boolean) => {
         if (!proposal) return;
@@ -300,10 +300,10 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             const price = getPricing();
             const cost = formatCost([
                 { label: "生图", count: 1, unit: price.imagePrice },
-                { label: "质检对话", count: 1, unit: price.chatPrice },
+                { label: "成图检查对话", count: 1, unit: price.chatPrice },
             ]);
             const ok = window.confirm(
-                `采纳提案并生成第 ${slotIndex} 张？\n模型 ${proposal.imageModel || meta.imageModel || "-"} · ${proposal.aspectRatio || meta.aspectRatio || "-"} · ${
+                `采纳修改建议并生成第 ${slotIndex} 张？\n模型 ${proposal.imageModel || meta.imageModel || "-"} · ${proposal.aspectRatio || meta.aspectRatio || "-"} · ${
                     proposal.resolution || meta.resolution || "-"
                 }\n本次：${cost}`,
             );
@@ -322,11 +322,11 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             imageModel: proposal.imageModel || meta.imageModel,
             aspectRatio: proposal.aspectRatio || meta.aspectRatio,
             resolution: proposal.resolution || meta.resolution,
-            statusMessage: andGenerate ? "已采纳提案，正在生成" : "已采纳提案（未生成）",
+            statusMessage: andGenerate ? "已采纳修改建议，正在生成" : "已采纳修改建议（未生成）",
         } as unknown as Record<string, unknown>);
 
         if (!andGenerate) {
-            setStatusMsg("已采纳提案，参数已写入卡片。确认无误后点「▶ 生成 / 重做这张」。");
+            setStatusMsg("已采纳修改建议，参数已写入单张图。确认无误后点「▶ 生成 / 重做这张」。");
             return;
         }
         await runGeneration({
@@ -341,15 +341,15 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
     };
 
     const discardProposal = () => {
-        ctx.updateMetadata({ proposal: undefined, statusMessage: "已丢弃提案" } as unknown as Record<string, unknown>);
-        setStatusMsg("已丢弃提案，卡片参数未变。");
+        ctx.updateMetadata({ proposal: undefined, statusMessage: "已丢弃修改建议" } as unknown as Record<string, unknown>);
+        setStatusMsg("已丢弃修改建议，单张图参数未变。");
     };
 
     const effectiveRefPreview = shot.customRefDataUrl || meta.productImageDataUrl;
     const pricingSnapshot = getPricing();
     const proposalCost = formatCost([
         { label: "生图", count: 1, unit: pricingSnapshot.imagePrice },
-        { label: "质检对话", count: 1, unit: pricingSnapshot.chatPrice },
+        { label: "成图检查对话", count: 1, unit: pricingSnapshot.chatPrice },
     ]);
 
     return (
@@ -359,7 +359,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     <span>🖼️ #{String(slotIndex).padStart(2, "0")} · {shot.role}</span>
                 </div>
                 <div style={{ display: "flex", gap: 4 }}>
-                    {proposal && <span className="ec-badge ec-badge-warn">待确认提案</span>}
+                    {proposal && <span className="ec-badge ec-badge-warn">待确认修改建议</span>}
                     {shot.dirty && <span className="ec-badge ec-badge-warn">已修改待重做</span>}
                     <span className={`ec-badge ${shot.generatedImageUrl ? "ec-badge-ok" : "ec-badge-info"}`}>
                         {shot.generatedImageUrl ? "已出图" : "待生成"}
@@ -369,11 +369,11 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
 
             {proposal && (
                 <div className="ec-proposal">
-                    <div className="ec-proposal-title">🤖 待确认提案</div>
+                    <div className="ec-proposal-title">🤖 待确认修改建议</div>
                     <div className="ec-proposal-summary">{proposal.summary}</div>
                     <div className="ec-proposal-meta">
                         模型 {proposal.imageModel || meta.imageModel || "-"} · {proposal.aspectRatio || meta.aspectRatio || "-"} ·{" "}
-                        {proposal.resolution || meta.resolution || "-"} · 1 次生图 · 1 次质检对话
+                        {proposal.resolution || meta.resolution || "-"} · 1 次生图 · 1 次成图检查对话
                     </div>
                     {proposalCost && <div className="ec-proposal-meta">预计：{proposalCost}</div>}
                     <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
@@ -405,7 +405,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     )}
                 </div>
 
-                {/* 还没质检过、但有图：给一个手动入口（批量出图的卡片走这里） */}
+                {/* 还没成图检查过、但有图：给一个手动入口 */}
                 {!meta.qc && shot.generatedImageUrl && (
                     <button
                         type="button"
@@ -414,14 +414,14 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                         disabled={busy}
                         onClick={() => shot.generatedImageUrl && void runQualityCheck(shot.generatedImageUrl, shot)}
                     >
-                        质检这张
+                        成图检查这张
                     </button>
                 )}
                 {meta.qc && (
                     <div className={`ec-qc ec-qc-${meta.qc.status}`}>
                         <div className="ec-qc-head">
                             <span>
-                                质检：
+                                成图检查：
                                 {meta.qc.status === "checking"
                                     ? "进行中..."
                                     : meta.qc.status === "pass"
@@ -440,7 +440,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                                 disabled={busy || !shot.generatedImageUrl}
                                 onClick={() => shot.generatedImageUrl && void runQualityCheck(shot.generatedImageUrl, shot)}
                             >
-                                重新质检
+                                重新成图检查
                             </button>
                         </div>
                         {meta.qc.summary && <div className="ec-qc-summary">{meta.qc.summary}</div>}
@@ -458,7 +458,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 {/* 文案编辑 */}
                 <div className="ec-field">
                     <div className="ec-label">
-                        <span>图内主文案 ({shot.text_render})</span>
+                        <span>图片上的文字 ({shot.text_render})</span>
                     </div>
                     <input
                         className="ec-input"
@@ -513,7 +513,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                         style={{ width: "100%", fontSize: 11, padding: "4px 6px" }}
                         onClick={() => setShowPrompt((v) => !v)}
                     >
-                        {showPrompt ? "▲ 收起生图提示词" : "▼ 编辑生图提示词 (Prompt)"}
+                        {showPrompt ? "▲ 收起画面描述" : "▼ 编辑画面描述 (Prompt)"}
                     </button>
                     {showPrompt && (
                         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
@@ -522,7 +522,7 @@ export function ShotCardNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                                 style={{ minHeight: 72, fontSize: 11 }}
                                 value={shot.image_prompt}
                                 onChange={(e) => updateShot({ image_prompt: e.target.value })}
-                                placeholder="生图提示词..."
+                                placeholder="画面描述..."
                             />
                             <div className="ec-label">禁止项 (Negative Prompt 仅作记录)</div>
                             <input

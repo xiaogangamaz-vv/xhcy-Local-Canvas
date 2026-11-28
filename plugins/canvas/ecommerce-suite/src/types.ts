@@ -108,7 +108,7 @@ export type ShotSpec = {
     text_render: "no_added_text" | "overlay_later" | string;
     image_prompt: string;
     negative_prompt: string;
-    // 本卡单独的风格补充：只在生成这一张时追加到提示词末尾，不影响其他卡片
+    // 本卡单独的风格补充：只在生成这一张时追加到提示词末尾，不影响其他单张图
     style_extra?: string;
     evidence?: Array<string | { claim?: string }>;
     reference_strategy?: string;
@@ -147,7 +147,7 @@ export type PlanMasterMetadata = {
     problems: ReviewProblem[];
     ok: boolean;
     reviewText: string;
-    // 成交驱动力（Step 2）与五维质量门（Step 6）
+    // 成交驱动力（Step 2）与出图前检查（Step 6）
     driver?: {
         primary: string;
         secondary?: string;
@@ -180,7 +180,7 @@ export type ShotProposal = {
     source?: "agent" | "user" | string;
 };
 
-// 出图后的自动质检结果（1 次对话调用，看图对照本张的分镜要求）
+// 出图后的自动成图检查结果（1 次对话调用，看图对照本张的每张图要求）
 export type ShotQc = {
     status: "checking" | "pass" | "warn" | "fail" | "error";
     verdict?: string;

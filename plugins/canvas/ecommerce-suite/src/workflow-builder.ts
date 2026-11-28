@@ -138,7 +138,7 @@ export function buildSingleShotPromptGraph(params: {
         "5": {
             class_type: "EcommerceMainImagePickShot",
             inputs: {
-                策划JSON: ["4", 1],
+                方案JSON: ["4", 1],
                 第几张: slot,
                 解析是否通过: ["4", 4],
                 问题列表: ["4", 3],
@@ -223,7 +223,7 @@ export function buildBatchShotsPromptGraph(params: {
         graph[pickId] = {
             class_type: "EcommerceMainImagePickShot",
             inputs: {
-                策划JSON: ["4", 1],
+                方案JSON: ["4", 1],
                 第几张: item.slotIndex,
                 解析是否通过: ["4", 4],
                 问题列表: ["4", 3],
@@ -291,7 +291,7 @@ export function extractSaveImageOutput(
 }
 
 /**
- * 出图后自动质检：把生成图重新送进 ComfyUI（LoadImage），用对话模型看图对照分镜要求。
+ * 出图后自动成图检查：把生成图重新送进 ComfyUI（LoadImage），用对话模型看图对照每张图要求。
  * 只花 1 次对话，不重新生图。
  */
 export function buildQcPromptGraph(params: {
@@ -306,7 +306,7 @@ export function buildQcPromptGraph(params: {
     apiKey?: string;
 }): ComfyPromptGraph {
     const system = [
-        "你是电商主图质检员。只根据你实际看到的图片判断，不要脑补看不到的东西。",
+        "你是电商主图成图检查员。只根据你实际看到的图片判断，不要脑补看不到的东西。",
         '只输出 JSON，不要代码块，不要多余解释：{"verdict":"pass|warn|fail","summary":"一句话结论","issues":["具体问题"]}。',
         "检查项：",
         "1) 产品外观：形状、颜色、材质、比例是否与参考商品一致；明显变形或变样判 fail。",
@@ -321,7 +321,7 @@ export function buildQcPromptGraph(params: {
         `本张用途：${params.shotRole}`,
         params.shotTask ? `任务：${params.shotTask}` : "",
         params.composition ? `构图要求：${params.composition}` : "",
-        params.copyTitle ? `图内文案：${params.copyTitle}` : "图内文案：无（不接受任何新增文字）",
+        params.copyTitle ? `图片上的文字：${params.copyTitle}` : "图片上的文字：无（不接受任何新增文字）",
         `平台：${params.platform}${params.isHero ? "（这是搜索主图，必须纯白底、无叠字）" : ""}`,
     ]
         .filter(Boolean)

@@ -1,5 +1,5 @@
 // 姿势 / 服装 / 人像参考库（本地图库 vendor/ai-pose-gallery-zh，通过 /pose-gallery 静态访问）
-// 选中的图会作为参考图喂给电商卡片（customRefDataUrl），不需要手动存图再上传。
+// 选中的图会作为参考图喂给电商单张图（customRefDataUrl），不需要手动存图再上传。
 import { useEffect, useState } from "../runtime-react";
 import type { CanvasNodeContext } from "../../../sdk/src/types";
 
@@ -153,10 +153,10 @@ export function PoseReferenceNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
         }
         const cards = ctx.getNodes().filter((node) => node.type === "ecommerce:shot-card");
         if (!cards.length) {
-            setError("画布上还没有单图卡片，先生成一套卡片。");
+            setError("画布上还没有单张图节点，先建一张图。");
             return;
         }
-        const ok = window.confirm(`把这张参考图设到 ${cards.length} 张卡片的参考图位置？\n（会覆盖卡片原有的参考图，不影响已生成结果）`);
+        const ok = window.confirm(`把这张参考图设到 ${cards.length} 张单张图的参考图位置？\n（会覆盖单张图原有的参考图，不影响已生成结果）`);
         if (!ok) return;
         const url = `${window.location.origin}${picked.full}`;
         ctx.applyOps(
@@ -172,7 +172,7 @@ export function PoseReferenceNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 };
             }),
         );
-        setMsg(`已应用到 ${cards.length} 张卡片。`);
+        setMsg(`已应用到 ${cards.length} 张单张图。`);
     };
 
     return (
@@ -274,7 +274,7 @@ export function PoseReferenceNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
 
             <div className="ec-footer" style={{ gap: 6 }}>
                 <button type="button" className="ec-btn ec-btn-primary" style={{ flex: 1 }} disabled={!meta.picked} onClick={applyToCards}>
-                    设为卡片参考图
+                    设为单张图参考图
                 </button>
                 <button
                     type="button"

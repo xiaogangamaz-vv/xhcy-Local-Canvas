@@ -252,7 +252,7 @@
     opacity: 0.7;
 }
 
-/* 自动质检结果 */
+/* 自动成图检查结果 */
 .ec-qc {
     display: flex;
     flex-direction: column;
@@ -365,7 +365,7 @@
     text-overflow: ellipsis;
 }
 
-/* 五维质量门面板 */
+/* 出图前检查面板 */
 .ec-gate {
     display: flex;
     flex-direction: column;

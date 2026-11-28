@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const DEFAULT_PORT = 17371;
 export const CONFIG_DIR = path.join(os.homedir(), ".xhcy-canvas");
@@ -70,7 +71,30 @@ function initializeWorkspace(workspacePath: string) {
     const instructionsFile = path.join(workspacePath, "AGENTS.md");
     const current = fs.existsSync(instructionsFile) ? fs.readFileSync(instructionsFile, "utf8") : "";
     if (!current || current.startsWith("# XHCY Canvas Agent")) fs.writeFileSync(instructionsFile, AGENT_PROMPT);
+    seedBundledSkills(workspacePath);
     initializedWorkspaces.add(workspacePath);
+}
+
+/**
+ * 把随包发布的内置技能（如电商视觉）种进工作区的 .agents/skills。
+ * 只补缺失的技能目录：用户在面板里改过的技能不会被覆盖。
+ * bundledDir 可注入以便测试；默认读包内的 bundled-skills 目录。
+ */
+export function seedBundledSkills(workspacePath: string, bundledDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bundled-skills")) {
+    let entries: fs.Dirent[];
+    try {
+        entries = fs.readdirSync(bundledDir, { withFileTypes: true });
+    } catch {
+        return;
+    }
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const source = path.join(bundledDir, entry.name);
+        if (!fs.existsSync(path.join(source, "SKILL.md"))) continue;
+        const target = path.join(workspacePath, ".agents", "skills", entry.name);
+        if (fs.existsSync(target)) continue;
+        fs.cpSync(source, target, { recursive: true });
+    }
 }
 
 /** 将用户输入的工作空间路径解析为绝对路径。 */

@@ -1,7 +1,6 @@
 import { useState } from "../runtime-react";
 import type { CanvasNodeContext } from "../../../sdk/src/types";
-import { buildShotCardOps, buildShotResultOps, indexDownstreamBySlot, reviewPlanJson, runShots, shotMapBySlot } from "../pipeline";
-import { formatCost, getApiKey, getPricing } from "../settings";
+import { reviewPlanJson } from "../pipeline";
 import { driverLabel } from "../local-skill";
 import { createZip, downloadBlob, fetchImageBytes, imageName, safeFileBase, textBytes } from "../pack";
 import { DEFAULT_BRIEF, type EcommercePlan, type PlanMasterMetadata, type ReviewProblem, type ShotCardMetadata } from "../types";
@@ -33,11 +32,11 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
     const handleReReviewJson = async () => {
         setErr("");
         if (!jsonDraft.trim()) {
-            setErr("请先粘贴策划 JSON。");
+            setErr("请先粘贴方案 JSON。");
             return;
         }
         setBusy(true);
-        setMsg("正在调用 ComfyUI Skill 节点审阅 JSON...");
+        setMsg("正在调用 ComfyUI Skill 节点确认 JSON...");
         try {
             const res = await reviewPlanJson({
                 comfyUrl: brief.comfyUrl,
@@ -54,9 +53,9 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 driver: res.driver ?? rawMeta.driver ?? null,
                 quality: res.quality ?? null,
                 status: res.ok ? "ready" : "error",
-                statusMessage: res.ok ? "JSON 审阅通过！" : "JSON 存在阻断问题，请修正。",
+                statusMessage: res.ok ? "JSON 确认通过！" : "JSON 存在阻断问题，请修正。",
             });
-            setMsg(res.ok ? "审阅通过！" : "存在阻断问题");
+            setMsg(res.ok ? "确认通过！" : "存在阻断问题");
             setTab("shots");
         } catch (error) {
             setErr(error instanceof Error ? error.message : String(error));
@@ -99,22 +98,22 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 ...mapping,
                 "",
                 gate
-                    ? `【质量门】最低 ${gate.lowest} 分，${gate.pass ? "五项过线" : "未过线，慎用"}`
-                    : "【质量门】未评估",
-                gate && gate.blockers.length ? `硬性阻断 ${gate.blockers.length} 条，见《自审记录.txt》` : "",
+                    ? `【出图前检查】${gate.pass ? "五项全部通过" : "有项目未通过，慎用"}`
+                    : "【出图前检查】未评估",
+                gate && gate.blockers.length ? `硬性阻断 ${gate.blockers.length} 条，见《检查记录.txt》` : "",
                 "",
                 "【注意】图片内容仍需人工核验：产品外观是否与实物一致、有无乱码文字、平台规则是否满足。",
             ]
                 .filter((line) => line !== undefined)
                 .join("\n");
 
-            entries.push({ name: "策划.json", data: textBytes(rawPlanJson || "{}") });
-            if (gate?.selfReview) entries.push({ name: "自审记录.txt", data: textBytes(gate.selfReview) });
+            entries.push({ name: "方案.json", data: textBytes(rawPlanJson || "{}") });
+            if (gate?.selfReview) entries.push({ name: "检查记录.txt", data: textBytes(gate.selfReview) });
             entries.push({ name: "交付说明.txt", data: textBytes(info) });
 
             const zip = createZip(entries);
             downloadBlob(zip, `${safeFileBase(brief.productName)}_套图_${count}张.zip`);
-            setMsg(`已导出 ${count} 张图 + 策划 + 自审记录。`);
+            setMsg(`已导出 ${count} 张图 + 方案 + 检查记录。`);
         } catch (error) {
             setErr(error instanceof Error ? error.message : String(error));
         } finally {
@@ -122,85 +121,60 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
         }
     };
 
-    const handleSpawnShotCards = () => {
+    // A 版链路：本节点只负责“确认”，下一步生成独立的「每张图安排」节点，出图在单张图节点上逐张进行。
+    const handleSpawnImageList = () => {
         if (!plan?.shots?.length) {
-            setErr("当前没有可派生的镜头策划。");
+            setErr("当前还没有方案，先在「商品信息」节点出方案。");
             return;
         }
-        // 五维质量门：未过 80 分线先拦一次（可以强推，但要自己认）
+        if (blockingProblems.length > 0) {
+            setErr("还有必须先改的问题，改好前不能进入下一步。");
+            return;
+        }
+        // 出图前检查：没全过先拦一次（可以强推，但要自己认）
         const gate = rawMeta.quality;
         if (gate && !gate.pass) {
-            const detail = gate.dimensions.map((d) => `${d.label} ${d.score}`).join(" / ");
-            const ok = window.confirm(
-                `质量门没过（最低 ${gate.lowest} 分，交付线 80）：${detail}\n${gate.blockers.length ? `硬性阻断 ${gate.blockers.length} 条。\n` : ""}仍然要派生卡片吗？（建议先在「自审」里按提示改）`,
+            const failing = gate.dimensions.filter((d) => d.score < 80).map((d) => d.label).join("、");
+            const okConfirm = window.confirm(
+                `出图前检查没全过：${failing || "有项目未通过"} 还没通过。\n${gate.blockers.length ? `另有 ${gate.blockers.length} 条必须先改的问题。\n` : ""}仍然要继续吗？（建议先按上面提示改好再继续）`,
             );
-            if (!ok) return;
+            if (!okConfirm) return;
         }
 
-        const existingByIndex = indexDownstreamBySlot(ctx, "ecommerce:shot-card");
-        const { ops } = buildShotCardOps({
-            planNodeId: ctx.node.id,
-            planNodePosition: ctx.node.position,
-            planNodeWidth: ctx.node.width,
+        const existing = ctx.getDownstream().find((node) => node.type === "ecommerce:image-list");
+        const listMeta: PlanMasterMetadata = {
+            brief,
             plan,
             rawPlanJson,
-            brief,
-            existingByIndex,
-        });
-
-        ctx.applyOps(ops);
-        setMsg(`已派生/更新 ${plan.shots.length} 张设计卡片到右侧画布。`);
-    };
-
-    const handleBatchGenerate = async (onlySlotIndex?: number) => {
-        setErr("");
-        if (!plan?.shots?.length || !ok || blockingProblems.length > 0) {
-            setErr("策划未通过审阅，已阻断付费生图。");
+            problems,
+            ok,
+            reviewText: rawMeta.reviewText || "",
+            driver: rawMeta.driver ?? null,
+            quality: rawMeta.quality ?? null,
+            status: "ready",
+            statusMessage: "逐张来：点某一行的「建这张图」，在单张图节点上改好文字和画面描述，再只生成这一张。",
+        };
+        if (existing) {
+            ctx.applyOps([{ type: "update_node", id: existing.id, metadata: listMeta as unknown as Record<string, unknown> }]);
+            setMsg("右侧「每张图安排」已更新。在那里逐张建图、出图。");
             return;
         }
-        const targetSlots = onlySlotIndex
-            ? [onlySlotIndex]
-            : plan.shots.map((_, idx) => idx + 1);
-
-        const pricing = getPricing();
-        const costLine = formatCost([{ label: "生图", count: targetSlots.length, unit: pricing.imagePrice }]);
-        const confirmText = onlySlotIndex
-            ? `确认向 ComfyUI 提交第 ${onlySlotIndex} 张图（${plan.shots[onlySlotIndex - 1]?.role || ""}）的付费生图队列吗？\n本次：${costLine}`
-            : `确认向 ComfyUI 提交全套 ${targetSlots.length} 张图的付费生图队列吗？\n本次：${costLine}\n（建议先测试单张附图确认风格后再批量生成）`;
-
-        if (!window.confirm(confirmText)) return;
-
-        setBusy(true);
-        setMsg("正在准备上传参考图与提交队列...");
-        try {
-            const shotBySlot = shotMapBySlot(ctx, "ecommerce:shot-card");
-            const { outcomes } = await runShots({
-                ctx,
-                comfyUrl: brief.comfyUrl,
-                brief,
-                planJson: rawPlanJson,
-                slots: targetSlots,
-                apiKey: getApiKey(),
-                shotBySlot,
-                onEvent: (e) => setMsg(e.message),
-            });
-
-            // 回写每张卡片的出图结果（保留用户改过的文案/提示词）
-            const downstream = indexDownstreamBySlot(ctx, "ecommerce:shot-card");
-            const cardIdBySlot: Record<number, string> = {};
-            downstream.forEach((id, slot) => {
-                cardIdBySlot[slot] = id;
-            });
-            const ops = buildShotResultOps({ cardIdBySlot, shotBySlot, outcomes });
-            if (ops.length) ctx.applyOps(ops);
-
-            const done = outcomes.filter((item) => item.ok).length;
-            setMsg(`生图完成 (${done}/${targetSlots.length} 张)！请逐张人工核验产品外观与文字。`);
-        } catch (error) {
-            setErr(error instanceof Error ? error.message : String(error));
-        } finally {
-            setBusy(false);
-        }
+        const listId = `ecom-list-${Date.now()}`;
+        ctx.applyOps([
+            {
+                type: "add_node",
+                id: listId,
+                nodeType: "ecommerce:image-list",
+                title: `每张图安排 · ${brief.productName || "未命名商品"}`,
+                x: ctx.node.position.x + ctx.node.width + 60,
+                y: ctx.node.position.y,
+                width: 400,
+                height: 540,
+                metadata: listMeta as unknown as Record<string, unknown>,
+            },
+            { type: "connect_nodes", fromNodeId: ctx.node.id, toNodeId: listId },
+        ]);
+        setMsg("已生成右侧「每张图安排」节点。在那里逐张建图、出图，这里不用再操作了。");
     };
 
     const handleExportJson = () => {
@@ -216,9 +190,9 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
     return (
         <div className="ec-node" data-canvas-no-zoom style={{ color: ctx.theme.node.text }}>
             <div className="ec-header">
-                <div className="ec-title">📋 策划审阅总控 ({plan?.shots?.length || 0} 张)</div>
+                <div className="ec-title">📋 方案确认 ({plan?.shots?.length || 0} 张)</div>
                 <span className={`ec-badge ${ok && blockingProblems.length === 0 ? "ec-badge-ok" : "ec-badge-err"}`}>
-                    {ok && blockingProblems.length === 0 ? "审阅通过" : `阻断 (${blockingProblems.length})`}
+                    {ok && blockingProblems.length === 0 ? "确认通过" : `阻断 (${blockingProblems.length})`}
                 </span>
             </div>
 
@@ -226,14 +200,14 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 <div className={`ec-gate ${rawMeta.quality.pass ? "ec-gate-pass" : "ec-gate-fail"}`}>
                     <div className="ec-gate-head" onClick={() => setShowGate(!showGate)}>
                         <span>
-                            质量门：
-                            {rawMeta.quality.pass ? "五项过线" : `未过线（最低 ${rawMeta.quality.lowest} 分 / 交付线 80）`}
+                            出图前检查：
+                            {rawMeta.quality.pass ? "五项全部通过" : `有 ${rawMeta.quality.dimensions.filter((d) => d.score < 80).length} 项要改`}
                         </span>
                         <span style={{ opacity: 0.65 }}>{showGate ? "收起" : "展开"}</span>
                     </div>
                     {rawMeta.driver && (
                         <div className="ec-gate-driver">
-                            成交驱动力：{driverLabel(rawMeta.driver.primary)}
+                            这套图主要打：{driverLabel(rawMeta.driver.primary)}
                             {rawMeta.driver.secondary ? ` + ${driverLabel(rawMeta.driver.secondary)}` : ""}
                         </div>
                     )}
@@ -243,7 +217,7 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                                 {rawMeta.quality.dimensions.map((dim) => (
                                     <div key={dim.key} className="ec-gate-dim">
                                         <span>{dim.label}</span>
-                                        <span style={{ color: dim.score >= 80 ? "#10b981" : "#ef4444", fontWeight: 600 }}>{dim.score}</span>
+                                        <span style={{ color: dim.score >= 80 ? "#10b981" : "#ef4444", fontWeight: 600 }}>{dim.score >= 80 ? "通过" : "要改"}</span>
                                     </div>
                                 ))}
                             </div>
@@ -267,9 +241,9 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             <div style={{ display: "flex", gap: 4 }}>
                 {(
                     [
-                        ["shots", "分镜列表"],
-                        ["style", "风格锁定"],
-                        ["evidence", "事实账本"],
+                        ["shots", "每张图安排"],
+                        ["style", "全套统一要求"],
+                        ["evidence", "卖点依据"],
                         ["json", "JSON导入/编辑"],
                     ] as const
                 ).map(([k, label]) => (
@@ -288,7 +262,7 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
             <div className="ec-scroll" onWheel={stop}>
                 {blockingProblems.length > 0 && (
                     <div className="ec-alert ec-alert-err">
-                        <strong>阻断问题（禁止提交生图）：</strong>
+                        <strong>必须先改的问题（改好前不能出图）：</strong>
                         {blockingProblems.map((p, i) => (
                             <div key={i}>• [{p.code}] {p.message}</div>
                         ))}
@@ -308,7 +282,7 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                     <div className="ec-shot-list">
                         {!plan?.shots?.length ? (
                             <div style={{ opacity: 0.65, padding: 12, textAlign: "center" }}>
-                                左边「商品资料」节点点一下 🚀 按钮，这里就会出现 8 张图各自讲什么。
+                                左边「商品信息」节点点「出方案」，这里就会出现每张图各自讲什么。
 不满意的部分，回去改卖点再点一次就行（一次只花 1 次对话）。</div>
                         ) : (
                             plan.shots.map((s, idx) => (
@@ -319,7 +293,7 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                                     </div>
                                     <div style={{ fontSize: 11, opacity: 0.85 }}>{s.task}</div>
                                     {s.copy?.title && (
-                                        <div style={{ fontSize: 11, color: "#3b82f6" }}>文案：{s.copy.title}</div>
+                                        <div style={{ fontSize: 11, color: "#3b82f6" }}>图片上的文字：{s.copy.title}</div>
                                     )}
                                 </div>
                             ))
@@ -359,7 +333,7 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                                 </div>
                             ))
                         ) : (
-                            <div style={{ opacity: 0.6 }}>暂无证据账本记录</div>
+                            <div style={{ opacity: 0.6 }}>暂无卖点依据记录</div>
                         )}
                     </div>
                 )}
@@ -371,7 +345,7 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                             style={{ flex: 1, minHeight: 240, fontFamily: "monospace", fontSize: 11 }}
                             value={jsonDraft}
                             onChange={(e) => setJsonDraft(e.target.value)}
-                            placeholder="粘贴 ComfyUI-EcommerceSkill 策划 JSON..."
+                            placeholder="粘贴 ComfyUI-EcommerceSkill 方案 JSON..."
                         />
                         <div style={{ display: "flex", gap: 6 }}>
                             <button type="button" className="ec-btn ec-btn-primary" style={{ flex: 1 }} onClick={handleReReviewJson} disabled={busy}>
@@ -388,36 +362,26 @@ export function PlanMasterNodeContent({ ctx }: { ctx: CanvasNodeContext }) {
                 {msg && !err && <div className="ec-alert ec-alert-ok">{msg}</div>}
             </div>
 
-            <div className="ec-footer" style={{ flexWrap: "wrap" }}>
+            <div className="ec-footer" style={{ flexWrap: "wrap", gap: 6 }}>
                 <button
                     type="button"
                     className="ec-btn ec-btn-primary"
-                    onClick={handleSpawnShotCards}
+                    style={{ flexBasis: "100%", padding: "9px 8px" }}
+                    onClick={handleSpawnImageList}
                     disabled={!plan?.shots?.length || busy}
                 >
-                    {plan?.shots?.length ? `② 生成 ${plan.shots.length} 张卡片` : "② 生成卡片"}
+                    下一步：生成「每张图安排」→
                 </button>
-                <div style={{ display: "flex", gap: 4 }}>
-                    <button type="button" className="ec-btn" title="导出 zip：图片 + 策划 + 自审记录" onClick={() => void handleExportPack()} disabled={busy}>
-                        导出交付包
+                <div style={{ display: "flex", gap: 4, flexBasis: "100%" }}>
+                    <button type="button" className="ec-btn" style={{ flex: 1 }} title="导出 zip：图片 + 方案 + 检查记录" onClick={() => void handleExportPack()} disabled={busy}>
+                        导出成品包
                     </button>
-                    <button
-                        type="button"
-                        className="ec-btn"
-                        title="P1: 先生成第2张附图验证风格"
-                        onClick={() => handleBatchGenerate(2)}
-                        disabled={!ok || blockingProblems.length > 0 || !plan?.shots?.length || busy}
-                    >
-                        先试 1 张（省钱）
+                    <button type="button" className="ec-btn" style={{ flex: 1 }} onClick={handleExportJson} disabled={!rawPlanJson}>
+                        导出方案 JSON
                     </button>
-                    <button
-                        type="button"
-                        className="ec-btn"
-                        onClick={() => handleBatchGenerate()}
-                        disabled={!ok || blockingProblems.length > 0 || !plan?.shots?.length || busy}
-                    >
-                        全部出图
-                    </button>
+                </div>
+                <div style={{ fontSize: 10, opacity: 0.65, flexBasis: "100%", lineHeight: 1.5 }}>
+                    这个节点只做确认：卖点依据对不对、全套风格统不统一、出图前检查过没过。出图不在这里进行 — 下一步的「每张图安排」里逐张建图、逐张出图，一次只出 1 张。
                 </div>
             </div>
         </div>

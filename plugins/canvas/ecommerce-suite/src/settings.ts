@@ -25,7 +25,7 @@ const PRICING_KEY = "ic.ecommerce.pricing";
 
 export type PricingSettings = {
     imagePrice?: number; // 单张生图价格（元）
-    chatPrice?: number; // 单次对话价格（元），用于策划与质检
+    chatPrice?: number; // 单次对话价格（元），用于方案与成图检查
 };
 
 export function getPricing(): PricingSettings {

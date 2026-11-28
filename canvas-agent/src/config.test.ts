@@ -53,3 +53,38 @@ test("writeConfigFile persists the config content", () => {
         fs.rmSync(base, { recursive: true, force: true });
     }
 });
+
+test("seedBundledSkills copies bundled skills into the workspace when missing", async () => {
+    const { seedBundledSkills } = await import("./config.js");
+    const base = makeTempBase();
+    const workspace = path.join(base, "workspace");
+    const bundled = path.join(base, "bundled-skills");
+    fs.mkdirSync(path.join(bundled, "demo-skill"), { recursive: true });
+    fs.writeFileSync(path.join(bundled, "demo-skill", "SKILL.md"), "# demo");
+    fs.mkdirSync(path.join(bundled, "not-a-skill"), { recursive: true });
+    try {
+        seedBundledSkills(workspace, bundled);
+        assert.equal(fs.readFileSync(path.join(workspace, ".agents", "skills", "demo-skill", "SKILL.md"), "utf8"), "# demo");
+        assert.equal(fs.existsSync(path.join(workspace, ".agents", "skills", "not-a-skill")), false);
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
+});
+
+test("seedBundledSkills never overwrites a skill the user already has", async () => {
+    const { seedBundledSkills } = await import("./config.js");
+    const base = makeTempBase();
+    const workspace = path.join(base, "workspace");
+    const bundled = path.join(base, "bundled-skills");
+    fs.mkdirSync(path.join(bundled, "demo-skill"), { recursive: true });
+    fs.writeFileSync(path.join(bundled, "demo-skill", "SKILL.md"), "# bundled");
+    const existing = path.join(workspace, ".agents", "skills", "demo-skill");
+    fs.mkdirSync(existing, { recursive: true });
+    fs.writeFileSync(path.join(existing, "SKILL.md"), "# user edited");
+    try {
+        seedBundledSkills(workspace, bundled);
+        assert.equal(fs.readFileSync(path.join(existing, "SKILL.md"), "utf8"), "# user edited");
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
+});
