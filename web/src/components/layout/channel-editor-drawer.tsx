@@ -41,6 +41,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     };
 
     const setCapability = (name: string, capability: ModelCapability) => setModels(draft.models.map((model) => (model.name === name ? { ...model, capability } : model)));
+    const setVision = (name: string, vision: "auto" | "yes" | "no") => setModels(draft.models.map((model) => (model.name === name ? { ...model, vision: vision === "auto" ? undefined : vision === "yes" } : model)));
     const setScript = (name: string, script: string) => setModels(draft.models.map((model) => (model.name === name ? { ...model, script: script || undefined } : model)));
     const removeModel = (name: string) => setModels(draft.models.filter((model) => model.name !== name));
 
@@ -103,6 +104,19 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                             </span>
                             <div className="flex shrink-0 items-center gap-2">
                                 <Segmented size="small" value={model.capability} options={capabilityOptions} onChange={(value) => setCapability(model.name, value as ModelCapability)} />
+                                {model.capability === "text" ? (
+                                    <Select
+                                        size="small"
+                                        style={{ width: 118 }}
+                                        value={model.vision === undefined ? "auto" : model.vision ? "yes" : "no"}
+                                        options={[
+                                            { label: t("config.channelEditor.visionAuto"), value: "auto" },
+                                            { label: t("config.channelEditor.visionYes"), value: "yes" },
+                                            { label: t("config.channelEditor.visionNo"), value: "no" },
+                                        ]}
+                                        onChange={(value) => setVision(model.name, value as "auto" | "yes" | "no")}
+                                    />
+                                ) : null}
                                 <Button size="small" type={model.script ? "primary" : "default"} ghost={Boolean(model.script)} onClick={() => setScriptTarget({ name: model.name, capability: model.capability, value: model.script || "" })}>
                                     {t(model.script ? "config.channelEditor.scriptReady" : "config.channelEditor.script")}
                                 </Button>

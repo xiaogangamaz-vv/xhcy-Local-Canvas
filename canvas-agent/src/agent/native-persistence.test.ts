@@ -23,7 +23,7 @@ test("history store persists to disk and a new instance restores conversations",
         first.set("conv-1", [userMsg("你好"), assistantMsg("您好，请问需要什么？")]);
         const filePath = path.join(dir, "native-conversations.json");
         const saved = JSON.parse(fs.readFileSync(filePath, "utf8")) as { version: number; conversations: Record<string, { messages: NativeMessage[] }> };
-        assert.equal(saved.version, 1);
+        assert.equal(saved.version, 2);
         assert.equal(saved.conversations["conv-1"].messages.length, 2);
 
         const restored = new NativeHistoryStore(dir);
@@ -229,4 +229,24 @@ test("toDisplayMessages keeps user and assistant text and summarizes tool calls"
         { role: "tool", text: "canvas_get_state" },
         { role: "assistant", text: "画布是空的" },
     ]);
+});
+
+test("history store migrates a v1 file to v2 and remembers the conversation model", () => {
+    const dir = tmpDir("native-history-");
+    try {
+        const filePath = path.join(dir, "native-conversations.json");
+        fs.writeFileSync(filePath, JSON.stringify({ version: 1, conversations: { old: { updatedAt: 1, messages: [userMsg("旧会话")] } } }), "utf8");
+        const store = new NativeHistoryStore(dir);
+        assert.equal(store.persistent, true);
+        store.set("old", [userMsg("旧会话"), assistantMsg("在的")], { model: "deepseek-v4-pro" });
+        const saved = JSON.parse(fs.readFileSync(filePath, "utf8")) as { version: number; conversations: Record<string, { model?: string }> };
+        assert.equal(saved.version, 2);
+        assert.equal(saved.conversations.old.model, "deepseek-v4-pro");
+        const restored = new NativeHistoryStore(dir);
+        assert.equal(restored.list().find((item) => item.id === "old")?.model, "deepseek-v4-pro");
+        restored.set("old", [userMsg("旧会话"), assistantMsg("在的"), userMsg("继续")]);
+        assert.equal(restored.list().find((item) => item.id === "old")?.model, "deepseek-v4-pro");
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

@@ -17,8 +17,8 @@ export type NativeMessage =
     | { role: "assistant"; content: string | null; tool_calls?: NativeToolCall[] }
     | { role: "tool"; tool_call_id: string; content: string };
 
-/** 历史文件格式版本；与 Agent 通信协议版本独立管理，升级时先备份再迁移。 */
-export const NATIVE_HISTORY_VERSION = 1;
+/** 历史文件格式版本；与 Agent 通信协议版本独立管理，升级时先备份再迁移。v2 起会话记录带 model 与 summary 字段。 */
+export const NATIVE_HISTORY_VERSION = 2;
 
 /** 每个会话最多保留的历史消息条数，超出后从旧到新裁剪。 */
 export const MAX_HISTORY_MESSAGES = 20;
@@ -28,7 +28,13 @@ const MAX_CONVERSATIONS = 50;
 
 const HISTORY_FILE_NAME = "native-conversations.json";
 
-type NativeHistoryFile = { version: number; conversations: Record<string, { updatedAt: number; messages: NativeMessage[] }> };
+/** 结构化压缩摘要：覆盖前 coversMessages 条早期消息的检查点，后续上下文以它代替原文。 */
+export type NativeHistorySummary = { text: string; coversMessages: number; updatedAt: number };
+
+/** 一条会话记录：最近消息原文 + 可选的早期摘要 + 本会话使用的模型。 */
+export type NativeConversationEntry = { updatedAt: number; model?: string; summary?: NativeHistorySummary; messages: NativeMessage[] };
+
+type NativeHistoryFile = { version: number; conversations: Record<string, NativeConversationEntry> };
 
 /** 裁剪历史到上限内，并保证不把 tool 结果与它的 tool_call 拆开（孤儿 tool 消息整段跳过）。 */
 export function trimNativeHistory(messages: NativeMessage[]) {
@@ -46,7 +52,7 @@ export class NativeHistoryStore {
     /** 是否可落盘；文件损坏/版本未知时为 false（纯内存模式）。 */
     readonly persistent: boolean;
     private readonly filePath: string;
-    private readonly conversations = new Map<string, { updatedAt: number; messages: NativeMessage[] }>();
+    private readonly conversations = new Map<string, NativeConversationEntry>();
     private hadFileAtLoad = false;
     private backedUp = false;
 
@@ -68,8 +74,13 @@ export class NativeHistoryStore {
     /** 列出全部会话（按最近更新倒序），供面板的会话列表展示；标题由首条用户消息派生，不另存字段。 */
     list(): NativeConversationSummary[] {
         return [...this.conversations.entries()]
-            .map(([id, entry]) => ({ id, title: conversationTitle(entry.messages), updatedAt: entry.updatedAt, turns: entry.messages.filter((message) => message.role === "user").length }))
+            .map(([id, entry]) => ({ id, title: conversationTitle(entry.messages), updatedAt: entry.updatedAt, turns: entry.messages.filter((message) => message.role === "user").length, ...(entry.model ? { model: entry.model } : {}) }))
             .sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+
+    /** 读取某会话的完整记录（消息 + 摘要 + 模型）；没有时返回 undefined。 */
+    getEntry(conversationId: string): NativeConversationEntry | undefined {
+        return this.conversations.get(conversationId);
     }
 
     /** 删除一个会话并落盘；不存在时返回 false。 */
@@ -79,9 +90,10 @@ export class NativeHistoryStore {
         return true;
     }
 
-    /** 回存某会话的历史：裁剪到上限、淘汰最旧会话，并落盘。 */
-    set(conversationId: string, messages: NativeMessage[]) {
-        this.conversations.set(conversationId, { updatedAt: Date.now(), messages: trimNativeHistory(messages) });
+    /** 回存某会话的历史：裁剪到上限、淘汰最旧会话，并落盘。meta.model 记下本会话最近使用的模型（不传时保留原值），已有摘要不被消息回存冲掉。 */
+    set(conversationId: string, messages: NativeMessage[], meta?: { model?: string }) {
+        const existing = this.conversations.get(conversationId);
+        this.conversations.set(conversationId, { updatedAt: Date.now(), messages: trimNativeHistory(messages), ...(meta?.model || existing?.model ? { model: meta?.model || existing?.model } : {}), ...(existing?.summary ? { summary: existing.summary } : {}) });
         while (this.conversations.size > MAX_CONVERSATIONS) {
             let oldestId = "";
             let oldestAt = Infinity;
@@ -108,12 +120,13 @@ export class NativeHistoryStore {
         this.hadFileAtLoad = true;
         try {
             const data = JSON.parse(raw) as NativeHistoryFile;
-            if (!data || typeof data !== "object" || data.version !== NATIVE_HISTORY_VERSION || !data.conversations || typeof data.conversations !== "object") {
+            if (!data || typeof data !== "object" || (data.version !== 1 && data.version !== NATIVE_HISTORY_VERSION) || !data.conversations || typeof data.conversations !== "object") {
                 throw new Error("历史文件结构或版本不受支持");
             }
             for (const [id, entry] of Object.entries(data.conversations)) {
                 if (entry && Array.isArray(entry.messages)) {
-                    this.conversations.set(id, { updatedAt: Number(entry.updatedAt) || 0, messages: entry.messages });
+                    const summary = entry.summary && typeof entry.summary.text === "string" && Number.isFinite(entry.summary.coversMessages) ? { text: entry.summary.text, coversMessages: entry.summary.coversMessages, updatedAt: Number(entry.summary.updatedAt) || 0 } : undefined;
+                    this.conversations.set(id, { updatedAt: Number(entry.updatedAt) || 0, messages: entry.messages, ...(typeof entry.model === "string" && entry.model ? { model: entry.model } : {}), ...(summary ? { summary } : {}) });
                 }
             }
             return true;
@@ -152,7 +165,7 @@ export function getDefaultNativeHistoryStore() {
 }
 
 /** 面板会话列表里的一条会话摘要。 */
-export type NativeConversationSummary = { id: string; title: string; updatedAt: number; turns: number };
+export type NativeConversationSummary = { id: string; title: string; updatedAt: number; turns: number; model?: string };
 
 /** 取一段文本作为会话标题：压平空白并截断，过长时加省略号。 */
 function titleFromText(text: string) {

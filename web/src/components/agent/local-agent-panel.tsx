@@ -19,7 +19,8 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentPendingToolCall, type AgentPermissionMode, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
-import { resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
+import { decodeChannelModel, encodeChannelModel, resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
+import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
 import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, interruptCodexTurn, interruptNativeTurn, postCodexApproval, postNativeTurn, postState, postToolResult, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
@@ -143,7 +144,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     // canvasContext is intentionally excluded because project updates it every frame during dragging and resizing.
     // The panel uses it only for ref synchronization and debounced postState calls, never during rendering.
     // Subscribing here would rerender the panel every frame and amplify the #185 crash, so it is observed imperatively below.
-    const { width, url, token, connected, enabled, prompt, attachments, sending, waiting, tokenUsage, eventLogs, threads, activeThreadId, workspacePath, loadingThreads, activeTab, runtime, creationMode, confirmTools, permissionMode, models, model, reasoningEffort, activity, conversation, connectError, pendingTool, pendingApprovals } = useAgentStore(
+    const { width, url, token, connected, enabled, prompt, attachments, canvasReferences, sending, waiting, tokenUsage, eventLogs, threads, activeThreadId, workspacePath, loadingThreads, activeTab, runtime, creationMode, confirmTools, permissionMode, models, model, reasoningEffort, activity, conversation, connectError, pendingTool, pendingApprovals } = useAgentStore(
         useShallow((state) => ({
             width: state.width,
             url: state.url,
@@ -152,6 +153,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             enabled: state.enabled,
             prompt: state.prompt,
             attachments: state.attachments,
+            canvasReferences: state.canvasReferences,
             sending: state.sending,
             waiting: state.waiting,
             tokenUsage: state.tokenUsage,
@@ -202,6 +204,37 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     // 内置 Agent 的历史会话列表（历史页签在内置模式下展示，数据来自 Agent 端落盘的原生会话）。
     const [nativeConversations, setNativeConversations] = useState<AgentNativeConversationSummary[]>([]);
     const [loadingNativeConversations, setLoadingNativeConversations] = useState(false);
+    // 内置 Agent 的本会话模型选择（编码后的渠道模型值；空 = 用配置里的默认文本模型），恢复会话时按会话记录的模型回填。
+    const [nativeModelValue, setNativeModelValue] = useState("");
+    const [nativeVision, setNativeVision] = useState<VisionSupport | null>(null);
+    const aiConfig = useConfigStore((state) => state.config);
+    // 内置模式的文本模型选项（全部渠道的 text 模型）与当前生效值；视觉支持状态随选择异步解析（标注 > 注册表 > 启发式）。
+    const nativeTextModelOptions = useMemo(
+        () =>
+            aiConfig.channels.flatMap((channel) =>
+                channel.models
+                    .filter((entry) => entry.capability === "text")
+                    .map((entry) => ({ value: encodeChannelModel(channel.id, entry.name), name: entry.name, channelName: channel.name, vision: entry.vision })),
+            ),
+        [aiConfig],
+    );
+    const effectiveNativeModelValue = nativeModelValue || aiConfig.textModel;
+    const effectiveNativeModelName = decodeChannelModel(effectiveNativeModelValue)?.model || effectiveNativeModelValue;
+    const effectiveNativeChannelVision = nativeTextModelOptions.find((option) => option.value === effectiveNativeModelValue)?.vision;
+    useEffect(() => {
+        if (runtime !== "native" || !effectiveNativeModelName) {
+            setNativeVision(null);
+            return;
+        }
+        let cancelled = false;
+        void resolveVisionSupport(effectiveNativeModelName, effectiveNativeChannelVision).then((support) => {
+            if (!cancelled) setNativeVision(support);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [runtime, effectiveNativeModelName, effectiveNativeChannelVision]);
+    const firstVisionModelOption = nativeTextModelOptions.find((option) => visionSupportSync(option.name, option.vision).vision);
     const loadThreadsSequenceRef = useRef(0);
     const threadMessagesRef = useRef(new Map<string, AgentChatItem[]>());
     const authoritativeHistoryTurnsRef = useRef(new Set<string>());
@@ -322,6 +355,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         try {
             const data = await fetchNativeConversation(endpoint, token, conversationId);
             nativeConversationIdRef.current = conversationId;
+            // 恢复会话时把模型选择切回该会话记录的模型（渠道里能找到同名文本模型时才切）。
+            const savedModel = nativeConversations.find((item) => item.id === conversationId)?.model;
+            if (savedModel) {
+                const config = useConfigStore.getState().config;
+                const match = config.channels.flatMap((channel) => channel.models.filter((entry) => entry.capability === "text").map((entry) => encodeChannelModel(channel.id, entry.name))).find((value) => decodeChannelModel(value)?.model === savedModel);
+                if (match) setNativeModelValue(match);
+            }
             const threadId = useAgentStore.getState().activeThreadId;
             const items: AgentChatItem[] = (data.display || []).map((entry, index) => ({
                 id: `native-history:${conversationId}:${index}`,
@@ -821,7 +861,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const sendNativePrompt = async (requestPrompt: string, rawPrompt: string, files: AgentAttachment[], canvasReferences: CanvasResourceReference[]) => {
         const currentState = useAgentStore.getState();
         if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting) return;
-        const resolved = resolveModelRequestConfig(useConfigStore.getState().config, useConfigStore.getState().config.textModel);
+        const resolved = resolveModelRequestConfig(useConfigStore.getState().config, nativeModelValue || useConfigStore.getState().config.textModel);
         if (!resolved.baseUrl.trim() || !resolved.apiKey.trim() || !resolved.model) {
             addMessage({ role: "error", title: rt("nativeConfigMissing"), text: rt("nativeConfigMissingDescription") });
             useConfigStore.getState().openConfigDialog();
@@ -1140,6 +1180,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     function clearAgentSession(patch: Parameters<typeof setAgentState>[0] = {}) {
         nativeConversationIdRef.current = "";
+        setNativeModelValue("");
         workflowSkillNameRef.current = "";
         loadThreadsSequenceRef.current += 1;
         threadMessagesRef.current.clear();
@@ -1600,6 +1641,43 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         }}
                     />
                     <WorkflowEntryBar theme={theme} onStart={startWorkflow} />
+                    {runtime === "native" ? (
+                        <div className="px-3 pb-1.5">
+                            <div className="flex items-center gap-2">
+                                <select
+                                    aria-label={t("agent.nativeModel.label")}
+                                    value={effectiveNativeModelValue}
+                                    onChange={(event) => setNativeModelValue(event.target.value)}
+                                    className="min-w-0 flex-1 rounded-md border px-2 py-1 text-xs outline-none"
+                                    style={{ background: "transparent", color: theme.node.text, borderColor: theme.node.stroke }}
+                                >
+                                    {nativeTextModelOptions.some((option) => option.value === effectiveNativeModelValue) ? null : <option value={effectiveNativeModelValue}>{effectiveNativeModelName}</option>}
+                                    {nativeTextModelOptions.map((option) => (
+                                        <option key={option.value} value={option.value}>
+                                            {option.name}
+                                            {visionSupportSync(option.name, option.vision).vision ? t("agent.nativeModel.visionSuffix") : ""}
+                                            {aiConfig.channels.length > 1 ? ` · ${option.channelName}` : ""}
+                                        </option>
+                                    ))}
+                                </select>
+                                {nativeVision ? (
+                                    <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
+                                        {nativeVision.vision ? (nativeVision.source === "heuristic" ? t("agent.nativeModel.visionHeuristic") : t("agent.nativeModel.visionYes")) : t("agent.nativeModel.visionNo")}
+                                    </span>
+                                ) : null}
+                            </div>
+                            {nativeVision && !nativeVision.vision && (attachments.length > 0 || canvasReferences.length > 0) ? (
+                                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]" style={{ color: theme.node.muted }}>
+                                    <span>{t("agent.nativeModel.noVisionWarning", { model: effectiveNativeModelName })}</span>
+                                    {firstVisionModelOption ? (
+                                        <button type="button" className="underline" style={{ color: theme.node.text }} onClick={() => setNativeModelValue(firstVisionModelOption.value)}>
+                                            {t("agent.nativeModel.switchTo", { model: firstVisionModelOption.name })}
+                                        </button>
+                                    ) : null}
+                                </div>
+                            ) : null}
+                        </div>
+                    ) : null}
                     <AgentChatComposer
                         prompt={prompt}
                         attachments={attachments.map((attachment) => agentAttachmentToChatAttachment(attachment, endpoint, token))}

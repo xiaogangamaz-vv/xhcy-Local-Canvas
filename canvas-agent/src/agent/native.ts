@@ -205,7 +205,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             messages.push({ role: "assistant", content: reply.content || null, ...(reply.toolCalls.length ? { tool_calls: reply.toolCalls } : {}) });
             if (reply.content) emit("agent_event", { agent: "native", type: "item.completed", item: { type: "agent_message", id: itemId, text: reply.content } });
             if (!reply.toolCalls.length) {
-                if (conversationId) historyStore.set(conversationId, [...history, ...messages.slice(turnStart)]);
+                if (conversationId) historyStore.set(conversationId, [...history, ...messages.slice(turnStart)], { model: deps.modelConfig.model });
                 emit("agent_done", { agent: "native", code: 0 });
                 return;
             }

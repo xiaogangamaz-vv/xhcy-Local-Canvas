@@ -13,6 +13,8 @@ export type ChannelModel = {
     name: string;
     capability: ModelCapability;
     script?: string;
+    /** 人工标注是否支持图片输入（视觉）：true/false 为人工结论，undefined 表示自动识别（注册表/名字启发式）。 */
+    vision?: boolean;
 };
 
 export type ModelChannel = {
@@ -308,7 +310,8 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         seen.add(name);
         const capability = typeof item === "string" ? guessCapability(name) : item.capability || guessCapability(name);
         const script = typeof item === "string" ? undefined : item.script?.trim() || undefined;
-        result.push({ name, capability, script });
+        const vision = typeof item === "string" ? undefined : typeof item.vision === "boolean" ? item.vision : undefined;
+        result.push({ name, capability, script, vision });
     }
     return result;
 }

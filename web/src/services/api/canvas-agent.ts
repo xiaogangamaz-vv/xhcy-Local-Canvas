@@ -93,7 +93,7 @@ export function fetchAgentCosts(endpoint: string, token: string) {
     return fetchAgentJson<AgentCostsResponse>(endpoint, token, "/agent/costs");
 }
 
-export type AgentNativeConversationSummary = { id: string; title: string; updatedAt: number; turns: number };
+export type AgentNativeConversationSummary = { id: string; title: string; updatedAt: number; turns: number; model?: string };
 export type AgentNativeDisplayMessage = { role: "user" | "assistant" | "tool"; text: string };
 
 /** 内置 Agent 的历史会话列表（标题由首条消息派生，按最近更新倒序）。 */
