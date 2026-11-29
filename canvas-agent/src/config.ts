@@ -77,7 +77,8 @@ function initializeWorkspace(workspacePath: string) {
 
 /**
  * 把随包发布的内置技能（如电商视觉）种进工作区的 .agents/skills。
- * 只补缺失的技能目录：用户在面板里改过的技能不会被覆盖。
+ * 完整副本（已有 SKILL.md）不覆盖，保留用户在面板里改过的内容；
+ * 目录缺失或残缺（没有 SKILL.md）时补种修复，避免残缺目录让技能永远加载不到。
  * bundledDir 可注入以便测试；默认读包内的 bundled-skills 目录。
  */
 export function seedBundledSkills(workspacePath: string, bundledDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bundled-skills")) {
@@ -92,8 +93,8 @@ export function seedBundledSkills(workspacePath: string, bundledDir = path.join(
         const source = path.join(bundledDir, entry.name);
         if (!fs.existsSync(path.join(source, "SKILL.md"))) continue;
         const target = path.join(workspacePath, ".agents", "skills", entry.name);
-        if (fs.existsSync(target)) continue;
-        fs.cpSync(source, target, { recursive: true });
+        if (fs.existsSync(path.join(target, "SKILL.md"))) continue;
+        fs.cpSync(source, target, { recursive: true, force: true });
     }
 }
 

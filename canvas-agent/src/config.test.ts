@@ -71,6 +71,24 @@ test("seedBundledSkills copies bundled skills into the workspace when missing", 
     }
 });
 
+test("seedBundledSkills repairs a leftover skill directory that has no SKILL.md", async () => {
+    const { seedBundledSkills } = await import("./config.js");
+    const base = makeTempBase();
+    const workspace = path.join(base, "workspace");
+    const bundled = path.join(base, "bundled-skills");
+    fs.mkdirSync(path.join(bundled, "demo-skill"), { recursive: true });
+    fs.writeFileSync(path.join(bundled, "demo-skill", "SKILL.md"), "# bundled");
+    const leftover = path.join(workspace, ".agents", "skills", "demo-skill");
+    fs.mkdirSync(leftover, { recursive: true });
+    fs.writeFileSync(path.join(leftover, "stale.txt"), "stale");
+    try {
+        seedBundledSkills(workspace, bundled);
+        assert.equal(fs.readFileSync(path.join(leftover, "SKILL.md"), "utf8"), "# bundled");
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
+});
+
 test("seedBundledSkills never overwrites a skill the user already has", async () => {
     const { seedBundledSkills } = await import("./config.js");
     const base = makeTempBase();

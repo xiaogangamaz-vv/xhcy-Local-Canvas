@@ -22,6 +22,8 @@ export type NativeDeps = {
     historyStore?: NativeHistoryStore;
     /** 成本账本所在目录；默认配置目录，测试可注入临时目录。 */
     costLedgerDir?: string;
+    /** 模型服务空闲超时（毫秒）；默认 UPSTREAM_IDLE_TIMEOUT_MS，测试可注入更小值。 */
+    idleTimeoutMs?: number;
 };
 
 /** 用户随本轮消息附带的文件；原生模式只把图片转成多模态内容发给模型。 */
@@ -36,6 +38,9 @@ export type NativeTurnOptions = {
 
 /** 单轮任务内模型与工具的最大往返轮数，防止模型无限调用工具。 */
 const MAX_ROUNDS = 24;
+
+/** 模型服务空闲超时：连续无任何数据返回超过 90 秒判定请求卡死，中断并报错；流式输出只要持续有数据就不受影响，用户手动停止优先。 */
+const UPSTREAM_IDLE_TIMEOUT_MS = 90_000;
 
 const NATIVE_MODE_NOTE = "你现在运行在画布的原生模式下：没有外部编程工具，所有画布操作都通过本轮提供的工具完成，工具结果会直接返回给你。完成任务后，用简洁中文向用户汇报做了什么；涉及费用的生成动作，仍按上文纪律先经用户确认再执行。";
 
@@ -141,7 +146,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             const itemId = `${turnKey}-message-${round}`;
             const reply = await requestChatCompletion(deps.modelConfig, messages, (delta) => {
                 emit("agent_event", { agent: "native", type: "item.updated", item: { type: "agent_message", id: itemId, delta } });
-            }, controller.signal);
+            }, controller.signal, deps.idleTimeoutMs);
             const callGenerationCalls = reply.toolCalls.filter((call) => GENERATION_TOOL_NAMES.has(call.function.name)).length;
             cost.modelCalls += 1;
             cost.toolCalls += reply.toolCalls.length;
@@ -224,11 +229,11 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
 class StreamFallbackError extends Error {}
 
 /** 请求一次聊天补全，优先流式输出文本增量，不支持流式时自动回退。 */
-async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal) {
+async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs?: number) {
     try {
-        return await postChatCompletion(config, messages, true, onDelta, signal);
+        return await postChatCompletion(config, messages, true, onDelta, signal, idleTimeoutMs);
     } catch (error) {
-        if (error instanceof StreamFallbackError && !signal.aborted) return postChatCompletion(config, messages, false, onDelta, signal);
+        if (error instanceof StreamFallbackError && !signal.aborted) return postChatCompletion(config, messages, false, onDelta, signal, idleTimeoutMs);
         throw error;
     }
 }
@@ -242,31 +247,73 @@ function toNativeUsage(usage: { prompt_tokens?: number; completion_tokens?: numb
     return { promptTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : null, completionTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null };
 }
 
-/** 向 {baseUrl}/chat/completions 发送一次请求并解析回复。 */
-async function postChatCompletion(config: NativeModelConfig, messages: NativeMessage[], stream: boolean, onDelta: (text: string) => void, signal: AbortSignal) {
-    const response = await fetch(`${config.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
-        body: JSON.stringify({ model: config.model, messages, tools: nativeTools(), stream, ...(stream ? { stream_options: { include_usage: true } } : {}) }),
-        signal,
-    });
-    if (!response.ok) {
-        const detail = (await response.text().catch(() => "")).slice(0, 300);
-        if (stream && [400, 404, 405, 415, 422].includes(response.status)) throw new StreamFallbackError();
-        throw new Error(`模型服务请求失败（HTTP ${response.status}）${detail ? `：${detail}` : ""}`);
-    }
-    if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
-        return readStreamingCompletion(response.body, onDelta);
-    }
-    const data = (await response.json()) as { choices?: Array<{ message?: { content?: string | null; tool_calls?: NativeToolCall[] } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-    const message = data.choices?.[0]?.message;
-    const content = message?.content || "";
-    if (content) onDelta(content);
-    return { content, toolCalls: message?.tool_calls || [], usage: toNativeUsage(data.usage) };
+/**
+ * 在用户停止信号之上叠一层空闲超时：poke() 表示刚收到数据、重置计时；
+ * 连续 UPSTREAM_IDLE_TIMEOUT_MS 无数据则自动中断，并用 timedOut() 与用户手动停止区分。
+ */
+function createIdleAbort(upstream: AbortSignal, idleTimeoutMs: number) {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const onUpstreamAbort = () => controller.abort();
+    if (upstream.aborted) controller.abort();
+    else upstream.addEventListener("abort", onUpstreamAbort, { once: true });
+    const poke = () => {
+        if (controller.signal.aborted) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, idleTimeoutMs);
+        timer.unref?.();
+    };
+    poke();
+    return {
+        signal: controller.signal,
+        poke,
+        timedOut: () => timedOut,
+        dispose: () => {
+            if (timer) clearTimeout(timer);
+            upstream.removeEventListener("abort", onUpstreamAbort);
+        },
+    };
 }
 
-/** 解析 SSE 流式补全，累积文本增量与分片到达的工具调用。 */
-async function readStreamingCompletion(body: ReadableStream<Uint8Array>, onDelta: (text: string) => void) {
+/** 向 {baseUrl}/chat/completions 发送一次请求并解析回复；上游长时间无响应时中断并给出可读原因，不再无限等待。 */
+async function postChatCompletion(config: NativeModelConfig, messages: NativeMessage[], stream: boolean, onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs = UPSTREAM_IDLE_TIMEOUT_MS) {
+    const idle = createIdleAbort(signal, idleTimeoutMs);
+    try {
+        const response = await fetch(`${config.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
+            body: JSON.stringify({ model: config.model, messages, tools: nativeTools(), stream, ...(stream ? { stream_options: { include_usage: true } } : {}) }),
+            signal: idle.signal,
+        });
+        if (!response.ok) {
+            const detail = (await response.text().catch(() => "")).slice(0, 300);
+            if (stream && [400, 404, 405, 415, 422].includes(response.status)) throw new StreamFallbackError();
+            throw new Error(`模型服务请求失败（HTTP ${response.status}）${detail ? `：${detail}` : ""}`);
+        }
+        if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
+            return await readStreamingCompletion(response.body, onDelta, idle.poke);
+        }
+        const data = (await response.json()) as { choices?: Array<{ message?: { content?: string | null; tool_calls?: NativeToolCall[] } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+        const message = data.choices?.[0]?.message;
+        const content = message?.content || "";
+        if (content) onDelta(content);
+        return { content, toolCalls: message?.tool_calls || [], usage: toNativeUsage(data.usage) };
+    } catch (error) {
+        if (idle.timedOut()) {
+            throw new Error(`模型服务连续 ${Math.round(idleTimeoutMs / 1000)} 秒没有任何响应，已中断本次请求；请检查网络与模型配置（例如纯文本模型收到图片输入时，上游可能直接不响应）`);
+        }
+        throw error;
+    } finally {
+        idle.dispose();
+    }
+}
+
+/** 解析 SSE 流式补全，累积文本增量与分片到达的工具调用；每收到一块数据回调 onChunk 以重置空闲超时。 */
+async function readStreamingCompletion(body: ReadableStream<Uint8Array>, onDelta: (text: string) => void, onChunk?: () => void) {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -302,6 +349,7 @@ async function readStreamingCompletion(body: ReadableStream<Uint8Array>, onDelta
     for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        onChunk?.();
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() || "";

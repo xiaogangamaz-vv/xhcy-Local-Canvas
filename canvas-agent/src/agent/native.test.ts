@@ -224,6 +224,33 @@ test("interruptNativeTurn stops a running turn with the stopped error", async ()
     }
 });
 
+test("runNativeTurn aborts with a readable error when the model service never responds", async () => {
+    const server = createServer((req) => {
+        req.resume();
+        // 故意不写任何响应，模拟上游卡死不回话。
+    });
+    const baseUrl = await new Promise<string>((resolve) => {
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            resolve(`http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`);
+        });
+    });
+    try {
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        const startedAt = Date.now();
+        await runNativeTurn("你好", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir, idleTimeoutMs: 100,
+        });
+        assert.ok(Date.now() - startedAt < 5000, "空闲超时应迅速中断，而不是无限等待");
+        const error = events.find((event) => event.type === "agent_error");
+        assert.match(String(error?.payload.message || ""), /没有任何响应/);
+        assert.deepEqual(events.at(-1), { type: "agent_done", payload: { agent: "native", code: 1 } });
+    } finally {
+        server.close();
+    }
+});
+
 test("runNativeTurn reports model errors via agent_error", async () => {
     const server = createServer((_req, res) => {
         res.writeHead(500, { "content-type": "application/json" });
