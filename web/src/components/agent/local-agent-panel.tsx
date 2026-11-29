@@ -11,19 +11,21 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { imageMetadata } from "@/lib/canvas/canvas-node-factory";
 import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
-import { resolveCanvasReferenceImages } from "@/lib/canvas/canvas-resource-references";
+import { resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { readImageMeta } from "@/lib/image-utils";
 import { randomId } from "@/lib/utils";
 import { uploadImage } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useShallow } from "zustand/react/shallow";
-import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentModel, type AgentPendingApproval, type AgentPendingToolCall, type AgentPermissionMode, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
+import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentPendingToolCall, type AgentPermissionMode, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
+import { resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
-import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, postCodexApproval, postState, postToolResult } from "@/services/api/canvas-agent";
+import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, postCodexApproval, postNativeTurn, postState, postToolResult } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
+import { AGENT_CREATION_MODES, withCreationModePrefix } from "./agent-creation-modes";
 import { AgentConnectView } from "./agent-connect-view";
 import {
     activityDeltaFallback,
@@ -134,7 +136,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     // canvasContext is intentionally excluded because project updates it every frame during dragging and resizing.
     // The panel uses it only for ref synchronization and debounced postState calls, never during rendering.
     // Subscribing here would rerender the panel every frame and amplify the #185 crash, so it is observed imperatively below.
-    const { width, url, token, connected, enabled, prompt, attachments, sending, waiting, tokenUsage, eventLogs, threads, activeThreadId, workspacePath, loadingThreads, activeTab, confirmTools, permissionMode, models, model, reasoningEffort, activity, conversation, connectError, pendingTool, pendingApprovals } = useAgentStore(
+    const { width, url, token, connected, enabled, prompt, attachments, sending, waiting, tokenUsage, eventLogs, threads, activeThreadId, workspacePath, loadingThreads, activeTab, runtime, creationMode, confirmTools, permissionMode, models, model, reasoningEffort, activity, conversation, connectError, pendingTool, pendingApprovals } = useAgentStore(
         useShallow((state) => ({
             width: state.width,
             url: state.url,
@@ -152,6 +154,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             workspacePath: state.workspacePath,
             loadingThreads: state.loadingThreads,
             activeTab: state.activeTab,
+            runtime: state.runtime,
+            creationMode: state.creationMode,
             confirmTools: state.confirmTools,
             permissionMode: state.permissionMode,
             models: state.models,
@@ -534,6 +538,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             void loadSkills(endpoint, token, Boolean(data?.forceReload));
         });
         source.addEventListener("agent_error", (event) => {
+            // 内置通道没有 codex_state 兜底，错误事件到达即结束本轮等待。
+            if (useAgentStore.getState().runtime === "native") setAgentState({ sending: false, waiting: false });
             const data = parseEventData<AgentEventPayload>(event);
             if (!data) return;
             enqueueEvent(() => {
@@ -541,6 +547,12 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 if (!registerLiveAgentTurn(data, authoritativeHistoryTurnsRef.current, liveTurnKeysRef.current)) return;
                 showAgentError(data.message, data, !data.replayed);
             });
+        });
+        source.addEventListener("agent_done", () => {
+            if (!isCurrentConnection()) return;
+            // 与 /agent/claude/turn 同款契约：非 Codex 运行时以 agent_done 作为回合结束信号。
+            if (useAgentStore.getState().runtime !== "native") return;
+            setAgentState({ sending: false, waiting: false, activity: rt("completed") });
         });
         source.onerror = () => {
             if (disposed || protocolRejected) return;
@@ -638,7 +650,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             setAgentState({ canvasReferences });
             message.warning(rt(canvasReferences.length ? "someCanvasReferencesMissing" : "canvasReferencesMissing"));
         }
-        const requestPrompt = promptWithCanvasReferences(promptWithAttachments(text, files), canvasReferences);
+        const requestPrompt = withCreationModePrefix(promptWithCanvasReferences(promptWithAttachments(text, files), canvasReferences), creationMode);
+        if (currentState.runtime === "native") {
+            await sendNativePrompt(requestPrompt, prompt, files, canvasReferences);
+            return;
+        }
         if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting || currentState.loadingThreads || !["ready", "warning"].includes(currentState.conversation.status)) return;
         let referenceImages: AgentAttachment[] = [];
         if (canvasReferences.some((item) => item.kind === "image")) {
@@ -736,6 +752,43 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             } else {
                 setAgentState({ sending: false, messages: removeFailedPending(state.messages), ...restoreDraft });
             }
+            addEventLog(rt("sendFailed"), error);
+        }
+    };
+
+    // 内置 Agent 发送路径：不走 Codex 会话状态机，只提交 prompt + 站点模型配置，
+    // 回合事件（agent_event / agent_error / agent_done）仍走现有 /events 通道渲染。
+    const sendNativePrompt = async (requestPrompt: string, rawPrompt: string, files: AgentAttachment[], canvasReferences: CanvasResourceReference[]) => {
+        const currentState = useAgentStore.getState();
+        if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting) return;
+        const resolved = resolveModelRequestConfig(useConfigStore.getState().config, useConfigStore.getState().config.textModel);
+        if (!resolved.baseUrl.trim() || !resolved.apiKey.trim() || !resolved.model) {
+            addMessage({ role: "error", title: rt("nativeConfigMissing"), text: rt("nativeConfigMissingDescription") });
+            useConfigStore.getState().openConfigDialog();
+            return;
+        }
+        const text = rawPrompt.trim();
+        const messageId = createId();
+        const userText = text || rt(files.length ? "imagesSent" : "canvasReferencesSent", { count: files.length || canvasReferences.length });
+        const messageReferences: AgentCanvasReference[] = canvasReferences.map(({ nodeId, label, title, kind, previewUrl, text }) => ({ nodeId, label, title, kind, previewUrl, text }));
+        setAgentState({ prompt: "", attachments: [], canvasReferences: [], activity: rt("sending"), sending: true, waiting: true, activeTurnId: "" });
+        addMessage({ id: messageId, itemId: "synthetic:user", clientMessageId: messageId, threadId: currentState.activeThreadId, turnId: "", role: "user", text: userText, attachments: files, canvasReferences: messageReferences });
+        addEventLog(rt("sendTask"), `${resolved.model} · ${compactText(text) || rt("attachmentsOnly")}`);
+        // 内置回合契约只接受纯文本 prompt：去掉“图片已作为附件提供”的提示，Agent 可按 nodeId 调用工具查看素材。
+        const nativePrompt = requestPrompt.replace("\n其中图片素材的实际内容已作为本轮图片附件提供，可直接查看；nodeId 用于后续画布操作。", "");
+        try {
+            await postNativeTurn(endpoint, token, { prompt: nativePrompt, baseUrl: resolved.baseUrl, apiKey: resolved.apiKey, model: resolved.model });
+        } catch (error) {
+            const errorText = error instanceof Error ? error.message : rt("sendFailed");
+            const state = useAgentStore.getState();
+            const removeFailedPending = (messages: AgentChatItem[]) => messages.filter((item) => item.clientMessageId !== messageId || Boolean(item.turnId));
+            threadMessagesRef.current.forEach((messages, cachedThreadId) => {
+                const next = removeFailedPending(messages);
+                if (next.length !== messages.length) threadMessagesRef.current.set(cachedThreadId, next);
+            });
+            const restoreDraft = state.prompt || state.attachments.length || state.canvasReferences.length ? {} : { prompt: rawPrompt, attachments: files, canvasReferences };
+            setAgentState({ activity: rt("sendFailed"), sending: false, waiting: false, messages: removeFailedPending(state.messages), ...restoreDraft });
+            addMessage({ threadId: state.activeThreadId, turnId: "", role: "error", title: rt("sendFailed"), text: errorText });
             addEventLog(rt("sendFailed"), error);
         }
     };
@@ -1234,7 +1287,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             return;
         }
         if (event.type === "item.completed" && event.item?.type === "agent_message" && event.item.id) {
-            const scoped = scopeEventChatItem(event, { id: event.item.id, role: "assistant", title: "Codex", text: stringText(event.item.text) }, event.item.id);
+            const scoped = scopeEventChatItem(event, { id: event.item.id, role: "assistant", title: eventAgentTitle(event), text: stringText(event.item.text) }, event.item.id);
             const currentMessages = useAgentStore.getState().messages;
             const index = currentMessages.findIndex((message) => message.id === scoped.id);
             if (index >= 0) {
@@ -1293,6 +1346,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 activeTurnId: current.activeTurnId === scope.turnId ? "" : current.activeTurnId,
                 messages: current.messages.map((message) => message.threadId === scope.threadId && message.turnId === scope.turnId && message.streamId ? { ...message, streamId: undefined } : message),
             });
+            if (useAgentStore.getState().runtime === "native") setAgentState({ sending: false, waiting: false });
             if (event.status === "failed") showAgentError(event.error?.message, event, !event.replayed);
         }
         const item = formatAgentEvent(event);
@@ -1303,7 +1357,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         if (!text) return;
         const itemId = event.item?.id;
         if (!itemId) return;
-        const scoped = scopeEventChatItem(event, { id: itemId, role: "assistant", title: "Codex", text, streamId: itemId }, itemId);
+        const scoped = scopeEventChatItem(event, { id: itemId, role: "assistant", title: eventAgentTitle(event), text, streamId: itemId }, itemId);
         const currentMessages = useAgentStore.getState().messages;
         const index = currentMessages.findIndex((message) => message.id === scoped.id);
         if (index < 0) {
@@ -1366,6 +1420,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     connected={connected}
                     activity={activity}
                     connectError={connectError}
+                    runtime={runtime}
+                    onRuntimeChange={(runtime) => {
+                        localStorage.setItem("canvas-agent-runtime", runtime);
+                        setAgentState({ runtime });
+                    }}
                     onUrlChange={(url) => setAgentState({ url, connectError: "" })}
                     onTokenChange={(token) => setAgentState({ token, connectError: "" })}
                     onToggleEnabled={toggleAgentConnection}
@@ -1400,29 +1459,39 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     <AgentChatTimeline theme={theme} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}
+                    <CreationModeBar
+                        theme={theme}
+                        value={creationMode}
+                        onChange={(mode) => {
+                            localStorage.setItem("canvas-agent-creation-mode", mode);
+                            setAgentState({ creationMode: mode });
+                        }}
+                    />
                     <AgentChatComposer
                         prompt={prompt}
                         attachments={attachments.map((attachment) => agentAttachmentToChatAttachment(attachment, endpoint, token))}
-                        disabled={!connected || !conversationReady || loadingThreads}
+                        disabled={runtime === "native" ? !connected : !connected || !conversationReady || loadingThreads}
                         sending={sending || waiting}
                         placeholder={!connected
                             ? t("agent.panel.offlinePlaceholder")
-                            : conversation.status === "idle" || conversation.status === "preparing"
-                            ? t("agent.panel.mcpInitializing")
-                            : conversation.status === "failed"
-                                ? t("agent.panel.initFailed")
-                                : t("agent.panel.placeholder")}
+                            : runtime === "native"
+                                ? t("agent.panel.nativePlaceholder")
+                                : conversation.status === "idle" || conversation.status === "preparing"
+                                    ? t("agent.panel.mcpInitializing")
+                                    : conversation.status === "failed"
+                                        ? t("agent.panel.initFailed")
+                                        : t("agent.panel.placeholder")}
                         theme={theme}
                         onPromptChange={(prompt) => setAgentState({ prompt })}
                         onSubmit={sendPrompt}
-                        onStop={stopTurn}
+                        onStop={runtime === "native" ? undefined : stopTurn}
                         onAddFiles={addAttachments}
                         onRemoveAttachment={removeAttachment}
                         confirmTools={confirmTools}
                         onConfirmToolsChange={(confirmTools) => setAgentState({ confirmTools })}
-                        permissionMode={permissionMode}
-                        onPermissionModeChange={changePermissionMode}
-                        models={models}
+                        permissionMode={runtime === "native" ? undefined : permissionMode}
+                        onPermissionModeChange={runtime === "native" ? undefined : changePermissionMode}
+                        models={runtime === "native" ? [] : models}
                         model={model}
                         reasoningEffort={reasoningEffort}
                         onModelChange={(model) => {
@@ -1452,6 +1521,32 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     if (headless) return null;
     return embedded ? content : null;
+}
+
+function CreationModeBar({ theme, value, onChange }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes]; value: AgentCreationMode; onChange: (mode: AgentCreationMode) => void }) {
+    const { t } = useTranslation();
+    return (
+        <div className="flex flex-wrap items-center gap-1 px-3 pt-2">
+            <span className="mr-0.5 text-[11px]" style={{ color: theme.node.muted }}>
+                {t("agent.modes.label")}
+            </span>
+            {AGENT_CREATION_MODES.map((mode) => {
+                const selected = mode.value === value;
+                return (
+                    <button
+                        key={mode.value}
+                        type="button"
+                        aria-pressed={selected}
+                        className={`h-6 rounded-full border px-2 text-[11px] leading-none transition hover:bg-black/5 dark:hover:bg-white/10 ${selected ? "font-medium" : ""}`}
+                        style={{ borderColor: selected ? theme.node.text : theme.node.stroke, color: selected ? theme.node.text : theme.node.muted }}
+                        onClick={() => onChange(mode.value)}
+                    >
+                        {t(mode.labelKey)}
+                    </button>
+                );
+            })}
+        </div>
+    );
 }
 
 function acquireAgentClientId() {
@@ -1499,6 +1594,10 @@ function saveAgentClientId(clientId: string) {
     } catch {
         // The in-memory identity still keeps request ownership consistent within the current page session.
     }
+}
+
+function eventAgentTitle(event: AgentEventPayload) {
+    return event.agent === "native" ? i18n.t("agent.runtimeSelect.native") : "Codex";
 }
 
 function eventScope(event: AgentEventPayload) {

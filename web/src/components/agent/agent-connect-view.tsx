@@ -5,6 +5,7 @@ import { Copy, KeyRound, Link2, PlugZap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import type { AgentRuntime } from "@/stores/use-agent-store";
 
 // 白标：默认不展示任何上游安装命令。需要恢复时用 VITE_AGENT_COMMAND 指定自己的
 // 启动命令、VITE_AGENT_PLUGIN_ID 指定自己的 Codex 插件 ID。
@@ -21,6 +22,8 @@ export function AgentConnectView({
     connected,
     activity,
     connectError,
+    runtime,
+    onRuntimeChange,
     onUrlChange,
     onTokenChange,
     onToggleEnabled,
@@ -32,6 +35,8 @@ export function AgentConnectView({
     connected: boolean;
     activity: string;
     connectError: string;
+    runtime: AgentRuntime;
+    onRuntimeChange: (runtime: AgentRuntime) => void;
     onUrlChange: (value: string) => void;
     onTokenChange: (value: string) => void;
     onToggleEnabled: () => void;
@@ -104,6 +109,37 @@ export function AgentConnectView({
                             </Fragment>
                         );
                     })}
+                </div>
+                <div className="rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>
+                    <div className="text-sm font-medium leading-5">{t("agent.runtimeSelect.title")}</div>
+                    <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
+                        {t("agent.runtimeSelect.description")}
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-2">
+                        {(
+                            [
+                                { value: "native", title: t("agent.runtimeSelect.native"), hint: t("agent.runtimeSelect.nativeHint") },
+                                { value: "codex", title: t("agent.runtimeSelect.codex"), hint: t("agent.runtimeSelect.codexHint") },
+                            ] as Array<{ value: AgentRuntime; title: string; hint: string }>
+                        ).map((option) => {
+                            const selected = runtime === option.value;
+                            return (
+                                <button
+                                    key={option.value}
+                                    type="button"
+                                    aria-pressed={selected}
+                                    className="rounded-md border px-3 py-2 text-left transition hover:bg-black/5 dark:hover:bg-white/10"
+                                    style={{ borderColor: selected ? theme.node.text : theme.node.stroke, color: theme.node.text }}
+                                    onClick={() => onRuntimeChange(option.value)}
+                                >
+                                    <span className={`block text-sm leading-5 ${selected ? "font-medium" : ""}`}>{option.title}</span>
+                                    <span className="mt-0.5 block text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                                        {option.hint}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
                 </div>
                 <div className="rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>
                     <div className="flex flex-wrap items-start justify-between gap-3">

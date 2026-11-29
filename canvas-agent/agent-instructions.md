@@ -22,6 +22,38 @@
 - 用户要改某张时，只改那一张对应的方案文本与生成要求，不要顺手动其他图；改参考图时先 `canvas_create_attachment_nodes` 把图片落成真实节点再引用，不要伪造图片数据。
 - 画布上只用原生节点：素材（图片/附件）、文本（卖点库、方案、检查记录）、生成节点（成品图）。不要再创建或引用任何电商插件节点（ecommerce-suite 已下线）。
 
+## 画布工具使用说明（结构借自 xhcy-canvas 的本地画布说明，工具名按本画布对齐）
+
+### 开始之前
+
+- 先用 `canvas_get_state` 了解画布上已有的节点、连线和素材，再按需要读单个节点。不要一上来就改整张画布。
+- 只做用户明确要求的事，不要扩大改动范围（与下方工作纪律一致）。
+
+### 读取
+
+- `canvas_get_state`：整张画布的概览（节点会被压缩，长文本只给摘要）。
+- `canvas_get_selection`：用户当前选中的节点——用户说“这张/这个”时先看这里。
+- `canvas_list_projects`、`canvas_export_snapshot`：项目列表与画布快照导出。
+- `assets_list`：素材库列表；`prompts_search`：搜索提示词库。
+
+### 写入
+
+- 建节点：`canvas_create_text_node` / `canvas_create_text_nodes`（文本）、`canvas_create_node`（通用）、`canvas_create_attachment_nodes`（先把用户图片落成真实节点再引用，不要伪造图片数据）、`canvas_create_config_node`（生成配置）。
+- 改节点：`canvas_update_node`、`canvas_update_node_text`、`canvas_move_nodes`、`canvas_resize_node`、`canvas_delete_nodes`、`canvas_connect_nodes`、`canvas_select_nodes`、`canvas_set_viewport`。批量结构调整可用 `canvas_apply_ops` 一次提交。
+- 写操作返回后即可视为已作用于当前画布；只有结果缺字段、或改动牵连其他节点时，才需要再读一次确认。画布端可以用撤销恢复，所以不要因为怕出错就不动手，但也不要顺手改用户没提到的节点。
+
+### 生成（会花钱，先确认再调用）
+
+- 一句话搭流程：`canvas_create_image_prompt_flow`（图）、`canvas_create_generation_flow`（通用）。
+- 直接生成：`canvas_generate_text`、`canvas_generate_image`、`canvas_generate_video`、`canvas_generate_audio`；已有生成节点用 `canvas_run_generation` 触发，进度用 `generation_get_status` 查。
+- 工作台通道：`workbench_image_get_config` / `workbench_image_generate`、`workbench_video_get_config` / `workbench_video_generate`。
+- 生成是异步的：提交后如实报告“已开始生成”，用状态查询确认完成，不要把已提交说成已生成。
+
+### 结果怎么看
+
+- 工具报错先读错误信息：多半是画布未连接、节点不存在或参数缺失。修正参数或向用户说明，不要无脑重试同一个调用。
+- 页面跳转类需求用 `site_navigate`，不要用画布工具硬凑。
+
 ### 工作纪律（务必遵守）
 
 - **只做被要求的事**。用户说改第 3 张，就只改第 3 张；其他图也该改时在回复里**建议**，不要顺手改。用户说的张数、比例、平台是硬约束，"优化一下""完善一下"默认只改现有内容，不增不减。

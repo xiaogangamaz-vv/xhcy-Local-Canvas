@@ -14,6 +14,8 @@ export type AgentEventLog = { id: string; time: string; title: string; text: str
 export type AgentPendingToolCall = { requestId: string; name: string; input?: { ops?: CanvasAgentOp[]; path?: string } & Record<string, unknown> };
 export type AgentPermissionMode = "request" | "automatic" | "full";
 export type AgentReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+export type AgentRuntime = "native" | "codex";
+export type AgentCreationMode = "free" | "script-original" | "script-adapt" | "direct" | "prompt-optimize";
 export type AgentModel = {
     id: string;
     model: string;
@@ -69,6 +71,8 @@ type AgentStore = {
     workspacePath: string;
     loadingThreads: boolean;
     activeTab: AgentPanelTab;
+    runtime: AgentRuntime;
+    creationMode: AgentCreationMode;
     confirmTools: boolean;
     permissionMode: AgentPermissionMode;
     models: AgentModel[];
@@ -121,6 +125,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     workspacePath: "",
     loadingThreads: false,
     activeTab: "setup",
+    runtime: typeof window === "undefined" ? "native" : (localStorage.getItem("canvas-agent-runtime") as AgentRuntime) === "codex" ? "codex" : "native",
+    creationMode: typeof window === "undefined" ? "free" : (localStorage.getItem("canvas-agent-creation-mode") as AgentCreationMode) || "free",
     confirmTools: false,
     permissionMode: typeof window === "undefined" ? "request" : (localStorage.getItem("canvas-agent-permission-mode") as AgentPermissionMode) || "request",
     models: [],

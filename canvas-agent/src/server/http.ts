@@ -4,6 +4,7 @@ import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 
 import { runClaudeTurn } from "../agent/claude.js";
+import { runNativeTurn } from "../agent/native.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
 import { messageMetadataStore } from "../agent/message-metadata.js";
@@ -422,6 +423,16 @@ export function startHttpServer() {
     }));
     app.post("/agent/claude/turn", (req, res) => {
         runClaudeTurn(String(req.body?.prompt || ""), emit);
+        res.json({ ok: true });
+    });
+    app.post("/agent/native/turn", (req, res) => {
+        const prompt = String(req.body?.prompt || "");
+        const baseUrl = String(req.body?.baseUrl || "").trim();
+        const apiKey = String(req.body?.apiKey || "");
+        const model = String(req.body?.model || "").trim();
+        if (!prompt.trim()) return res.status(400).json({ ok: false, error: "请输入任务内容" });
+        if (!baseUrl || !apiKey || !model) return res.status(400).json({ ok: false, error: "缺少模型配置：需要填写模型服务地址（baseUrl）、API Key 和模型名称（model）" });
+        void runNativeTurn(prompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model } });
         res.json({ ok: true });
     });
     app.use((_req, res) => res.status(404).json({ ok: false, error: "not found" }));
