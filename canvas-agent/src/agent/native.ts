@@ -7,7 +7,7 @@ import { toolDescriptions, toolInputSchemas, toolNames } from "../canvas/schemas
 import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
 import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
-import { getDefaultNativeHistoryStore, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
+import { getDefaultNativeHistoryStore, sanitizeHistoryTail, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
 import type { AgentEmit } from "./types.js";
 
 /** 原生模式使用的 OpenAI 兼容模型配置；apiKey 只进请求头，不写日志、不落盘。 */
@@ -28,6 +28,8 @@ export type NativeDeps = {
     retryDelaysMs?: number[];
     /** 跳过生成类工具的付费确认关卡；默认不跳过（关卡开启），仅测试等无面板场景显式设置。 */
     skipGenerationApproval?: boolean;
+    /** 单轮预算上限覆盖；默认 TURN_BUDGET_CAPS，测试可注入更小值。 */
+    budgetCaps?: TurnBudgetCaps;
 };
 
 /** 用户随本轮消息附带的文件；原生模式只把图片转成多模态内容发给模型。 */
@@ -38,7 +40,25 @@ export type NativeTurnOptions = {
     conversationId?: string;
     skillName?: string;
     attachments?: NativeAttachment[];
+    /** 当前模型的上下文长度（token，面板从 models.dev 注册表解析后传入）；缺省时用 DEFAULT_CONTEXT_LIMIT 估算压缩触发点。 */
+    contextLimit?: number;
 };
+
+/** 单轮预算上限：模型请求（含重试与压缩调用）/ 工具步数 / 生成次数；防止单轮无限循环烧额度（数值已在变更说明中告知用户）。 */
+export type TurnBudgetCaps = { requests: number; toolSteps: number; generations: number };
+export const TURN_BUDGET_CAPS: TurnBudgetCaps = { requests: 40, toolSteps: 60, generations: 10 };
+
+/** 单轮模型请求预算耗尽时抛出，由回合统一错误通道展示给用户。 */
+class TurnBudgetError extends Error {}
+
+/** 历史消息超过这个条数就尝试压缩（低于 20 条硬裁剪线，压缩先于裁剪发生）。 */
+const COMPACTION_MESSAGE_TRIGGER = 14;
+/** 压缩后保留最近几轮原文（按 user 消息切分，工具往返不拆）。 */
+const COMPACTION_KEEP_TURNS = 3;
+/** 估算 token 超过上下文长度的这个比例就尝试压缩。 */
+const COMPACTION_TRIGGER_RATIO = 0.8;
+/** 面板未提供上下文长度时的保守默认（64k，数值已在变更说明中告知用户）。 */
+const DEFAULT_CONTEXT_LIMIT = 64_000;
 
 /** 单轮任务内模型与工具的最大往返轮数，防止模型无限调用工具。 */
 const MAX_ROUNDS = 24;
@@ -154,10 +174,40 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
     const registryKey = conversationId || crypto.randomUUID();
     activeNativeTurns.set(registryKey, controller);
     const historyStore = deps.historyStore ?? getDefaultNativeHistoryStore();
-    const history = conversationId ? historyStore.get(conversationId) : [];
+    const entry = conversationId ? historyStore.getEntry(conversationId) : undefined;
+    let history = sanitizeHistoryTail(entry?.messages ?? []);
+    let summaryText = entry?.summary?.text;
+    let summaryCovers = entry?.summary?.coversMessages ?? 0;
     /** 本轮成本累计：每收到一次模型回复记一行 call，整轮结束再记一行 turn 汇总。 */
     const cost = { modelCalls: 0, promptTokens: 0, completionTokens: 0, hasUsage: false, toolCalls: 0, generationCalls: 0 };
+    /** 本轮预算计数（内存即可：进程崩溃时预算随回合消失，防重复扣费靠付费确认与逐步落盘，不靠预算文件）。 */
+    const caps = deps.budgetCaps ?? TURN_BUDGET_CAPS;
+    const budget = { requests: 0, toolSteps: 0, generations: 0 };
+    const countRequestAttempt = () => {
+        budget.requests += 1;
+        if (budget.requests > caps.requests) throw new TurnBudgetError(`本轮模型请求已达上限 ${caps.requests} 次，已停止本轮，避免无限循环消耗额度`);
+    };
     try {
+        // 上下文压缩：历史过长或估算 token 接近上下文上限时，把早期轮次压成结构化摘要（原文仍留在摘要里保标识符），失败则按原历史继续。
+        if (conversationId && history.length) {
+            const contextLimit = options.contextLimit && options.contextLimit > 0 ? options.contextLimit : DEFAULT_CONTEXT_LIMIT;
+            const projectedTokens = estimateMessagesTokens(history) + Math.ceil(prompt.length / 1.8);
+            if (history.length > COMPACTION_MESSAGE_TRIGGER || projectedTokens > Math.floor(contextLimit * COMPACTION_TRIGGER_RATIO)) {
+                try {
+                    const compacted = await compactHistory(history, summaryText, summaryCovers, deps.modelConfig, controller.signal, countRequestAttempt);
+                    if (compacted) {
+                        history = compacted.tail;
+                        summaryText = compacted.summaryText;
+                        summaryCovers = compacted.covers;
+                        historyStore.compact(conversationId, compacted.tail, { text: compacted.summaryText, coversMessages: compacted.covers, updatedAt: Date.now() });
+                        emit("agent_log", { text: `对话较长，已把早期 ${compacted.coveredCount} 条消息压缩为结构化摘要，后续以摘要加最近原文继续` });
+                    }
+                } catch (error) {
+                    if (error instanceof TurnBudgetError) throw error;
+                    emit("agent_log", { text: `上下文压缩未成功（${errorMessage(error)}），本轮按原历史继续` });
+                }
+            }
+        }
         const messages: NativeMessage[] = [{ role: "system", content: `${AGENT_PROMPT}\n\n${NATIVE_MODE_NOTE}` }];
         if (options.skillName) {
             const skillName = String(options.skillName).trim();
@@ -169,6 +219,9 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                     content: `以下是本轮启用的技能「${skillName}」的 SKILL.md 正文，请按它执行。\n\n${pack.body}${referenceText}`,
                 });
             }
+        }
+        if (summaryText) {
+            messages.push({ role: "system", content: `以下是本会话早期对话的结构化摘要（原文已压缩；摘要中的编号、节点与任务标识必须逐字沿用，不要臆造摘要之外的早期细节）：\n\n${summaryText}` });
         }
         messages.push(...history);
         const turnStart = messages.length;
@@ -182,7 +235,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 emit("agent_event", { agent: "native", type: "item.updated", item: { type: "agent_message", id: itemId, delta } });
             }, controller.signal, deps.idleTimeoutMs, deps.retryDelaysMs, (attempt, error) => {
                 emit("agent_log", { text: `模型服务暂时不可用（${errorMessage(error)}），正在进行第 ${attempt} 次重试…` });
-            });
+            }, countRequestAttempt);
             const callGenerationCalls = reply.toolCalls.filter((call) => GENERATION_TOOL_NAMES.has(call.function.name)).length;
             cost.modelCalls += 1;
             cost.toolCalls += reply.toolCalls.length;
@@ -210,7 +263,9 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 return;
             }
             for (const call of reply.toolCalls) {
-                messages.push({ role: "tool", tool_call_id: call.id, content: await runNativeToolCall(call, emit, deps, { conversationId, signal: controller.signal }) });
+                messages.push({ role: "tool", tool_call_id: call.id, content: await runNativeToolCall(call, emit, deps, { conversationId, signal: controller.signal, budget: { caps, counters: budget } }) });
+                // 逐步落盘：每个工具步完成就回存一次，进程崩溃/被杀时已完成步骤（尤其已付费的生成）不丢、也不会被重复提交。
+                if (conversationId) historyStore.set(conversationId, [...history, ...messages.slice(turnStart)], { model: deps.modelConfig.model });
                 if (controller.signal.aborted) throw new Error("已被用户停止");
             }
         }
@@ -238,6 +293,99 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         }
         if (activeNativeTurns.get(registryKey) === controller) activeNativeTurns.delete(registryKey);
     }
+}
+
+/** 压缩摘要的系统提示：只输出摘要、严禁续写与编造、标识符逐字保留、正文固定六节（结构借 BeefTV 检查点摘要，字段换成本画布的）。 */
+const COMPACTION_SYSTEM_PROMPT = [
+    "你是一个对话检查点摘要器。只输出摘要正文，禁止续写对话、禁止调用工具、禁止编造未出现的信息。",
+    "所有标识符（节点 ID、生成任务 ID、卖点编号、镜号、文件名、已确认的数值）必须逐字保留，一个都不能改写或省略。",
+    "按以下固定结构输出（没有内容的节写“无”）：",
+    "",
+    "## 当前任务与画布",
+    "## 已确认决策与编号",
+    "## 资产与节点标识",
+    "## 风格与约束",
+    "## 进行中与待确认",
+    "## 下一步",
+].join("\n");
+
+/** 粗估一组消息的 token 数（中英混合按约 1.8 字符/token 折算，偏保守，宁可早压缩）。 */
+export function estimateMessagesTokens(messages: NativeMessage[]) {
+    let chars = 0;
+    for (const message of messages) {
+        if (typeof message.content === "string") chars += message.content.length;
+        else if (Array.isArray(message.content)) for (const part of message.content) chars += part.type === "text" ? part.text.length : 64;
+        if (message.role === "assistant" && message.tool_calls) for (const call of message.tool_calls) chars += call.function.name.length + call.function.arguments.length;
+    }
+    return Math.ceil(chars / 1.8);
+}
+
+/** 转录文本截断：超长时保留头部并标注省略量（压缩喂料用，避免单条工具结果撑爆摘要请求）。 */
+function truncateForTranscript(text: string, max: number) {
+    return text.length > max ? `${text.slice(0, max)} [... omitted ${text.length - max} chars]` : text;
+}
+
+/** 把待压缩消息转成喂给摘要模型的转录文本：工具调用记为 名称(参数摘要)，工具结果截断到 2000 字符。 */
+function buildCompactionTranscript(messages: NativeMessage[]) {
+    const toolNames = new Map<string, string>();
+    for (const message of messages) {
+        if (message.role === "assistant" && message.tool_calls) for (const call of message.tool_calls) toolNames.set(call.id, call.function.name);
+    }
+    const lines: string[] = [];
+    for (const message of messages) {
+        if (message.role === "user") {
+            const text = typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "[图片附件]")).join("\n");
+            lines.push(`用户：${truncateForTranscript(text, 4000)}`);
+        } else if (message.role === "assistant") {
+            if (typeof message.content === "string" && message.content) lines.push(`助手：${truncateForTranscript(message.content, 4000)}`);
+            for (const call of message.tool_calls || []) lines.push(`助手调用工具：${call.function.name}(${truncateForTranscript(call.function.arguments, 300)})`);
+        } else if (message.role === "tool") {
+            lines.push(`工具结果（${toolNames.get(message.tool_call_id) || "tool"}）：${truncateForTranscript(message.content, 2000)}`);
+        }
+    }
+    return lines.join("\n");
+}
+
+/** 从序列化文本里提取标识符（"id"/"nodeId"/"taskId"/"requestId" 的值），供摘要后确定性回填。 */
+function extractAnchorIds(serialized: string) {
+    const ids = new Set<string>();
+    for (const match of serialized.matchAll(/"(?:id|nodeId|taskId|requestId)"\s*:\s*"([^"]{3,80})"/g)) ids.add(match[1]);
+    return [...ids].slice(0, 60);
+}
+
+/**
+ * 把历史的早期轮次压成结构化摘要：保留最近 COMPACTION_KEEP_TURNS 轮原文，其余转录后请模型按六节结构总结，
+ * 再把摘要漏掉的标识符确定性回填。摘要为空/带工具调用/过长时视为不合格，返回 null（本轮照旧用原历史，下轮再试）。
+ */
+async function compactHistory(history: NativeMessage[], prevSummary: string | undefined, prevCovers: number, config: NativeModelConfig, signal: AbortSignal, onAttempt: () => void) {
+    const userStarts: number[] = [];
+    history.forEach((message, index) => {
+        if (message.role === "user") userStarts.push(index);
+    });
+    if (userStarts.length <= COMPACTION_KEEP_TURNS) return null;
+    const tailStart = userStarts[userStarts.length - COMPACTION_KEEP_TURNS];
+    const head = history.slice(0, tailStart);
+    const tail = history.slice(tailStart);
+    if (!head.length) return null;
+    const reply = await requestChatCompletion(
+        config,
+        [
+            { role: "system", content: COMPACTION_SYSTEM_PROMPT },
+            { role: "user", content: `${prevSummary ? `已有的早期摘要（请在此基础上合并更新，不要丢弃其中仍然有效的信息）：\n${prevSummary}\n\n` : ""}待压缩的对话转录：\n${buildCompactionTranscript(head)}` },
+        ],
+        () => {},
+        signal,
+        undefined,
+        [],
+        undefined,
+        onAttempt,
+    );
+    const text = (reply.content || "").trim();
+    if (!text || reply.toolCalls.length || text.length > 20_000) return null;
+    const anchorSource = head.flatMap((message) => [typeof message.content === "string" ? message.content : "", ...(message.role === "assistant" ? (message.tool_calls || []).map((call) => call.function.arguments) : [])]).join("\n");
+    const missing = extractAnchorIds(anchorSource).filter((id) => !text.includes(id));
+    const summaryText = missing.length ? `${text}\n\n## 标识符回填（系统自动补回，勿删）\n${missing.join("、")}` : text;
+    return { tail, summaryText, covers: prevCovers + head.length, coveredCount: head.length };
 }
 
 /** 付费确认等待上限：5 分钟无人应答按拒绝处理，避免回合无限挂起（数值已在变更说明中告知用户）。 */
@@ -290,13 +438,24 @@ function requestNativeApproval(call: NativeToolCall, input: unknown, emit: Agent
 }
 
 /** 执行一次工具调用，广播工具活动事件，并返回回填给模型的结果文本。生成类工具先过付费确认关卡。 */
-async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: NativeDeps, gate: { conversationId?: string; signal?: AbortSignal } = {}) {
+async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: NativeDeps, gate: { conversationId?: string; signal?: AbortSignal; budget?: { caps: TurnBudgetCaps; counters: { toolSteps: number; generations: number } } } = {}) {
     const name = call.function.name;
     let input: unknown = {};
     try {
         input = JSON.parse(call.function.arguments || "{}");
     } catch {
         input = {};
+    }
+    // 预算熔断（先检后增）：步数/生成次数超限不真执行，把说明作为工具结果回给模型收尾，成果不丢；生成次数在付费确认之前先查，避免为注定跳过的生成打扰用户。
+    if (gate.budget) {
+        const skipWithNote = (note: string) => {
+            emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input } });
+            emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, result: note } });
+            return note;
+        };
+        if (gate.budget.counters.toolSteps >= gate.budget.caps.toolSteps) return skipWithNote(`本轮工具步数已达上限 ${gate.budget.caps.toolSteps}，已跳过本次调用。请基于已有结果向用户收尾汇报，不要再调用工具。`);
+        gate.budget.counters.toolSteps += 1;
+        if (GENERATION_TOOL_NAMES.has(name) && gate.budget.counters.generations >= gate.budget.caps.generations) return skipWithNote(`本轮生成次数已达上限 ${gate.budget.caps.generations}，已跳过本次生成。请基于已有结果向用户收尾汇报。`);
     }
     if (!deps.skipGenerationApproval && GENERATION_TOOL_NAMES.has(name) && !(gate.conversationId && generationApprovedConversations.has(gate.conversationId))) {
         let decision = "decline";
@@ -313,6 +472,7 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
             return skipped;
         }
     }
+    if (gate.budget && GENERATION_TOOL_NAMES.has(name)) gate.budget.counters.generations += 1;
     emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input } });
     try {
         const result = await deps.callTool(name, input);
@@ -371,7 +531,7 @@ function sleepWithAbort(ms: number, signal: AbortSignal) {
  * 上游可重试失败（限流/5xx/网络抖动）且本轮尚未产出任何文本时，按退避间隔重试流式请求；
  * 已产出文本绝不重试（会重复输出、可能重复执行工具）；流式重试用尽后仍走一次非流式回退。
  */
-async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs?: number, retryDelaysMs: number[] = UPSTREAM_RETRY_DELAYS_MS, onRetry?: (attempt: number, error: unknown) => void) {
+async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs?: number, retryDelaysMs: number[] = UPSTREAM_RETRY_DELAYS_MS, onRetry?: (attempt: number, error: unknown) => void, onAttempt?: () => void) {
     let emitted = false;
     const trackingDelta = (text: string) => {
         if (text) emitted = true;
@@ -379,11 +539,19 @@ async function requestChatCompletion(config: NativeModelConfig, messages: Native
     };
     for (let attempt = 0; ; attempt++) {
         try {
+            onAttempt?.();
             return await postChatCompletion(config, messages, true, trackingDelta, signal, idleTimeoutMs);
         } catch (error) {
-            if (error instanceof StreamFallbackError && !signal.aborted) return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs);
+            if (error instanceof TurnBudgetError) throw error;
+            if (error instanceof StreamFallbackError && !signal.aborted) {
+                onAttempt?.();
+                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs);
+            }
             if (emitted || signal.aborted || !isRetryableUpstreamError(error)) throw error;
-            if (attempt >= retryDelaysMs.length) return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs);
+            if (attempt >= retryDelaysMs.length) {
+                onAttempt?.();
+                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs);
+            }
             onRetry?.(attempt + 1, error);
             await sleepWithAbort(retryDelaysMs[attempt] + Math.floor(Math.random() * 500), signal);
         }

@@ -438,7 +438,8 @@ export function startHttpServer() {
         const conversationId = String(req.body?.conversationId || "").trim() || undefined;
         const skillName = String(req.body?.skillName || "").trim() || undefined;
         const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : undefined;
-        void runNativeTurn(prompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, skillName, attachments });
+        const contextLimit = Number(req.body?.contextLimit) > 0 ? Number(req.body.contextLimit) : undefined;
+        void runNativeTurn(prompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, skillName, attachments, contextLimit });
         res.json({ ok: true });
     });
     app.post("/agent/native/interrupt", (req, res) => {
@@ -452,7 +453,9 @@ export function startHttpServer() {
         const store = getDefaultNativeHistoryStore();
         const summary = store.list().find((item) => item.id === req.params.id);
         if (!summary) return res.status(404).json({ ok: false, error: "会话不存在" });
-        res.json({ ok: true, ...summary, display: toDisplayMessages(store.get(req.params.id)) });
+        const entry = store.getEntry(req.params.id);
+        const display = [...(entry?.summary ? [{ role: "system" as const, text: entry.summary.text }] : []), ...toDisplayMessages(store.get(req.params.id))];
+        res.json({ ok: true, ...summary, display });
     });
     app.delete("/agent/native/conversations/:id", (req, res) => {
         const ok = getDefaultNativeHistoryStore().delete(req.params.id);

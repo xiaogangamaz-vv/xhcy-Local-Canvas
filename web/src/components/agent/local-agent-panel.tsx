@@ -903,6 +903,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 conversationId: nativeConversationIdRef.current,
                 ...(nativeAttachments.length ? { attachments: nativeAttachments } : {}),
                 ...(skillName ? { skillName } : {}),
+                ...(nativeVision?.contextLimit ? { contextLimit: nativeVision.contextLimit } : {}),
             });
         } catch (error) {
             const errorText = error instanceof Error ? error.message : rt("sendFailed");

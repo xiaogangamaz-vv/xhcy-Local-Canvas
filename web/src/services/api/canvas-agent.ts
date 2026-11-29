@@ -73,7 +73,7 @@ export async function interruptCodexTurn(endpoint: string, token: string, thread
 }
 
 export type AgentNativeAttachment = { name: string; type: string; dataUrl: string };
-export type AgentNativeTurnInput = { prompt: string; baseUrl: string; apiKey: string; model: string; conversationId?: string; attachments?: AgentNativeAttachment[]; skillName?: string };
+export type AgentNativeTurnInput = { prompt: string; baseUrl: string; apiKey: string; model: string; conversationId?: string; attachments?: AgentNativeAttachment[]; skillName?: string; contextLimit?: number };
 
 /** 内置 Agent 回合：只提交 prompt 与站点模型配置，结果事件走现有 /events 通道（与 /agent/claude/turn 同款契约）。 */
 export async function postNativeTurn(endpoint: string, token: string, input: AgentNativeTurnInput) {
@@ -94,7 +94,7 @@ export function fetchAgentCosts(endpoint: string, token: string) {
 }
 
 export type AgentNativeConversationSummary = { id: string; title: string; updatedAt: number; turns: number; model?: string };
-export type AgentNativeDisplayMessage = { role: "user" | "assistant" | "tool"; text: string };
+export type AgentNativeDisplayMessage = { role: "user" | "assistant" | "tool" | "system"; text: string };
 
 /** 内置 Agent 的历史会话列表（标题由首条消息派生，按最近更新倒序）。 */
 export function fetchNativeConversations(endpoint: string, token: string) {

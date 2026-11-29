@@ -44,6 +44,34 @@ export function trimNativeHistory(messages: NativeMessage[]) {
 }
 
 /**
+ * 清理历史尾部未完成的工具往返（逐步落盘会在回合中断时留下这种残尾）：
+ * 末尾 assistant 的 tool_calls 若未被后续 tool 结果全部回应，连同其部分结果整段截掉，
+ * 避免下轮把缺结果的历史发给上游被拒。完整往返不受影响。
+ */
+export function sanitizeHistoryTail(messages: NativeMessage[]) {
+    let end = messages.length;
+    for (;;) {
+        let i = end;
+        const answered = new Set<string>();
+        while (i > 0 && messages[i - 1].role === "tool") {
+            answered.add((messages[i - 1] as { tool_call_id: string }).tool_call_id);
+            i -= 1;
+        }
+        const prev = i > 0 ? messages[i - 1] : undefined;
+        if (prev?.role === "assistant" && prev.tool_calls?.length) {
+            if (prev.tool_calls.every((call) => answered.has(call.id))) return messages.slice(0, end);
+            end = i - 1;
+            continue;
+        }
+        if (answered.size) {
+            end = i;
+            continue;
+        }
+        return messages.slice(0, end);
+    }
+}
+
+/**
  * 原生会话历史存储：内存 Map + 落盘到配置目录的 native-conversations.json。
  * 落盘用临时文件 + rename 原子替换；首次覆盖进程启动时已存在的文件前先备份为 .bak；
  * 文件损坏或版本未知时拒绝覆盖原文件，降级为纯内存模式。
@@ -81,6 +109,14 @@ export class NativeHistoryStore {
     /** 读取某会话的完整记录（消息 + 摘要 + 模型）；没有时返回 undefined。 */
     getEntry(conversationId: string): NativeConversationEntry | undefined {
         return this.conversations.get(conversationId);
+    }
+
+    /** 压缩回存：以尾巴消息 + 结构化摘要替换会话记录（模型字段保留），并落盘。 */
+    compact(conversationId: string, tailMessages: NativeMessage[], summary: NativeHistorySummary) {
+        const existing = this.conversations.get(conversationId);
+        if (!existing) return;
+        this.conversations.set(conversationId, { updatedAt: Date.now(), messages: trimNativeHistory(tailMessages), summary, ...(existing.model ? { model: existing.model } : {}) });
+        this.save();
     }
 
     /** 删除一个会话并落盘；不存在时返回 false。 */
