@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { NativeHistoryStore } from "./native-history.js";
-import { interruptNativeTurn, runNativeTurn } from "./native.js";
+import { interruptNativeTurn, normalizeChatBaseUrl, runNativeTurn } from "./native.js";
 
 /** 测试专用的成本账本目录，避免测试数据写进真实配置目录。 */
 const testCostDir = fs.mkdtempSync(path.join(os.tmpdir(), "native-cost-"));
@@ -297,6 +297,41 @@ test("runNativeTurn reports model errors via agent_error", async () => {
         const error = events.find((event) => event.type === "agent_error");
         assert.match(String(error?.payload.message || ""), /HTTP 500/);
         assert.deepEqual(events.at(-1), { type: "agent_done", payload: { agent: "native", code: 1 } });
+    } finally {
+        server.close();
+    }
+});
+
+test("normalizeChatBaseUrl appends /v1 like the web client", () => {
+    assert.equal(normalizeChatBaseUrl("https://ai.xhcyai.org"), "https://ai.xhcyai.org/v1");
+    assert.equal(normalizeChatBaseUrl("https://ai.xhcyai.org/"), "https://ai.xhcyai.org/v1");
+    assert.equal(normalizeChatBaseUrl("https://ai.xhcyai.org/v1"), "https://ai.xhcyai.org/v1");
+    assert.equal(normalizeChatBaseUrl("https://ai.xhcyai.org/v1/"), "https://ai.xhcyai.org/v1");
+});
+
+test("runNativeTurn reports a readable error when the endpoint returns HTML", async () => {
+    const seenPaths: string[] = [];
+    const server: Server = createServer((req, res) => {
+        seenPaths.push(String(req.url || ""));
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<html><body>gateway home</body></html>");
+    });
+    const baseUrl = await new Promise<string>((resolve) => {
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            resolve(`http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`);
+        });
+    });
+    try {
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        await runNativeTurn("你好", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+        });
+        assert.deepEqual(seenPaths, ["/v1/chat/completions"]);
+        const error = events.find((event) => event.type === "agent_error");
+        assert.match(String(error?.payload.message || ""), /不是 JSON/);
+        assert.match(String(error?.payload.message || ""), /\/v1\/chat\/completions/);
     } finally {
         server.close();
     }

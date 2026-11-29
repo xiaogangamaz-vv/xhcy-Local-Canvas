@@ -169,6 +169,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         messages.push(...history);
         const turnStart = messages.length;
         messages.push({ role: "user", content: buildUserContent(prompt, options.attachments, emit) });
+        emit("agent_log", { text: `正在请求模型服务：${chatCompletionsUrl(deps.modelConfig)}（模型 ${deps.modelConfig.model}）` });
         const turnKey = crypto.randomUUID();
         for (let round = 0; round < MAX_ROUNDS; round++) {
             if (controller.signal.aborted) throw new Error("已被用户停止");
@@ -308,11 +309,23 @@ function createIdleAbort(upstream: AbortSignal, idleTimeoutMs: number) {
     };
 }
 
+/** 与网页端 buildApiUrl 同规则：渠道地址未以 /v1 结尾时补上，避免只填域名时请求落到站点首页而非 API。 */
+export function normalizeChatBaseUrl(baseUrl: string) {
+    const trimmed = baseUrl.trim().replace(/\/+$/, "");
+    return trimmed.toLowerCase().endsWith("/v1") ? trimmed : `${trimmed}/v1`;
+}
+
+/** 本轮实际请求的聊天补全地址（不含密钥），用于日志与报错定位。 */
+function chatCompletionsUrl(config: NativeModelConfig) {
+    return `${normalizeChatBaseUrl(config.baseUrl)}/chat/completions`;
+}
+
 /** 向 {baseUrl}/chat/completions 发送一次请求并解析回复；上游长时间无响应时中断并给出可读原因，不再无限等待。 */
 async function postChatCompletion(config: NativeModelConfig, messages: NativeMessage[], stream: boolean, onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs = UPSTREAM_IDLE_TIMEOUT_MS) {
     const idle = createIdleAbort(signal, idleTimeoutMs);
+    const url = chatCompletionsUrl(config);
     try {
-        const response = await fetch(`${config.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+        const response = await fetch(url, {
             method: "POST",
             headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
             body: JSON.stringify({ model: config.model, messages, tools: nativeTools(), stream, ...(stream ? { stream_options: { include_usage: true } } : {}) }),
@@ -326,7 +339,12 @@ async function postChatCompletion(config: NativeModelConfig, messages: NativeMes
         if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
             return await readStreamingCompletion(response.body, onDelta, idle.poke);
         }
-        const data = (await response.json()) as { choices?: Array<{ message?: { content?: string | null; tool_calls?: NativeToolCall[] } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+        let data: { choices?: Array<{ message?: { content?: string | null; tool_calls?: NativeToolCall[] } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+        try {
+            data = (await response.json()) as typeof data;
+        } catch {
+            throw new Error(`模型服务返回的不是 JSON（HTTP ${response.status}），多半是渠道地址不对：本次请求 ${url}，渠道地址应以 /v1 结尾`);
+        }
         const message = data.choices?.[0]?.message;
         const content = message?.content || "";
         if (content) onDelta(content);
