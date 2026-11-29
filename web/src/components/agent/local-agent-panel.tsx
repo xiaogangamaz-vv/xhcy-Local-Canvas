@@ -22,7 +22,7 @@ import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type Ag
 import { resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
-import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, interruptNativeTurn, postCodexApproval, postNativeTurn, postState, postToolResult } from "@/services/api/canvas-agent";
+import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, interruptCodexTurn, interruptNativeTurn, postCodexApproval, postNativeTurn, postState, postToolResult, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
 import { AGENT_CREATION_MODES, withCreationModePrefix } from "./agent-creation-modes";
@@ -64,7 +64,7 @@ import {
     type AgentEventItem,
     type AgentEventPayload,
 } from "./agent-event-formatters";
-import { AgentHistoryView } from "./agent-history-view";
+import { AgentHistoryView, AgentNativeHistoryView } from "./agent-history-view";
 import { AgentLogView } from "./agent-log-view";
 import { AgentPanelTabs } from "./agent-panel-tabs";
 import { AgentSkillsView } from "./agent-skills-view";
@@ -199,6 +199,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     // 一句话工作流指定的技能名：优先于技能面板的当前选择，只对下一轮内置发送生效，发送时消费。
     const workflowSkillNameRef = useRef("");
     const [clientReady, setClientReady] = useState(false);
+    // 内置 Agent 的历史会话列表（历史页签在内置模式下展示，数据来自 Agent 端落盘的原生会话）。
+    const [nativeConversations, setNativeConversations] = useState<AgentNativeConversationSummary[]>([]);
+    const [loadingNativeConversations, setLoadingNativeConversations] = useState(false);
     const loadThreadsSequenceRef = useRef(0);
     const threadMessagesRef = useRef(new Map<string, AgentChatItem[]>());
     const authoritativeHistoryTurnsRef = useRef(new Set<string>());
@@ -303,6 +306,45 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         setAgentState({ conversation: next, ...conversationBootstrapView(next) });
         return true;
     }, [applyWorkspaceChange, setAgentState]);
+    const loadNativeConversations = useCallback(async () => {
+        if (useAgentStore.getState().runtime !== "native") return;
+        setLoadingNativeConversations(true);
+        try {
+            const data = await fetchNativeConversations(endpoint, token);
+            setNativeConversations(data.conversations || []);
+        } catch (error) {
+            addEventLog(rt("historyReadFailed"), error instanceof Error ? error.message : String(error));
+        } finally {
+            setLoadingNativeConversations(false);
+        }
+    }, [endpoint, token]);
+    const resumeNativeConversation = async (conversationId: string) => {
+        try {
+            const data = await fetchNativeConversation(endpoint, token, conversationId);
+            nativeConversationIdRef.current = conversationId;
+            const threadId = useAgentStore.getState().activeThreadId;
+            const items: AgentChatItem[] = (data.display || []).map((entry, index) => ({
+                id: `native-history:${conversationId}:${index}`,
+                itemId: `native-history:${conversationId}:${index}`,
+                threadId,
+                turnId: "",
+                role: entry.role,
+                text: entry.role === "tool" ? t("agent.history.toolSummary", { names: entry.text }) : entry.text,
+            }));
+            setAgentState({ messages: items, activeTab: "chat" });
+        } catch (error) {
+            addEventLog(rt("historyReadFailed"), error instanceof Error ? error.message : String(error));
+        }
+    };
+    const deleteNativeConversationById = async (conversationId: string) => {
+        try {
+            await deleteNativeConversation(endpoint, token, conversationId);
+            if (nativeConversationIdRef.current === conversationId) clearAgentSession();
+            await loadNativeConversations();
+        } catch (error) {
+            addEventLog(rt("historyReadFailed"), error instanceof Error ? error.message : String(error));
+        }
+    };
     const loadThreads = useCallback(async (skipHistory = false, expectedTurnId = "") => {
         // 内置模式不走 Codex 线程体系：跳过历史拉取，避免本机 Codex 异常时刷错误日志。
         if (useAgentStore.getState().runtime === "native") return;
@@ -457,8 +499,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         });
         source.addEventListener("codex_approval", (event) => {
             if (!isCurrentConnection()) return;
-            const data = parseEventData<AgentPendingApproval>(event);
-            if (!data || !isCurrentThreadEvent(data)) return;
+            const data = parseEventData<AgentPendingApproval & { agent?: string }>(event);
+            if (!data || (data.agent !== "native" && !isCurrentThreadEvent(data))) return;
             setAgentState({ pendingApprovals: [...useAgentStore.getState().pendingApprovals.filter((item) => item.requestId !== data.requestId), data], activity: rt("awaitingApproval") });
             addEventLog(rt("awaitingApproval"), data.reason || data.method, data);
         });
@@ -476,7 +518,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         source.addEventListener("agent_event", (event) => {
             const data = parseEventData<AgentEventPayload>(event);
             if (data) enqueueEvent(() => {
-                if (!isCurrentThreadEvent(data)) return;
+                // 内置 Agent 事件没有 threadId（单会话通道），不能按 Codex 线程规则过滤，否则回复永远显示不出来。
+                if (data.agent !== "native" && !isCurrentThreadEvent(data)) return;
                 const shouldProcess = registerLiveAgentTurn(data, authoritativeHistoryTurnsRef.current, liveTurnKeysRef.current);
                 if (data.type !== "usage.updated" && !shouldProcess) return;
                 return handleAgentEvent(data);
@@ -556,7 +599,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             const data = parseEventData<AgentEventPayload>(event);
             if (!data) return;
             enqueueEvent(() => {
-                if (!isCurrentThreadEvent(data)) return;
+                // 内置模式下 agent_error 就是本通道的错误（无 threadId），按线程过滤会把报错吞掉、只剩转圈结束。
+                if (useAgentStore.getState().runtime !== "native" && !isCurrentThreadEvent(data)) return;
                 if (!registerLiveAgentTurn(data, authoritativeHistoryTurnsRef.current, liveTurnKeysRef.current)) return;
                 showAgentError(data.message, data, !data.replayed);
             });
@@ -566,6 +610,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             // 与 /agent/claude/turn 同款契约：非 Codex 运行时以 agent_done 作为回合结束信号。
             if (useAgentStore.getState().runtime !== "native") return;
             setAgentState({ sending: false, waiting: false, activity: rt("completed") });
+            void loadNativeConversations();
         });
         source.onerror = () => {
             if (disposed || protocolRejected) return;
@@ -1137,6 +1182,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const startNewThread = async () => {
         const current = useAgentStore.getState();
         if (!current.connected || current.sending || current.waiting || current.loadingThreads || ["preparing", "running"].includes(current.conversation.status)) return;
+        if (current.runtime === "native") {
+            // 内置模式的新对话只是清空当前会话并换一个会话标识，不走 Codex 线程接口。
+            clearAgentSession({ activeTab: "chat" });
+            return;
+        }
         nativeConversationIdRef.current = createId();
         const operation = beginThreadOperation();
         clearSkillSelection();
@@ -1454,13 +1504,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 }
                 items={[
                     { value: "chat", label: t("agent.panel.chat"), icon: <MessageSquare className="size-3.5" /> },
-                    { value: "history", label: t("agent.panel.history"), icon: <History className="size-3.5" />, count: threads.length },
+                    { value: "history", label: t("agent.panel.history"), icon: <History className="size-3.5" />, count: runtime === "native" ? nativeConversations.length : threads.length },
                     { value: "skills", label: t("agent.panel.skills"), icon: <Sparkles className="size-3.5" />, count: skillCount },
                     { value: "log", label: t("agent.panel.logs"), icon: <Terminal className="size-3.5" />, count: eventLogs.length },
                 ]}
                 onChange={(activeTab) => {
                     setAgentState({ activeTab });
-                    if (activeTab === "history") void loadThreads();
+                    if (activeTab === "history") void (useAgentStore.getState().runtime === "native" ? loadNativeConversations() : loadThreads());
                 }}
                 right={
                     <>
@@ -1497,19 +1547,34 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             ) : activeTab === "skills" ? (
                 <AgentSkillsView clientId={clientIdRef.current} />
             ) : activeTab === "history" ? (
-                <AgentHistoryView
-                    theme={theme}
-                    threads={threads}
-                    activeThreadId={activeThreadId}
-                    workspacePath={workspacePath}
-                    loading={loadingThreads}
-                    busy={sending || waiting || conversationBusy}
-                    connected={connected}
-                    onRefresh={() => void loadThreads()}
-                    onNewThread={() => void startNewThread()}
-                    onResumeThread={(threadId) => void resumeThread(threadId)}
-                    onDeleteThreads={confirmDeleteThreads}
-                />
+                runtime === "native" ? (
+                    <AgentNativeHistoryView
+                        theme={theme}
+                        conversations={nativeConversations}
+                        activeConversationId={nativeConversationIdRef.current}
+                        loading={loadingNativeConversations}
+                        busy={sending || waiting}
+                        connected={connected}
+                        onRefresh={() => void loadNativeConversations()}
+                        onNewConversation={() => void startNewThread()}
+                        onResume={(conversationId) => void resumeNativeConversation(conversationId)}
+                        onDelete={(conversationId) => void deleteNativeConversationById(conversationId)}
+                    />
+                ) : (
+                    <AgentHistoryView
+                        theme={theme}
+                        threads={threads}
+                        activeThreadId={activeThreadId}
+                        workspacePath={workspacePath}
+                        loading={loadingThreads}
+                        busy={sending || waiting || conversationBusy}
+                        connected={connected}
+                        onRefresh={() => void loadThreads()}
+                        onNewThread={() => void startNewThread()}
+                        onResumeThread={(threadId) => void resumeThread(threadId)}
+                        onDeleteThreads={confirmDeleteThreads}
+                    />
+                )
             ) : activeTab === "log" ? (
                 <AgentLogView
                     logs={eventLogs}

@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { NativeHistoryStore } from "./native-history.js";
-import { interruptNativeTurn, normalizeChatBaseUrl, runNativeTurn } from "./native.js";
+import { interruptNativeTurn, normalizeChatBaseUrl, resolveNativeApproval, runNativeTurn } from "./native.js";
 
 /** 测试专用的成本账本目录，避免测试数据写进真实配置目录。 */
 const testCostDir = fs.mkdtempSync(path.join(os.tmpdir(), "native-cost-"));
@@ -332,6 +332,181 @@ test("runNativeTurn reports a readable error when the endpoint returns HTML", as
         const error = events.find((event) => event.type === "agent_error");
         assert.match(String(error?.payload.message || ""), /不是 JSON/);
         assert.match(String(error?.payload.message || ""), /\/v1\/chat\/completions/);
+    } finally {
+        server.close();
+    }
+});
+
+/** 启动一个前 failCount 次返回指定 HTTP 错误、之后正常流式回复的假模型服务。 */
+function startFlakyModelServer(seen: SeenRequest[], failCount: number, failStatus: number, failBody: string) {
+    const server: Server = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+            seen.push({ authorization: req.headers.authorization, body: JSON.parse(raw) });
+            if (seen.length <= failCount) {
+                res.writeHead(failStatus, { "content-type": "application/json" });
+                res.end(failBody);
+                return;
+            }
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "恢复了" } }] })}\n\n`);
+            res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+        });
+    });
+    return new Promise<{ server: Server; baseUrl: string }>((resolve) => {
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            resolve({ server, baseUrl: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}` });
+        });
+    });
+}
+
+test("runNativeTurn retries a transient 503 before any output and then succeeds", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startFlakyModelServer(seen, 1, 503, JSON.stringify({ error: { message: "server busy" } }));
+    try {
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        await runNativeTurn("你好", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+            retryDelaysMs: [10, 20],
+        });
+        assert.equal(seen.length, 2);
+        assert.equal(events.some((event) => event.type === "agent_error"), false);
+        assert.equal(events.some((event) => event.type === "agent_log" && String(event.payload.text || "").includes("重试")), true);
+    } finally {
+        server.close();
+    }
+});
+
+test("runNativeTurn does not retry a quota-exhausted 429", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startFlakyModelServer(seen, 99, 429, JSON.stringify({ error: { code: "insufficient_quota", message: "余额不足" } }));
+    try {
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        await runNativeTurn("你好", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+            retryDelaysMs: [10, 20],
+        });
+        assert.equal(seen.length, 1);
+        const error = events.find((event) => event.type === "agent_error");
+        assert.match(String(error?.payload.message || ""), /HTTP 429/);
+    } finally {
+        server.close();
+    }
+});
+
+test("runNativeTurn never retries after partial output was already streamed", async () => {
+    const seen: SeenRequest[] = [];
+    const server: Server = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+            seen.push({ authorization: req.headers.authorization, body: JSON.parse(raw) });
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "先说一半" } }] })}\n\n`, () => {
+                res.socket?.destroy();
+            });
+        });
+    });
+    const baseUrl = await new Promise<string>((resolve) => {
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            resolve(`http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`);
+        });
+    });
+    try {
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        await runNativeTurn("你好", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+            retryDelaysMs: [10, 20],
+        });
+        assert.equal(seen.length, 1);
+        assert.equal(events.some((event) => event.type === "agent_error"), true);
+    } finally {
+        server.close();
+    }
+});
+
+/** 启动一个先要求生成图片、拿到工具结果后回最终文本的假模型服务。 */
+function startGenerationModelServer(seen: SeenRequest[]) {
+    const server: Server = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+            const body = JSON.parse(raw);
+            seen.push({ authorization: req.headers.authorization, body });
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            const hasToolResult = body.messages[body.messages.length - 1]?.role === "tool";
+            if (!hasToolResult) {
+                res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call-g1", type: "function", function: { name: "canvas_generate_image", arguments: JSON.stringify({ prompt: "一只猫" }) } }] } }] })}\n\n`);
+                res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+                return;
+            }
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "处理完毕" } }] })}\n\n`);
+            res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+        });
+    });
+    return new Promise<{ server: Server; baseUrl: string }>((resolve) => {
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            resolve({ server, baseUrl: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}` });
+        });
+    });
+}
+
+test("runNativeTurn skips a generation tool call when the user declines the cost approval", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startGenerationModelServer(seen);
+    try {
+        const toolCalls: string[] = [];
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        await runNativeTurn("生成一张猫图", (type, payload) => {
+            events.push({ type, payload: payload as Record<string, unknown> });
+            if (type === "codex_approval") {
+                const requestId = String((payload as { requestId?: string }).requestId || "");
+                setTimeout(() => resolveNativeApproval(requestId, "decline"), 0);
+            }
+        }, {
+            callTool: async (name) => { toolCalls.push(String(name)); return { ok: true }; },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+            historyStore: new NativeHistoryStore(fs.mkdtempSync(path.join(os.tmpdir(), "native-history-"))),
+        }, { conversationId: "conv-approval-decline" });
+        assert.deepEqual(toolCalls, []);
+        assert.equal(events.some((event) => event.type === "codex_approval"), true);
+        const secondRequest = seen[1];
+        const toolMessage = secondRequest.body.messages.find((message) => message.role === "tool");
+        assert.match(String(toolMessage?.content || ""), /未确认本次生成/);
+    } finally {
+        server.close();
+    }
+});
+
+test("runNativeTurn runs the generation after approval, and acceptForSession covers later turns", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startGenerationModelServer(seen);
+    try {
+        const toolCalls: string[] = [];
+        let approvals = 0;
+        const emit = (type: string, payload: unknown) => {
+            if (type === "codex_approval") {
+                approvals += 1;
+                const requestId = String((payload as { requestId?: string }).requestId || "");
+                setTimeout(() => resolveNativeApproval(requestId, "acceptForSession"), 0);
+            }
+        };
+        const deps = {
+            callTool: async (name: unknown) => { toolCalls.push(String(name)); return { ok: true }; },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+            historyStore: new NativeHistoryStore(fs.mkdtempSync(path.join(os.tmpdir(), "native-history-"))),
+        };
+        await runNativeTurn("生成一张猫图", emit, deps, { conversationId: "conv-approval-accept" });
+        await runNativeTurn("再生成一张", emit, deps, { conversationId: "conv-approval-accept" });
+        assert.deepEqual(toolCalls, ["canvas_generate_image", "canvas_generate_image"]);
+        assert.equal(approvals, 1);
     } finally {
         server.close();
     }

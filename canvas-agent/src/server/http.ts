@@ -5,8 +5,8 @@ import express, { type NextFunction, type Request, type Response } from "express
 
 import { runClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
-import { interruptNativeTurn, isCodexAvailable, runNativeTurn } from "../agent/native.js";
-import { getDefaultNativeHistoryStore } from "../agent/native-history.js";
+import { interruptNativeTurn, isCodexAvailable, resolveNativeApproval, runNativeTurn } from "../agent/native.js";
+import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
 import { messageMetadataStore } from "../agent/message-metadata.js";
@@ -417,7 +417,7 @@ export function startHttpServer() {
     app.post("/agent/codex/approval", route(async (req, res) => {
         const decision = String(req.body?.decision || "");
         if (!["accept", "acceptForSession", "decline", "cancel"].includes(decision)) return res.status(400).json({ ok: false, error: "无效的审批决定" });
-        const ok = await resolveCodexApproval(String(req.body?.requestId || ""), decision);
+        const ok = (await resolveCodexApproval(String(req.body?.requestId || ""), decision)) || resolveNativeApproval(String(req.body?.requestId || ""), decision);
         res.status(ok ? 200 : 409).json({ ok, ...(ok ? {} : { error: "审批请求已失效" }) });
     }));
     app.post("/agent/codex/interrupt", route(async (req, res) => {
@@ -444,6 +444,19 @@ export function startHttpServer() {
     app.post("/agent/native/interrupt", (req, res) => {
         const ok = interruptNativeTurn(String(req.body?.conversationId || "").trim() || undefined);
         res.status(ok ? 200 : 409).json({ ok, ...(ok ? {} : { error: "当前没有可停止的任务" }) });
+    });
+    app.get("/agent/native/conversations", (_req, res) => {
+        res.json({ ok: true, conversations: getDefaultNativeHistoryStore().list() });
+    });
+    app.get("/agent/native/conversations/:id", (req, res) => {
+        const store = getDefaultNativeHistoryStore();
+        const summary = store.list().find((item) => item.id === req.params.id);
+        if (!summary) return res.status(404).json({ ok: false, error: "会话不存在" });
+        res.json({ ok: true, ...summary, display: toDisplayMessages(store.get(req.params.id)) });
+    });
+    app.delete("/agent/native/conversations/:id", (req, res) => {
+        const ok = getDefaultNativeHistoryStore().delete(req.params.id);
+        res.status(ok ? 200 : 404).json({ ok, ...(ok ? {} : { error: "会话不存在" }) });
     });
     app.get("/agent/diagnostics", route(async (_req, res) => {
         const workspacePath = ensureSiteWorkspace(config).workspacePath;

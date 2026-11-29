@@ -24,6 +24,10 @@ export type NativeDeps = {
     costLedgerDir?: string;
     /** 模型服务空闲超时（毫秒）；默认 UPSTREAM_IDLE_TIMEOUT_MS，测试可注入更小值。 */
     idleTimeoutMs?: number;
+    /** 上游可重试失败的退避间隔（毫秒）；默认 [1000, 3000]（最多再试 2 次），测试可注入更小值。 */
+    retryDelaysMs?: number[];
+    /** 跳过生成类工具的付费确认关卡；默认不跳过（关卡开启），仅测试等无面板场景显式设置。 */
+    skipGenerationApproval?: boolean;
 };
 
 /** 用户随本轮消息附带的文件；原生模式只把图片转成多模态内容发给模型。 */
@@ -176,7 +180,9 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             const itemId = `${turnKey}-message-${round}`;
             const reply = await requestChatCompletion(deps.modelConfig, messages, (delta) => {
                 emit("agent_event", { agent: "native", type: "item.updated", item: { type: "agent_message", id: itemId, delta } });
-            }, controller.signal, deps.idleTimeoutMs);
+            }, controller.signal, deps.idleTimeoutMs, deps.retryDelaysMs, (attempt, error) => {
+                emit("agent_log", { text: `模型服务暂时不可用（${errorMessage(error)}），正在进行第 ${attempt} 次重试…` });
+            });
             const callGenerationCalls = reply.toolCalls.filter((call) => GENERATION_TOOL_NAMES.has(call.function.name)).length;
             cost.modelCalls += 1;
             cost.toolCalls += reply.toolCalls.length;
@@ -204,7 +210,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 return;
             }
             for (const call of reply.toolCalls) {
-                messages.push({ role: "tool", tool_call_id: call.id, content: await runNativeToolCall(call, emit, deps) });
+                messages.push({ role: "tool", tool_call_id: call.id, content: await runNativeToolCall(call, emit, deps, { conversationId, signal: controller.signal }) });
                 if (controller.signal.aborted) throw new Error("已被用户停止");
             }
         }
@@ -234,14 +240,78 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
     }
 }
 
-/** 执行一次工具调用，广播工具活动事件，并返回回填给模型的结果文本。 */
-async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: NativeDeps) {
+/** 付费确认等待上限：5 分钟无人应答按拒绝处理，避免回合无限挂起（数值已在变更说明中告知用户）。 */
+const NATIVE_APPROVAL_TIMEOUT_MS = 300_000;
+
+/** 等待面板应答的付费确认请求：requestId → 决策兑现函数。 */
+const pendingNativeApprovals = new Map<string, (decision: string) => void>();
+
+/** 已选择「本会话不再询问」的会话（Agent 进程存活期内有效）。 */
+const generationApprovedConversations = new Set<string>();
+
+/** 面板回传付费确认决定时兑现等待中的请求；请求不存在或已超时返回 false。 */
+export function resolveNativeApproval(requestId: string, decision: string): boolean {
+    const finish = pendingNativeApprovals.get(requestId);
+    if (!finish) return false;
+    finish(decision);
+    return true;
+}
+
+/** 生成类工具的人话摘要，展示在付费确认卡上。 */
+function generationApprovalSummary(name: string, input: unknown): string {
+    const label = name === "canvas_run_generation" ? "运行生成节点" : name.includes("video") ? "生成视频" : name.includes("image") ? "生成图片" : name.includes("audio") ? "生成音频" : "生成文本";
+    const prompt = input && typeof input === "object" && "prompt" in input ? String((input as { prompt?: unknown }).prompt || "") : "";
+    const flat = prompt.replace(/\s+/g, " ").trim();
+    return flat ? `即将${label}（会产生费用）：${flat.length > 80 ? `${flat.slice(0, 80)}…` : flat}` : `即将${label}（会产生费用）`;
+}
+
+/**
+ * 生成类工具执行前向面板发确认请求并原地等待决定（复用 Codex 审批卡通道）。
+ * 拒绝/超时/被停止都按「跳过本次生成」处理并把原因回给模型收尾，不算工具失败；关卡自身异常一律按拒绝处理（fail-closed）。
+ */
+function requestNativeApproval(call: NativeToolCall, input: unknown, emit: AgentEmit, signal?: AbortSignal): Promise<string> {
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (decision: string) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            pendingNativeApprovals.delete(requestId);
+            emit("codex_approval_resolved", { requestId, decision });
+            resolve(decision);
+        };
+        const timer = setTimeout(() => finish("decline"), NATIVE_APPROVAL_TIMEOUT_MS);
+        timer.unref?.();
+        pendingNativeApprovals.set(requestId, finish);
+        signal?.addEventListener("abort", () => finish("cancel"), { once: true });
+        emit("codex_approval", { requestId, method: "native_generation", reason: generationApprovalSummary(call.function.name, input), agent: "native" });
+    });
+}
+
+/** 执行一次工具调用，广播工具活动事件，并返回回填给模型的结果文本。生成类工具先过付费确认关卡。 */
+async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: NativeDeps, gate: { conversationId?: string; signal?: AbortSignal } = {}) {
     const name = call.function.name;
     let input: unknown = {};
     try {
         input = JSON.parse(call.function.arguments || "{}");
     } catch {
         input = {};
+    }
+    if (!deps.skipGenerationApproval && GENERATION_TOOL_NAMES.has(name) && !(gate.conversationId && generationApprovedConversations.has(gate.conversationId))) {
+        let decision = "decline";
+        try {
+            decision = await requestNativeApproval(call, input, emit, gate.signal);
+        } catch {
+            decision = "decline";
+        }
+        if (decision === "acceptForSession" && gate.conversationId) generationApprovedConversations.add(gate.conversationId);
+        if (decision !== "accept" && decision !== "acceptForSession") {
+            const skipped = "用户未确认本次生成，已跳过。请勿重试这次生成，向用户说明情况并等待下一步指示。";
+            emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input } });
+            emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, result: skipped } });
+            return skipped;
+        }
     }
     emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input } });
     try {
@@ -258,13 +328,65 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
 /** 流式请求失败且疑似不支持流式时，回退为非流式请求。 */
 class StreamFallbackError extends Error {}
 
-/** 请求一次聊天补全，优先流式输出文本增量，不支持流式时自动回退。 */
-async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs?: number) {
-    try {
-        return await postChatCompletion(config, messages, true, onDelta, signal, idleTimeoutMs);
-    } catch (error) {
-        if (error instanceof StreamFallbackError && !signal.aborted) return postChatCompletion(config, messages, false, onDelta, signal, idleTimeoutMs);
-        throw error;
+/** 上游 HTTP 失败（带状态码与响应摘要），供重试分类使用；message 与原先的报错文案一致。 */
+class UpstreamHttpError extends Error {
+    constructor(readonly status: number, readonly detail: string) {
+        super(`模型服务请求失败（HTTP ${status}）${detail ? `：${detail}` : ""}`);
+    }
+}
+
+/** 上游失败的退避间隔默认值：最多再试 2 次（数值已在变更说明中告知用户）。 */
+const UPSTREAM_RETRY_DELAYS_MS = [1000, 3000];
+
+/**
+ * 判断上游失败是否值得重试：限流（余额/配额耗尽伪装的 429 除外）、网关与服务不可用、网络层错误。
+ * 空闲超时不在此列（上游已挂起，重试只会让用户等更久）；参数/鉴权类错误重试也不会变好。
+ */
+function isRetryableUpstreamError(error: unknown): boolean {
+    if (error instanceof UpstreamHttpError) {
+        if (![429, 502, 503, 504].includes(error.status)) return false;
+        return !/insufficient|quota|balance|余额|配额|欠费/i.test(error.detail);
+    }
+    return error instanceof TypeError;
+}
+
+/** 可被用户停止打断的等待。 */
+function sleepWithAbort(ms: number, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+        if (signal.aborted) return reject(new Error("已被用户停止"));
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(new Error("已被用户停止"));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+/**
+ * 请求一次聊天补全，优先流式输出文本增量，不支持流式时自动回退。
+ * 上游可重试失败（限流/5xx/网络抖动）且本轮尚未产出任何文本时，按退避间隔重试流式请求；
+ * 已产出文本绝不重试（会重复输出、可能重复执行工具）；流式重试用尽后仍走一次非流式回退。
+ */
+async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs?: number, retryDelaysMs: number[] = UPSTREAM_RETRY_DELAYS_MS, onRetry?: (attempt: number, error: unknown) => void) {
+    let emitted = false;
+    const trackingDelta = (text: string) => {
+        if (text) emitted = true;
+        onDelta(text);
+    };
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await postChatCompletion(config, messages, true, trackingDelta, signal, idleTimeoutMs);
+        } catch (error) {
+            if (error instanceof StreamFallbackError && !signal.aborted) return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs);
+            if (emitted || signal.aborted || !isRetryableUpstreamError(error)) throw error;
+            if (attempt >= retryDelaysMs.length) return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs);
+            onRetry?.(attempt + 1, error);
+            await sleepWithAbort(retryDelaysMs[attempt] + Math.floor(Math.random() * 500), signal);
+        }
     }
 }
 
@@ -334,7 +456,7 @@ async function postChatCompletion(config: NativeModelConfig, messages: NativeMes
         if (!response.ok) {
             const detail = (await response.text().catch(() => "")).slice(0, 300);
             if (stream && [400, 404, 405, 415, 422].includes(response.status)) throw new StreamFallbackError();
-            throw new Error(`模型服务请求失败（HTTP ${response.status}）${detail ? `：${detail}` : ""}`);
+            throw new UpstreamHttpError(response.status, detail);
         }
         if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
             return await readStreamingCompletion(response.body, onDelta, idle.poke);

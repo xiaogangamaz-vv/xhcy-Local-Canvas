@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { appendCostEntry, readCostSummary, type CostLedgerEntry } from "./cost-ledger.js";
-import { NativeHistoryStore, type NativeMessage } from "./native-history.js";
+import { NativeHistoryStore, toDisplayMessages, type NativeMessage } from "./native-history.js";
 import { runNativeTurn } from "./native.js";
 
 function tmpDir(prefix: string) {
@@ -160,6 +160,7 @@ test("runNativeTurn writes cost rows without secrets and history survives a stor
             modelConfig: { baseUrl, apiKey: "test-key-secret", model: "m1" },
             historyStore: new NativeHistoryStore(dir),
             costLedgerDir: dir,
+            skipGenerationApproval: true,
         };
         await runNativeTurn("帮我生成这张图", () => undefined, deps, { conversationId: "conv-cost" });
 
@@ -192,4 +193,40 @@ test("runNativeTurn writes cost rows without secrets and history survives a stor
         server.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test("history store lists conversations with derived titles and deletes them", () => {
+    const dir = tmpDir("native-history-list-");
+    try {
+        const store = new NativeHistoryStore(dir);
+        store.set("conv-a", [userMsg("我要做一套电商图，先做产品和数据分析，给我卖点库，先不要出图。"), assistantMsg("好的，先分析。")]);
+        store.set("conv-b", [userMsg("你好"), assistantMsg("你好！")]);
+        const list = store.list();
+        assert.equal(list.length, 2);
+        const a = list.find((item) => item.id === "conv-a");
+        assert.equal(a?.turns, 1);
+        assert.match(a?.title || "", /^我要做一套电商图/);
+        assert.ok((a?.title || "").length <= 41);
+        assert.equal(store.delete("conv-a"), true);
+        assert.equal(store.delete("conv-a"), false);
+        assert.deepEqual(store.list().map((item) => item.id), ["conv-b"]);
+        const restored = new NativeHistoryStore(dir);
+        assert.deepEqual(restored.list().map((item) => item.id), ["conv-b"]);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("toDisplayMessages keeps user and assistant text and summarizes tool calls", () => {
+    const messages: NativeMessage[] = [
+        userMsg("帮我看画布"),
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "canvas_get_state", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "{\"nodes\":[]}" },
+        assistantMsg("画布是空的"),
+    ];
+    assert.deepEqual(toDisplayMessages(messages), [
+        { role: "user", text: "帮我看画布" },
+        { role: "tool", text: "canvas_get_state" },
+        { role: "assistant", text: "画布是空的" },
+    ]);
 });

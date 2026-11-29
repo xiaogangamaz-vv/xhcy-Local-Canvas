@@ -65,6 +65,20 @@ export class NativeHistoryStore {
         return this.conversations.get(conversationId)?.messages || [];
     }
 
+    /** 列出全部会话（按最近更新倒序），供面板的会话列表展示；标题由首条用户消息派生，不另存字段。 */
+    list(): NativeConversationSummary[] {
+        return [...this.conversations.entries()]
+            .map(([id, entry]) => ({ id, title: conversationTitle(entry.messages), updatedAt: entry.updatedAt, turns: entry.messages.filter((message) => message.role === "user").length }))
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+
+    /** 删除一个会话并落盘；不存在时返回 false。 */
+    delete(conversationId: string): boolean {
+        if (!this.conversations.delete(conversationId)) return false;
+        this.save();
+        return true;
+    }
+
     /** 回存某会话的历史：裁剪到上限、淘汰最旧会话，并落盘。 */
     set(conversationId: string, messages: NativeMessage[]) {
         this.conversations.set(conversationId, { updatedAt: Date.now(), messages: trimNativeHistory(messages) });
@@ -135,4 +149,42 @@ let defaultStore: NativeHistoryStore | null = null;
 export function getDefaultNativeHistoryStore() {
     defaultStore ??= new NativeHistoryStore(CONFIG_DIR);
     return defaultStore;
+}
+
+/** 面板会话列表里的一条会话摘要。 */
+export type NativeConversationSummary = { id: string; title: string; updatedAt: number; turns: number };
+
+/** 取一段文本作为会话标题：压平空白并截断，过长时加省略号。 */
+function titleFromText(text: string) {
+    const flat = text.replace(/\s+/g, " ").trim();
+    return flat.length > 40 ? `${flat.slice(0, 40)}…` : flat;
+}
+
+/** 由首条用户消息派生会话标题；没有用户消息时用占位文案。 */
+export function conversationTitle(messages: NativeMessage[]): string {
+    for (const message of messages) {
+        if (message.role !== "user") continue;
+        const text = typeof message.content === "string" ? message.content : message.content.find((part) => part.type === "text")?.text || "";
+        const title = titleFromText(text);
+        if (title) return title;
+    }
+    return "未命名会话";
+}
+
+/** 面板恢复展示用的一条消息：只保留用户/助手文本与工具调用摘要，原始工具结果不展示。 */
+export type NativeDisplayMessage = { role: "user" | "assistant" | "tool"; text: string };
+
+/** 把落盘的历史消息转成面板可直接渲染的展示消息。 */
+export function toDisplayMessages(messages: NativeMessage[]): NativeDisplayMessage[] {
+    const display: NativeDisplayMessage[] = [];
+    for (const message of messages) {
+        if (message.role === "user") {
+            const text = typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+            if (text.trim()) display.push({ role: "user", text });
+        } else if (message.role === "assistant") {
+            if (typeof message.content === "string" && message.content.trim()) display.push({ role: "assistant", text: message.content });
+            if (message.tool_calls?.length) display.push({ role: "tool", text: message.tool_calls.map((call) => call.function.name).join(", ") });
+        }
+    }
+    return display;
 }

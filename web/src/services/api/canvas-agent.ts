@@ -93,6 +93,24 @@ export function fetchAgentCosts(endpoint: string, token: string) {
     return fetchAgentJson<AgentCostsResponse>(endpoint, token, "/agent/costs");
 }
 
+export type AgentNativeConversationSummary = { id: string; title: string; updatedAt: number; turns: number };
+export type AgentNativeDisplayMessage = { role: "user" | "assistant" | "tool"; text: string };
+
+/** 内置 Agent 的历史会话列表（标题由首条消息派生，按最近更新倒序）。 */
+export function fetchNativeConversations(endpoint: string, token: string) {
+    return fetchAgentJson<{ ok?: boolean; conversations?: AgentNativeConversationSummary[] }>(endpoint, token, "/agent/native/conversations");
+}
+
+/** 读取一个历史会话的展示消息，用于恢复到面板继续对话。 */
+export function fetchNativeConversation(endpoint: string, token: string, id: string) {
+    return fetchAgentJson<{ ok?: boolean; display?: AgentNativeDisplayMessage[] }>(endpoint, token, `/agent/native/conversations/${encodeURIComponent(id)}`);
+}
+
+/** 删除一个内置 Agent 历史会话。 */
+export async function deleteNativeConversation(endpoint: string, token: string, id: string) {
+    await fetchAgentJson(endpoint, token, `/agent/native/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export async function acknowledgeCodexHistory(endpoint: string, token: string, threadId: string, turnIds: string[]) {
     await fetchAgentJson(endpoint, token, "/agent/codex/history/ack", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ threadId, turnIds }) });
 }

@@ -4,6 +4,7 @@ import { FolderOpen, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import type { AgentNativeConversationSummary } from "@/services/api/canvas-agent";
 import type { AgentThreadSummary } from "@/stores/use-agent-store";
 
 export function AgentHistoryView({
@@ -131,4 +132,80 @@ export function AgentHistoryView({
 function formatThreadTime(value: number | undefined, locale: string) {
     if (!value) return "";
     return new Date(value * 1000).toLocaleString(locale);
+}
+
+/** 内置 Agent 的历史会话列表：数据来自 Agent 端落盘的原生会话，点击恢复到对话页继续。 */
+export function AgentNativeHistoryView({
+    theme,
+    conversations,
+    activeConversationId,
+    loading,
+    busy,
+    connected,
+    onRefresh,
+    onNewConversation,
+    onResume,
+    onDelete,
+}: {
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    conversations: AgentNativeConversationSummary[];
+    activeConversationId: string;
+    loading: boolean;
+    busy: boolean;
+    connected: boolean;
+    onRefresh: () => void;
+    onNewConversation: () => void;
+    onResume: (conversationId: string) => void;
+    onDelete: (conversationId: string) => void;
+}) {
+    const { t } = useTranslation();
+    return (
+        <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
+            <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm" style={{ color: theme.node.muted }}>
+                        {conversations.length ? t("agent.history.count", { count: conversations.length }) : connected ? t("agent.history.empty") : t("agent.status.disconnected")}
+                    </div>
+                    <div className="flex items-center gap-1">
+                        <Button size="small" type="text" icon={<RefreshCw className="size-3.5" />} loading={loading} disabled={!connected} onClick={onRefresh}>
+                            {t("agent.history.refresh")}
+                        </Button>
+                        <Button size="small" type="text" icon={<Plus className="size-3.5" />} disabled={!connected || busy} onClick={onNewConversation}>
+                            {t("agent.history.newThread")}
+                        </Button>
+                    </div>
+                </div>
+                <div className="space-y-1.5">
+                    {conversations.map((conversation) => {
+                        const active = conversation.id === activeConversationId;
+                        return (
+                            <div
+                                key={conversation.id}
+                                className="group flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left"
+                                style={{ borderColor: theme.node.stroke, background: active ? theme.node.fill : "transparent" }}
+                            >
+                                <button type="button" className="min-w-0 flex-1 cursor-pointer text-left" disabled={busy} onClick={() => onResume(conversation.id)}>
+                                    <div className="truncate text-sm" style={{ color: theme.node.text }}>
+                                        {conversation.title}
+                                        {active ? <span className="ml-2 text-xs" style={{ color: theme.node.muted }}>{t("agent.history.current")}</span> : null}
+                                    </div>
+                                    <div className="mt-0.5 text-xs" style={{ color: theme.node.muted }}>
+                                        {new Date(conversation.updatedAt).toLocaleString()} · {t("agent.history.turns", { count: conversation.turns })}
+                                    </div>
+                                </button>
+                                <Button
+                                    size="small"
+                                    type="text"
+                                    aria-label={t("agent.history.deleteConversation", { name: conversation.title })}
+                                    icon={<Trash2 className="size-3.5" />}
+                                    disabled={busy}
+                                    onClick={() => onDelete(conversation.id)}
+                                />
+                            </div>
+                        );
+                    })}
+                </div>
+            </div>
+        </div>
+    );
 }
