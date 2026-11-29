@@ -6,6 +6,8 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { toolDescriptions, toolInputSchemas, toolNames } from "../canvas/schemas.js";
 import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
+import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
+import { getDefaultNativeHistoryStore, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
 import type { AgentEmit } from "./types.js";
 
 /** 原生模式使用的 OpenAI 兼容模型配置；apiKey 只进请求头，不写日志、不落盘。 */
@@ -16,6 +18,10 @@ export type NativeDeps = {
     callTool: (name: unknown, input: unknown) => Promise<unknown>;
     modelConfig: NativeModelConfig;
     workspacePath?: string;
+    /** 会话历史存储；默认用配置目录的落盘存储，测试可注入临时目录的实例。 */
+    historyStore?: NativeHistoryStore;
+    /** 成本账本所在目录；默认配置目录，测试可注入临时目录。 */
+    costLedgerDir?: string;
 };
 
 /** 用户随本轮消息附带的文件；原生模式只把图片转成多模态内容发给模型。 */
@@ -28,26 +34,10 @@ export type NativeTurnOptions = {
     attachments?: NativeAttachment[];
 };
 
-type NativeToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
-
-type NativeContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
-
-type NativeMessage =
-    | { role: "system"; content: string }
-    | { role: "user"; content: string | NativeContentPart[] }
-    | { role: "assistant"; content: string | null; tool_calls?: NativeToolCall[] }
-    | { role: "tool"; tool_call_id: string; content: string };
-
 /** 单轮任务内模型与工具的最大往返轮数，防止模型无限调用工具。 */
 const MAX_ROUNDS = 24;
 
-/** 每个会话最多保留的历史消息条数，超出后从旧到新裁剪。 */
-const MAX_HISTORY_MESSAGES = 20;
-
 const NATIVE_MODE_NOTE = "你现在运行在画布的原生模式下：没有外部编程工具，所有画布操作都通过本轮提供的工具完成，工具结果会直接返回给你。完成任务后，用简洁中文向用户汇报做了什么；涉及费用的生成动作，仍按上文纪律先经用户确认再执行。";
-
-/** 按 conversationId 保存的会话历史（不含 system 消息）；进程重启即丢弃。 */
-const conversationHistories = new Map<string, NativeMessage[]>();
 
 /** 正在运行的原生任务的中断控制器，按 conversationId（无会话时用随机键）索引。 */
 const activeNativeTurns = new Map<string, AbortController>();
@@ -77,13 +67,6 @@ export function isCodexAvailable() {
     } catch {
         return false;
     }
-}
-
-/** 裁剪历史到上限内，并保证不把 tool 结果与它的 tool_call 拆开（孤儿 tool 消息整段跳过）。 */
-function trimHistory(messages: NativeMessage[]) {
-    let start = Math.max(0, messages.length - MAX_HISTORY_MESSAGES);
-    while (start < messages.length && messages[start].role === "tool") start += 1;
-    return messages.slice(start);
 }
 
 let cachedTools: unknown[] | null = null;
@@ -134,7 +117,10 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
     const controller = new AbortController();
     const registryKey = conversationId || crypto.randomUUID();
     activeNativeTurns.set(registryKey, controller);
-    const history = conversationId ? conversationHistories.get(conversationId) || [] : [];
+    const historyStore = deps.historyStore ?? getDefaultNativeHistoryStore();
+    const history = conversationId ? historyStore.get(conversationId) : [];
+    /** 本轮成本累计：每收到一次模型回复记一行 call，整轮结束再记一行 turn 汇总。 */
+    const cost = { modelCalls: 0, promptTokens: 0, completionTokens: 0, hasUsage: false, toolCalls: 0, generationCalls: 0 };
     try {
         const messages: NativeMessage[] = [{ role: "system", content: `${AGENT_PROMPT}\n\n${NATIVE_MODE_NOTE}` }];
         if (options.skillName) {
@@ -156,10 +142,29 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             const reply = await requestChatCompletion(deps.modelConfig, messages, (delta) => {
                 emit("agent_event", { agent: "native", type: "item.updated", item: { type: "agent_message", id: itemId, delta } });
             }, controller.signal);
+            const callGenerationCalls = reply.toolCalls.filter((call) => GENERATION_TOOL_NAMES.has(call.function.name)).length;
+            cost.modelCalls += 1;
+            cost.toolCalls += reply.toolCalls.length;
+            cost.generationCalls += callGenerationCalls;
+            if (reply.usage) {
+                cost.hasUsage = true;
+                cost.promptTokens += reply.usage.promptTokens || 0;
+                cost.completionTokens += reply.usage.completionTokens || 0;
+            }
+            appendCostEntry({
+                type: "call",
+                ts: new Date().toISOString(),
+                conversationId: conversationId || null,
+                model: deps.modelConfig.model,
+                promptTokens: reply.usage?.promptTokens ?? null,
+                completionTokens: reply.usage?.completionTokens ?? null,
+                toolCalls: reply.toolCalls.length,
+                generationCalls: callGenerationCalls,
+            }, deps.costLedgerDir);
             messages.push({ role: "assistant", content: reply.content || null, ...(reply.toolCalls.length ? { tool_calls: reply.toolCalls } : {}) });
             if (reply.content) emit("agent_event", { agent: "native", type: "item.completed", item: { type: "agent_message", id: itemId, text: reply.content } });
             if (!reply.toolCalls.length) {
-                if (conversationId) conversationHistories.set(conversationId, trimHistory([...history, ...messages.slice(turnStart)]));
+                if (conversationId) historyStore.set(conversationId, [...history, ...messages.slice(turnStart)]);
                 emit("agent_done", { agent: "native", code: 0 });
                 return;
             }
@@ -178,6 +183,18 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         }
         emit("agent_done", { agent: "native", code: 1 });
     } finally {
+        if (cost.modelCalls > 0) {
+            appendCostEntry({
+                type: "turn",
+                ts: new Date().toISOString(),
+                conversationId: conversationId || null,
+                model: deps.modelConfig.model,
+                promptTokens: cost.hasUsage ? cost.promptTokens : null,
+                completionTokens: cost.hasUsage ? cost.completionTokens : null,
+                toolCalls: cost.toolCalls,
+                generationCalls: cost.generationCalls,
+            }, deps.costLedgerDir);
+        }
         if (activeNativeTurns.get(registryKey) === controller) activeNativeTurns.delete(registryKey);
     }
 }
@@ -216,12 +233,21 @@ async function requestChatCompletion(config: NativeModelConfig, messages: Native
     }
 }
 
+/** 模型服务返回的 token 用量；服务不给 usage 时为 null。 */
+type NativeUsage = { promptTokens: number | null; completionTokens: number | null };
+
+/** 把 OpenAI 形状的 usage 字段转成内部记录；两个字段都没有时返回 null。 */
+function toNativeUsage(usage: { prompt_tokens?: number; completion_tokens?: number } | undefined): NativeUsage | null {
+    if (!usage || (typeof usage.prompt_tokens !== "number" && typeof usage.completion_tokens !== "number")) return null;
+    return { promptTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : null, completionTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null };
+}
+
 /** 向 {baseUrl}/chat/completions 发送一次请求并解析回复。 */
 async function postChatCompletion(config: NativeModelConfig, messages: NativeMessage[], stream: boolean, onDelta: (text: string) => void, signal: AbortSignal) {
     const response = await fetch(`${config.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
-        body: JSON.stringify({ model: config.model, messages, tools: nativeTools(), stream }),
+        body: JSON.stringify({ model: config.model, messages, tools: nativeTools(), stream, ...(stream ? { stream_options: { include_usage: true } } : {}) }),
         signal,
     });
     if (!response.ok) {
@@ -232,11 +258,11 @@ async function postChatCompletion(config: NativeModelConfig, messages: NativeMes
     if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
         return readStreamingCompletion(response.body, onDelta);
     }
-    const data = (await response.json()) as { choices?: Array<{ message?: { content?: string | null; tool_calls?: NativeToolCall[] } }> };
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: string | null; tool_calls?: NativeToolCall[] } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
     const message = data.choices?.[0]?.message;
     const content = message?.content || "";
     if (content) onDelta(content);
-    return { content, toolCalls: message?.tool_calls || [] };
+    return { content, toolCalls: message?.tool_calls || [], usage: toNativeUsage(data.usage) };
 }
 
 /** 解析 SSE 流式补全，累积文本增量与分片到达的工具调用。 */
@@ -245,17 +271,19 @@ async function readStreamingCompletion(body: ReadableStream<Uint8Array>, onDelta
     const decoder = new TextDecoder();
     let buffer = "";
     let content = "";
+    let usage: NativeUsage | null = null;
     const toolCalls = new Map<number, NativeToolCall>();
     const consume = (line: string) => {
         if (!line.startsWith("data:")) return;
         const data = line.slice(5).trim();
         if (!data || data === "[DONE]") return;
-        let chunk: { choices?: Array<{ delta?: { content?: string | null; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }> };
+        let chunk: { choices?: Array<{ delta?: { content?: string | null; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
         try {
             chunk = JSON.parse(data);
         } catch {
             return;
         }
+        if (chunk.usage) usage = toNativeUsage(chunk.usage) ?? usage;
         const delta = chunk.choices?.[0]?.delta;
         if (!delta) return;
         if (delta.content) {
@@ -284,5 +312,5 @@ async function readStreamingCompletion(body: ReadableStream<Uint8Array>, onDelta
     calls.forEach((call, index) => {
         if (!call.id) call.id = `native-tool-${index}`;
     });
-    return { content, toolCalls: calls };
+    return { content, toolCalls: calls, usage };
 }

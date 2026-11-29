@@ -1,0 +1,3 @@
+interface:
+  display_name: "Storyboard Production"
+  short_description: "Turn a story, script, or reference video into a locked shot-by-shot production: script structure, character and scene locks, a shot list, and one-shot-at-a-time image/video generation on canvas."

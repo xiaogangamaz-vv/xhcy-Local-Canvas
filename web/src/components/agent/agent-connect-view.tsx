@@ -5,7 +5,7 @@ import { Copy, KeyRound, Link2, PlugZap, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import { fetchAgentJson } from "@/services/api/canvas-agent";
+import { fetchAgentCosts, fetchAgentJson, type AgentCostsResponse } from "@/services/api/canvas-agent";
 import type { AgentRuntime } from "@/stores/use-agent-store";
 
 type AgentDiagnostics = { ok?: boolean; uptimeMs?: number; workspacePath?: string; skillsCount?: number; codexAvailable?: boolean };
@@ -59,10 +59,11 @@ export function AgentConnectView({
     const [diagnostics, setDiagnostics] = useState<AgentDiagnostics | null>(null);
     const [diagnosticsFailed, setDiagnosticsFailed] = useState(false);
     const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+    const [costs, setCosts] = useState<AgentCostsResponse | null>(null);
     const loadDiagnostics = useCallback(async () => {
         setDiagnosticsLoading(true);
+        const endpoint = url.trim().replace(/\/$/, "");
         try {
-            const endpoint = url.trim().replace(/\/$/, "");
             const data = await fetchAgentJson<AgentDiagnostics>(endpoint, token, "/agent/diagnostics");
             setDiagnostics(data);
             setDiagnosticsFailed(false);
@@ -72,10 +73,19 @@ export function AgentConnectView({
         } finally {
             setDiagnosticsLoading(false);
         }
+        // 用量统计独立加载：失败就静默不显示，不影响自检卡片其他内容。
+        try {
+            const data = await fetchAgentCosts(endpoint, token);
+            setCosts(data.today ? data : null);
+        } catch {
+            setCosts(null);
+        }
     }, [url, token]);
     useEffect(() => {
         if (connected) void loadDiagnostics();
     }, [connected, loadDiagnostics]);
+    const todayCosts = connected ? costs?.today : undefined;
+    const costTokensText = todayCosts && todayCosts.promptTokens != null && todayCosts.completionTokens != null ? (todayCosts.promptTokens + todayCosts.completionTokens).toLocaleString() : "—";
     const uptimeText = (() => {
         const ms = diagnostics?.uptimeMs;
         if (typeof ms !== "number" || ms < 60_000) return t("agent.diagnostics.uptimeJustNow");
@@ -273,6 +283,30 @@ export function AgentConnectView({
                             ) : null}
                         </div>
                     )}
+                    {todayCosts ? (
+                        <div className="mt-3 border-t pt-2.5" style={{ borderColor: theme.node.stroke }}>
+                            <div className="text-xs font-medium leading-5">{t("agent.diagnostics.costToday")}</div>
+                            <div className="mt-1.5 grid gap-1.5 text-xs leading-5">
+                                {(
+                                    [
+                                        [t("agent.diagnostics.costTurns"), todayCosts.turns],
+                                        [t("agent.diagnostics.costModelCalls"), todayCosts.modelCalls],
+                                        [t("agent.diagnostics.costToolCalls"), todayCosts.toolCalls],
+                                        [t("agent.diagnostics.costGenerationCalls"), todayCosts.generationCalls],
+                                    ] as Array<[string, number]>
+                                ).map(([label, value]) => (
+                                    <div key={label} className="flex items-baseline justify-between gap-3">
+                                        <span style={{ color: theme.node.muted }}>{label}</span>
+                                        <span style={{ color: theme.node.text }}>{value.toLocaleString()}</span>
+                                    </div>
+                                ))}
+                                <div className="flex items-baseline justify-between gap-3">
+                                    <span style={{ color: theme.node.muted }}>{t("agent.diagnostics.costTokens")}</span>
+                                    <span style={{ color: theme.node.text }}>{costTokensText}</span>
+                                </div>
+                            </div>
+                        </div>
+                    ) : null}
                 </div>
             </div>
         </div>

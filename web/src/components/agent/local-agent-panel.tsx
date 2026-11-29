@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button, Tooltip } from "antd";
 import dayjs from "dayjs";
-import { Bot, History, MessageSquare, PanelRightClose, PlugZap, Plus, Sparkles, Terminal } from "lucide-react";
+import { Bot, Clapperboard, History, MessageSquare, PanelRightClose, PlugZap, Plus, ShoppingBag, Sparkles, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
@@ -78,6 +78,13 @@ const AGENT_PROTOCOL_VERSION = 6;
 const HISTORY_RETRY_DELAYS_MS = [0, 150, 350, 700, 1200];
 const AGENT_REASONING_EFFORTS = new Set<AgentReasoningEffort>(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const rt = (key: string, options?: Record<string, unknown>) => i18n.t(`agent.runtime.${key}`, options);
+
+// 一句话工作流入口：点击后切到内置运行时与对应创作模式，预填开场白（不自动发送），
+// 并通过 workflowSkillNameRef 指定下一轮内置发送使用的技能（覆盖技能面板的当前选择，仅一轮生效）。
+const AGENT_WORKFLOWS: Array<{ id: string; labelKey: string; promptKey: string; skillName: string; mode: AgentCreationMode }> = [
+    { id: "ecommerce", labelKey: "agent.workflows.ecommerce", promptKey: "agent.workflows.ecommercePrompt", skillName: "ecommerce-visual-copywriting", mode: "free" },
+    { id: "storyboard", labelKey: "agent.workflows.storyboard", promptKey: "agent.workflows.storyboardPrompt", skillName: "storyboard-production", mode: "direct" },
+];
 
 type AgentWorkspace = { workspacePath: string; activeThreadId?: string };
 type AgentThreadsResponse = { ok?: boolean; workspace?: AgentWorkspace; conversation?: AgentConversationState; data?: AgentThreadSummary[] };
@@ -189,6 +196,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const clientIdRef = useRef("");
     // 内置通道的会话标识：面板内生成，同一对话内保持不变，新对话/清空会话时换新值（与 Codex 的 threadId 相互独立）。
     const nativeConversationIdRef = useRef("");
+    // 一句话工作流指定的技能名：优先于技能面板的当前选择，只对下一轮内置发送生效，发送时消费。
+    const workflowSkillNameRef = useRef("");
     const [clientReady, setClientReady] = useState(false);
     const loadThreadsSequenceRef = useRef(0);
     const threadMessagesRef = useRef(new Map<string, AgentChatItem[]>());
@@ -793,7 +802,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         if (!referenceImages.length) nativePrompt = nativePrompt.replace("\n其中图片素材的实际内容已作为本轮图片附件提供，可直接查看；nodeId 用于后续画布操作。", "");
         if (nativeAttachments.length && !referenceImages.length) nativePrompt += "\n本轮已随附图片附件，可直接查看。";
         if (!nativeConversationIdRef.current) nativeConversationIdRef.current = createId();
-        const skillName = useAgentSkillStore.getState().selectedSkill?.name;
+        // 工作流指定的技能优先于技能面板选择，消费一次后清空；没指定时沿用面板选择。
+        const skillName = workflowSkillNameRef.current || useAgentSkillStore.getState().selectedSkill?.name;
+        workflowSkillNameRef.current = "";
         try {
             await postNativeTurn(endpoint, token, {
                 prompt: nativePrompt,
@@ -842,6 +853,14 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             setAgentState({ activity: rt("stopFailed") });
             addEventLog(rt("stopFailed"), error);
         }
+    };
+
+    // 一句话工作流入口：切到内置运行时与工作流的创作模式，指定下一轮内置发送的技能，并把开场白预填进输入框（不自动发送，用户可改后再发）。
+    const startWorkflow = (workflow: (typeof AGENT_WORKFLOWS)[number]) => {
+        localStorage.setItem("canvas-agent-runtime", "native");
+        localStorage.setItem("canvas-agent-creation-mode", workflow.mode);
+        workflowSkillNameRef.current = workflow.skillName;
+        setAgentState({ runtime: "native", creationMode: workflow.mode, prompt: t(workflow.promptKey) });
     };
 
     const addAttachments = async (files: FileList | File[] | null) => {
@@ -1070,6 +1089,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     function clearAgentSession(patch: Parameters<typeof setAgentState>[0] = {}) {
         nativeConversationIdRef.current = "";
+        workflowSkillNameRef.current = "";
         loadThreadsSequenceRef.current += 1;
         threadMessagesRef.current.clear();
         authoritativeHistoryTurnsRef.current.clear();
@@ -1508,6 +1528,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                             setAgentState({ creationMode: mode });
                         }}
                     />
+                    <WorkflowEntryBar theme={theme} onStart={startWorkflow} />
                     <AgentChatComposer
                         prompt={prompt}
                         attachments={attachments.map((attachment) => agentAttachmentToChatAttachment(attachment, endpoint, token))}
@@ -1562,6 +1583,33 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     if (headless) return null;
     return embedded ? content : null;
+}
+
+function WorkflowEntryBar({ theme, onStart }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onStart: (workflow: (typeof AGENT_WORKFLOWS)[number]) => void }) {
+    const { t } = useTranslation();
+    const icons: Record<string, typeof ShoppingBag> = { ecommerce: ShoppingBag, storyboard: Clapperboard };
+    return (
+        <div className="flex flex-wrap items-center gap-1 px-3 pt-1.5">
+            <span className="mr-0.5 text-[11px]" style={{ color: theme.node.muted }}>
+                {t("agent.workflows.label")}
+            </span>
+            {AGENT_WORKFLOWS.map((workflow) => {
+                const Icon = icons[workflow.id] || Sparkles;
+                return (
+                    <button
+                        key={workflow.id}
+                        type="button"
+                        className="flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] leading-none transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ borderColor: theme.node.stroke, color: theme.node.muted }}
+                        onClick={() => onStart(workflow)}
+                    >
+                        <Icon className="size-3" />
+                        {t(workflow.labelKey)}
+                    </button>
+                );
+            })}
+        </div>
+    );
 }
 
 function CreationModeBar({ theme, value, onChange }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes]; value: AgentCreationMode; onChange: (mode: AgentCreationMode) => void }) {

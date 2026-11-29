@@ -85,6 +85,14 @@ export async function interruptNativeTurn(endpoint: string, token: string, conve
     await fetchAgentJson(endpoint, token, "/agent/native/interrupt", jsonPost({ conversationId }));
 }
 
+export type AgentCostBucket = { turns: number; modelCalls: number; promptTokens: number | null; completionTokens: number | null; toolCalls: number; generationCalls: number };
+export type AgentCostsResponse = { ok?: boolean; today?: AgentCostBucket; total?: AgentCostBucket };
+
+/** 本地 Agent 的用量统计（今日与累计），供连接页自检卡片展示。 */
+export function fetchAgentCosts(endpoint: string, token: string) {
+    return fetchAgentJson<AgentCostsResponse>(endpoint, token, "/agent/costs");
+}
+
 export async function acknowledgeCodexHistory(endpoint: string, token: string, threadId: string, turnIds: string[]) {
     await fetchAgentJson(endpoint, token, "/agent/codex/history/ack", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ threadId, turnIds }) });
 }

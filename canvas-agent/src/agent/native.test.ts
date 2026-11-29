@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { NativeHistoryStore } from "./native-history.js";
 import { interruptNativeTurn, runNativeTurn } from "./native.js";
+
+/** 测试专用的成本账本目录，避免测试数据写进真实配置目录。 */
+const testCostDir = fs.mkdtempSync(path.join(os.tmpdir(), "native-cost-"));
 
 type SeenMessage = { role: string; content?: unknown; tool_calls?: Array<{ id?: string; function?: { name?: string } }> };
 type SeenRequest = { authorization?: string; body: { stream?: boolean; tools?: unknown[]; messages: SeenMessage[] } };
@@ -68,7 +72,7 @@ test("runNativeTurn executes tool calls and streams the final reply", async () =
                 toolCalls.push({ name, input });
                 return { nodes: [] };
             },
-            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
         });
 
         assert.equal(toolCalls.length, 1);
@@ -99,8 +103,9 @@ test("runNativeTurn carries conversation history (including tool round-trips) in
     const { server, baseUrl } = await startFakeModelServer(seen);
     try {
         const deps = {
+            historyStore: new NativeHistoryStore(fs.mkdtempSync(path.join(os.tmpdir(), "native-history-"))),
             callTool: async () => ({ nodes: [] }),
-            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
         };
         const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
         const emit = (type: string, payload: unknown) => events.push({ type, payload: payload as Record<string, unknown> });
@@ -137,7 +142,7 @@ test("runNativeTurn injects the requested skill body into the request", async ()
     try {
         await runNativeTurn("帮我做主图", () => undefined, {
             callTool: async () => ({}),
-            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
             workspacePath,
         }, { skillName: "demo-skill" });
         const systemMessages = seen[0].body.messages.filter((message) => message.role === "system");
@@ -158,7 +163,7 @@ test("runNativeTurn converts image attachments to image_url parts and ignores ot
         const imageDataUrl = "data:image/png;base64,iVBORw0KGgo=";
         await runNativeTurn("看图说话", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
             callTool: async () => ({}),
-            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
         }, {
             attachments: [
                 { name: "产品图.png", type: "image/png", dataUrl: imageDataUrl },
@@ -204,7 +209,7 @@ test("interruptNativeTurn stops a running turn with the stopped error", async ()
         const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
         const turn = runNativeTurn("慢任务", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
             callTool: async () => ({}),
-            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
         }, { conversationId: "conv-stop" });
         for (let i = 0; i < 100 && !seen.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
         assert.equal(seen.length, 1);
@@ -234,7 +239,7 @@ test("runNativeTurn reports model errors via agent_error", async () => {
         const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
         await runNativeTurn("你好", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
             callTool: async () => ({}),
-            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
         });
         const error = events.find((event) => event.type === "agent_error");
         assert.match(String(error?.payload.message || ""), /HTTP 500/);
