@@ -1,11 +1,14 @@
-import { Fragment } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { App, Button, Input, Tooltip } from "antd";
 import copyToClipboard from "copy-to-clipboard";
-import { Copy, KeyRound, Link2, PlugZap } from "lucide-react";
+import { Copy, KeyRound, Link2, PlugZap, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import { fetchAgentJson } from "@/services/api/canvas-agent";
 import type { AgentRuntime } from "@/stores/use-agent-store";
+
+type AgentDiagnostics = { ok?: boolean; uptimeMs?: number; workspacePath?: string; skillsCount?: number; codexAvailable?: boolean };
 
 // 白标：默认不展示任何上游安装命令。需要恢复时用 VITE_AGENT_COMMAND 指定自己的
 // 启动命令、VITE_AGENT_PLUGIN_ID 指定自己的 Codex 插件 ID。
@@ -53,6 +56,33 @@ export function AgentConnectView({
         copyToClipboard(command);
         message.success(t("agent.connect.commandCopied"));
     };
+    const [diagnostics, setDiagnostics] = useState<AgentDiagnostics | null>(null);
+    const [diagnosticsFailed, setDiagnosticsFailed] = useState(false);
+    const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+    const loadDiagnostics = useCallback(async () => {
+        setDiagnosticsLoading(true);
+        try {
+            const endpoint = url.trim().replace(/\/$/, "");
+            const data = await fetchAgentJson<AgentDiagnostics>(endpoint, token, "/agent/diagnostics");
+            setDiagnostics(data);
+            setDiagnosticsFailed(false);
+        } catch {
+            setDiagnostics(null);
+            setDiagnosticsFailed(true);
+        } finally {
+            setDiagnosticsLoading(false);
+        }
+    }, [url, token]);
+    useEffect(() => {
+        if (connected) void loadDiagnostics();
+    }, [connected, loadDiagnostics]);
+    const uptimeText = (() => {
+        const ms = diagnostics?.uptimeMs;
+        if (typeof ms !== "number" || ms < 60_000) return t("agent.diagnostics.uptimeJustNow");
+        const minutes = Math.floor(ms / 60_000);
+        if (minutes < 60) return t("agent.diagnostics.uptimeMinutes", { count: minutes });
+        return t("agent.diagnostics.uptimeHours", { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
+    })();
     const codexPluginReminder = (
         <div className="rounded-lg border px-3 py-2.5 text-xs leading-5" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
             <div className="font-medium" style={{ color: theme.node.text }}>
@@ -191,6 +221,58 @@ export function AgentConnectView({
                             </div>
                         ) : null}
                     </div>
+                </div>
+                <div className="rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="text-sm font-medium leading-5">{t("agent.diagnostics.title")}</div>
+                        {connected ? (
+                            <Button size="small" type="text" className="!h-6 !px-1.5" icon={<RefreshCw className="size-3.5" />} loading={diagnosticsLoading} onClick={() => void loadDiagnostics()}>
+                                {t("agent.diagnostics.refresh")}
+                            </Button>
+                        ) : null}
+                    </div>
+                    {!connected ? (
+                        <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
+                            {t("agent.diagnostics.connectHint")}
+                        </div>
+                    ) : diagnosticsFailed ? (
+                        <div className="mt-1 text-xs leading-5" style={{ color: "#dc2626" }}>
+                            {t("agent.diagnostics.loadFailed")}
+                        </div>
+                    ) : !diagnostics ? (
+                        <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
+                            {t("agent.diagnostics.loading")}
+                        </div>
+                    ) : (
+                        <div className="mt-2 grid gap-1.5 text-xs leading-5">
+                            <div className="flex items-baseline justify-between gap-3">
+                                <span style={{ color: theme.node.muted }}>{t("agent.diagnostics.service")}</span>
+                                <span style={{ color: diagnostics.ok === false ? "#dc2626" : theme.node.text }}>
+                                    {diagnostics.ok === false ? t("agent.diagnostics.serviceDown") : `${t("agent.diagnostics.serviceOk")} · ${uptimeText}`}
+                                </span>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-3">
+                                <span style={{ color: theme.node.muted }}>{t("agent.diagnostics.skills")}</span>
+                                <span style={{ color: theme.node.text }}>{t("agent.diagnostics.skillsCount", { count: diagnostics.skillsCount ?? 0 })}</span>
+                            </div>
+                            {runtime === "codex" ? (
+                                <div className="flex items-baseline justify-between gap-3">
+                                    <span style={{ color: theme.node.muted }}>{t("agent.diagnostics.codex")}</span>
+                                    <span style={{ color: diagnostics.codexAvailable ? theme.node.text : "#d97706" }}>{diagnostics.codexAvailable ? t("agent.diagnostics.codexOk") : t("agent.diagnostics.codexMissing")}</span>
+                                </div>
+                            ) : null}
+                            {diagnostics.workspacePath ? (
+                                <div className="flex items-baseline justify-between gap-3">
+                                    <span className="shrink-0" style={{ color: theme.node.muted }}>
+                                        {t("agent.diagnostics.workspace")}
+                                    </span>
+                                    <span className="min-w-0 truncate" style={{ color: theme.node.text }} title={diagnostics.workspacePath}>
+                                        {diagnostics.workspacePath}
+                                    </span>
+                                </div>
+                            ) : null}
+                        </div>
+                    )}
                 </div>
             </div>
         </div>

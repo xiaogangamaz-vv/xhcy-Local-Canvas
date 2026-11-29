@@ -22,7 +22,7 @@ import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type Ag
 import { resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
-import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, postCodexApproval, postNativeTurn, postState, postToolResult } from "@/services/api/canvas-agent";
+import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, interruptNativeTurn, postCodexApproval, postNativeTurn, postState, postToolResult } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
 import { AGENT_CREATION_MODES, withCreationModePrefix } from "./agent-creation-modes";
@@ -187,6 +187,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const errorLoggedRef = useRef(false);
     const attachmentUrlsRef = useRef(new Set<string>());
     const clientIdRef = useRef("");
+    // 内置通道的会话标识：面板内生成，同一对话内保持不变，新对话/清空会话时换新值（与 Codex 的 threadId 相互独立）。
+    const nativeConversationIdRef = useRef("");
     const [clientReady, setClientReady] = useState(false);
     const loadThreadsSequenceRef = useRef(0);
     const threadMessagesRef = useRef(new Map<string, AgentChatItem[]>());
@@ -774,10 +776,34 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         setAgentState({ prompt: "", attachments: [], canvasReferences: [], activity: rt("sending"), sending: true, waiting: true, activeTurnId: "" });
         addMessage({ id: messageId, itemId: "synthetic:user", clientMessageId: messageId, threadId: currentState.activeThreadId, turnId: "", role: "user", text: userText, attachments: files, canvasReferences: messageReferences });
         addEventLog(rt("sendTask"), `${resolved.model} · ${compactText(text) || rt("attachmentsOnly")}`);
-        // 内置回合契约只接受纯文本 prompt：去掉“图片已作为附件提供”的提示，Agent 可按 nodeId 调用工具查看素材。
-        const nativePrompt = requestPrompt.replace("\n其中图片素材的实际内容已作为本轮图片附件提供，可直接查看；nodeId 用于后续画布操作。", "");
+        // 附件直传：上传文件本身带 dataUrl；@提及的图片节点尽量解析出 dataUrl 一并发送，解析不到的仍靠 prompt 里的 nodeId 让 Agent 调工具查看。
+        let referenceImages: AgentAttachment[] = [];
+        if (canvasReferences.some((item) => item.kind === "image")) {
+            try {
+                referenceImages = await resolveCanvasReferenceImages(canvasReferences, currentState.canvasContext?.snapshot.nodes || []);
+            } catch {
+                referenceImages = [];
+            }
+        }
+        const nativeAttachments = [...files, ...referenceImages.filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))]
+            .slice(0, MAX_ATTACHMENTS)
+            .map(({ name, type, dataUrl }) => ({ name, type, dataUrl }));
+        // 只有引用的图片真的随附时才保留“图片已随附”的提示句；否则去掉，避免 Agent 误以为能直接看到图片。
+        let nativePrompt = requestPrompt;
+        if (!referenceImages.length) nativePrompt = nativePrompt.replace("\n其中图片素材的实际内容已作为本轮图片附件提供，可直接查看；nodeId 用于后续画布操作。", "");
+        if (nativeAttachments.length && !referenceImages.length) nativePrompt += "\n本轮已随附图片附件，可直接查看。";
+        if (!nativeConversationIdRef.current) nativeConversationIdRef.current = createId();
+        const skillName = useAgentSkillStore.getState().selectedSkill?.name;
         try {
-            await postNativeTurn(endpoint, token, { prompt: nativePrompt, baseUrl: resolved.baseUrl, apiKey: resolved.apiKey, model: resolved.model });
+            await postNativeTurn(endpoint, token, {
+                prompt: nativePrompt,
+                baseUrl: resolved.baseUrl,
+                apiKey: resolved.apiKey,
+                model: resolved.model,
+                conversationId: nativeConversationIdRef.current,
+                ...(nativeAttachments.length ? { attachments: nativeAttachments } : {}),
+                ...(skillName ? { skillName } : {}),
+            });
         } catch (error) {
             const errorText = error instanceof Error ? error.message : rt("sendFailed");
             const state = useAgentStore.getState();
@@ -798,6 +824,19 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         setAgentState({ activity: rt("stopping") });
         try {
             await interruptCodexTurn(endpoint, token, useAgentStore.getState().activeThreadId || undefined);
+            addEventLog(rt("stopTask"), rt("taskStopped"));
+        } catch (error) {
+            setAgentState({ activity: rt("stopFailed") });
+            addEventLog(rt("stopFailed"), error);
+        }
+    };
+
+    // 内置回合的停止：按 conversationId 中断，等待态由 agent_error / agent_done 监听统一收尾。
+    const stopNativeTurn = async () => {
+        if (!connected || (!sending && !waiting)) return;
+        setAgentState({ activity: rt("stopping") });
+        try {
+            await interruptNativeTurn(endpoint, token, nativeConversationIdRef.current);
             addEventLog(rt("stopTask"), rt("taskStopped"));
         } catch (error) {
             setAgentState({ activity: rt("stopFailed") });
@@ -1030,6 +1069,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     }, [autoConnect, connected, enabled, urlAgentAutoConnect]);
 
     function clearAgentSession(patch: Parameters<typeof setAgentState>[0] = {}) {
+        nativeConversationIdRef.current = "";
         loadThreadsSequenceRef.current += 1;
         threadMessagesRef.current.clear();
         authoritativeHistoryTurnsRef.current.clear();
@@ -1073,6 +1113,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const startNewThread = async () => {
         const current = useAgentStore.getState();
         if (!current.connected || current.sending || current.waiting || current.loadingThreads || ["preparing", "running"].includes(current.conversation.status)) return;
+        nativeConversationIdRef.current = createId();
         const operation = beginThreadOperation();
         clearSkillSelection();
         setAgentState({ activeTab: "chat", activity: rt("creatingConversation") });
@@ -1484,7 +1525,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         theme={theme}
                         onPromptChange={(prompt) => setAgentState({ prompt })}
                         onSubmit={sendPrompt}
-                        onStop={runtime === "native" ? undefined : stopTurn}
+                        onStop={runtime === "native" ? stopNativeTurn : stopTurn}
                         onAddFiles={addAttachments}
                         onRemoveAttachment={removeAttachment}
                         confirmTools={confirmTools}

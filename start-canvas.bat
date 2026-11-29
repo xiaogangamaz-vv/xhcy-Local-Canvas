@@ -1,2 +1,2 @@
 @echo off
-powershell -NoProfile -ExecutionPolicy Bypass -File "E:\canvas-proj\start-canvas.ps1" %*
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-canvas.ps1" %*

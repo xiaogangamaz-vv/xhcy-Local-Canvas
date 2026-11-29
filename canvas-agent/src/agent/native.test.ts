@@ -1,10 +1,34 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { createServer, type Server } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
-import { runNativeTurn } from "./native.js";
+import { interruptNativeTurn, runNativeTurn } from "./native.js";
 
-type SeenRequest = { authorization?: string; body: { stream?: boolean; tools?: unknown[]; messages: Array<{ role: string; content?: unknown }> } };
+type SeenMessage = { role: string; content?: unknown; tool_calls?: Array<{ id?: string; function?: { name?: string } }> };
+type SeenRequest = { authorization?: string; body: { stream?: boolean; tools?: unknown[]; messages: SeenMessage[] } };
+
+/** 启动一个只回固定文本的假模型服务（SSE 流式）。 */
+function startTextModelServer(seen: SeenRequest[], text = "好的") {
+    const server: Server = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+            seen.push({ authorization: req.headers.authorization, body: JSON.parse(raw) });
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+            res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+        });
+    });
+    return new Promise<{ server: Server; baseUrl: string }>((resolve) => {
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            resolve({ server, baseUrl: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}` });
+        });
+    });
+}
 
 /** 启动一个假的 OpenAI 兼容服务：首轮返回工具调用，次轮返回最终文本。 */
 function startFakeModelServer(seen: SeenRequest[]) {
@@ -65,6 +89,131 @@ test("runNativeTurn executes tool calls and streams the final reply", async () =
         assert.equal((toolCompleted?.item as { tool?: string }).tool, "canvas_get_state");
         assert.deepEqual(events.at(-1), { type: "agent_done", payload: { agent: "native", code: 0 } });
         assert.equal(events.some((event) => event.type === "agent_error"), false);
+    } finally {
+        server.close();
+    }
+});
+
+test("runNativeTurn carries conversation history (including tool round-trips) into the next turn", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startFakeModelServer(seen);
+    try {
+        const deps = {
+            callTool: async () => ({ nodes: [] }),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+        };
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        const emit = (type: string, payload: unknown) => events.push({ type, payload: payload as Record<string, unknown> });
+        await runNativeTurn("看看画布上有什么", emit, deps, { conversationId: "conv-history" });
+        await runNativeTurn("再确认一下", emit, deps, { conversationId: "conv-history" });
+
+        // 第一轮 2 次请求（工具往返），第二轮因历史里已有 tool 结果只发 1 次。
+        assert.equal(seen.length, 3);
+        const secondTurnMessages = seen[2].body.messages;
+        const firstUser = secondTurnMessages.find((message) => message.role === "user");
+        assert.equal(firstUser?.content, "看看画布上有什么");
+        const historyAssistant = secondTurnMessages.find((message) => message.role === "assistant" && message.tool_calls?.length);
+        assert.equal(historyAssistant?.tool_calls?.[0]?.function?.name, "canvas_get_state");
+        const historyTool = secondTurnMessages.find((message) => message.role === "tool");
+        assert.equal(historyTool?.content, JSON.stringify({ nodes: [] }));
+        const historyReply = secondTurnMessages.filter((message) => message.role === "assistant").at(-1);
+        assert.equal(historyReply?.content, "画布已读取，任务完成");
+        const lastUser = secondTurnMessages.at(-1);
+        assert.equal(lastUser?.role, "user");
+        assert.equal(lastUser?.content, "再确认一下");
+        assert.deepEqual(events.at(-1), { type: "agent_done", payload: { agent: "native", code: 0 } });
+    } finally {
+        server.close();
+    }
+});
+
+test("runNativeTurn injects the requested skill body into the request", async () => {
+    const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), "native-skill-"));
+    const skillDir = path.join(workspacePath, ".agents", "skills", "demo-skill");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, "SKILL.md"), "# 演示技能\n\n技能特征文本：先列卖点库再出图。\n", "utf8");
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startTextModelServer(seen);
+    try {
+        await runNativeTurn("帮我做主图", () => undefined, {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+            workspacePath,
+        }, { skillName: "demo-skill" });
+        const systemMessages = seen[0].body.messages.filter((message) => message.role === "system");
+        assert.equal(systemMessages.length, 2);
+        assert.match(String(systemMessages[1].content), /技能特征文本：先列卖点库再出图/);
+        assert.match(String(systemMessages[1].content), /references\/ 参考文件未随附/);
+    } finally {
+        server.close();
+        fs.rmSync(workspacePath, { recursive: true, force: true });
+    }
+});
+
+test("runNativeTurn converts image attachments to image_url parts and ignores other files", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startTextModelServer(seen);
+    try {
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        const imageDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+        await runNativeTurn("看图说话", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+        }, {
+            attachments: [
+                { name: "产品图.png", type: "image/png", dataUrl: imageDataUrl },
+                { name: "说明.pdf", type: "application/pdf", dataUrl: "data:application/pdf;base64,AAAA" },
+            ],
+        });
+        const user = seen[0].body.messages.find((message) => message.role === "user");
+        const parts = user?.content as Array<Record<string, unknown>>;
+        assert.ok(Array.isArray(parts));
+        assert.deepEqual(parts[0], { type: "text", text: "看图说话" });
+        assert.deepEqual(parts[1], { type: "image_url", image_url: { url: imageDataUrl } });
+        assert.equal(parts.length, 2);
+        const log = events.find((event) => event.type === "agent_log");
+        assert.match(String(log?.payload.text || ""), /说明\.pdf/);
+    } finally {
+        server.close();
+    }
+});
+
+test("interruptNativeTurn stops a running turn with the stopped error", async () => {
+    const seen: SeenRequest[] = [];
+    const server: Server = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+            seen.push({ authorization: req.headers.authorization, body: JSON.parse(raw) });
+            const timer = setTimeout(() => {
+                if (res.destroyed) return;
+                res.writeHead(200, { "content-type": "text/event-stream" });
+                res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: "太晚了" } }] })}\n\ndata: [DONE]\n\n`);
+            }, 3000);
+            timer.unref();
+        });
+    });
+    const baseUrl = await new Promise<string>((resolve) => {
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            resolve(`http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`);
+        });
+    });
+    try {
+        assert.equal(interruptNativeTurn("conv-stop"), false);
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        const turn = runNativeTurn("慢任务", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" },
+        }, { conversationId: "conv-stop" });
+        for (let i = 0; i < 100 && !seen.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(seen.length, 1);
+        assert.equal(interruptNativeTurn("conv-stop"), true);
+        await turn;
+        const error = events.find((event) => event.type === "agent_error");
+        assert.equal(error?.payload.message, "已被用户停止");
+        assert.deepEqual(events.at(-1), { type: "agent_done", payload: { agent: "native", code: 1 } });
+        assert.equal(interruptNativeTurn("conv-stop"), false);
     } finally {
         server.close();
     }

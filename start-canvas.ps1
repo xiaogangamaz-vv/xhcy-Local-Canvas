@@ -1,15 +1,24 @@
-# XHCY Canvas one-click launcher (ASCII only on purpose: no encoding issues)
-# Started by start-canvas.bat, or run with: powershell -ExecutionPolicy Bypass -File start-canvas.ps1
+﻿# 星火画布一键启动（由 start-canvas.bat 启动，或手动：powershell -ExecutionPolicy Bypass -File start-canvas.ps1）
+# 注意：本文件含中文，必须存成 UTF-8 带 BOM，否则 Windows PowerShell 5.1 读中文会乱码。
 param([switch]$NoOpen, [switch]$SkipComfy)
 
 $ErrorActionPreference = "Continue"
 
-$Proj      = "E:\canvas-proj"
+# 项目根目录 = 本脚本所在目录。整个文件夹搬到任何位置都能用，不要再写死盘符路径。
+$Proj = $PSScriptRoot
+if (-not $Proj) { $Proj = Split-Path -Parent $MyInvocation.MyCommand.Path }
+
+# ComfyUI 装在项目之外，路径按你自己机器的安装位置改这两行就行。
 $ComfyDir  = "F:\Program Files\ComfyUI-xinghuo\ComfyUI"
 $Python    = "F:\Program Files\ComfyUI-xinghuo\python\python.exe"
-$Node      = "C:\Program Files\nodejs\node.exe"
+
+# Node 优先用 PATH 里的，找不到再用默认安装位置。
+$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if ($nodeCmd) { $Node = $nodeCmd.Source } else { $Node = "C:\Program Files\nodejs\node.exe" }
+
 $ComfyArgs = @("main.py","--port","8198","--use-sage-attention","--preview-method","latent2rgb","--highvram","--disable-cuda-malloc","--enable-cors-header","*")
 $CanvasUrl = "http://127.0.0.1:3000"
+$AgentUrl  = "http://127.0.0.1:17371"
 
 function Test-Port([int]$Port) {
     return [bool](Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
@@ -25,6 +34,15 @@ function Test-Cors([int]$Port) {
     try {
         $resp = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/system_stats" -Headers @{ Origin = $CanvasUrl } -TimeoutSec 4
         return [bool]($resp.Headers["Access-Control-Allow-Origin"])
+    } catch {
+        return $false
+    }
+}
+
+function Test-AgentHealth {
+    try {
+        $resp = Invoke-WebRequest -UseBasicParsing -Uri "$AgentUrl/health" -TimeoutSec 3
+        return $resp.StatusCode -eq 200
     } catch {
         return $false
     }
@@ -89,26 +107,55 @@ if (Test-Port 23210) {
     Write-Host "      starting (canvas uses it to reach your API without CORS blocks)."
 }
 
-# ---------- 4) Canvas agent (Codex bridge) ----------
+# ---------- 4) Canvas agent: start in a VISIBLE window so errors are seen ----------
 Write-Host "[4/4] Canvas Agent on port 17371 ..."
+$AgentDir = Join-Path $Proj "canvas-agent"
 if (Test-Port 17371) {
-    Write-Host "      already running, skip."
+    Write-Host "      port 17371 is already in use, will health-check it below."
+} elseif (-not (Test-Path (Join-Path $AgentDir "dist\index.js"))) {
+    Write-Host "      canvas-agent is not built yet (dist\index.js missing), will report below."
 } else {
-    Start-Process -FilePath $Node -ArgumentList "dist/index.js" -WorkingDirectory (Join-Path $Proj "canvas-agent") -WindowStyle Hidden
-    Write-Host "      starting."
+    $agentCmd = "`$Host.UI.RawUI.WindowTitle = '星火画布 Agent — 不要关这个窗口，关了画布就连不上'; & '$Node' 'dist/index.js'"
+    Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoExit", "-NoProfile", "-Command", $agentCmd) -WorkingDirectory $AgentDir
+    Write-Host "      started in its own window (title: 星火画布 Agent). Keep that window OPEN."
 }
 
-# ---------- wait + open ----------
+# ---------- wait for canvas + agent health check ----------
 Write-Host ""
 Write-Host "Waiting for the canvas ..."
 $ok = Wait-ForPort 3000 40
 if (-not $ok) { Write-Host "      port 3000 did not come up, check the Canvas Web window." }
 
+Write-Host "Checking the local Agent (up to 30s) ..."
+$agentOk = $false
+for ($i = 0; $i -lt 30; $i++) {
+    if (Test-AgentHealth) { $agentOk = $true; break }
+    Start-Sleep -Seconds 1
+}
+
+if (-not $agentOk) {
+    Write-Host ""
+    Write-Host "==== 本地 Agent 没连上，画布打开了也用不了 Agent，先别急着开网页 ===="
+    Write-Host "按顺序排查："
+    Write-Host "1) 看标题为「星火画布 Agent」的窗口里的报错，那是最准的原因；关掉重开本脚本前，先把那个窗口关掉。"
+    Write-Host "2) 如果 Agent 窗口压根没弹出来，或者里面提示找不到模块/文件：多半是依赖没装或还没构建。到 canvas-agent 目录依次运行："
+    Write-Host "     npm install"
+    Write-Host "     npm run build"
+    Write-Host "   然后重新运行本脚本。"
+    if (Test-Port 17371) {
+        Write-Host "3) 17371 端口已经被别的程序占用了（占用的不是能正常应答的 Agent）：关掉占用端口的程序，或重启电脑后再运行本脚本。"
+    }
+    Write-Host ""
+    Read-Host "排查完按回车关闭本窗口"
+    return
+}
+
+Write-Host "Agent 已就绪，再去打开画布网页。"
 if (-not $NoOpen) { Start-Process $CanvasUrl }
 
 Write-Host ""
 Write-Host "Canvas : $CanvasUrl"
-Write-Host "Agent  : http://127.0.0.1:17371"
+Write-Host "Agent  : $AgentUrl"
 if ($SkipComfy) {
     Write-Host "ComfyUI: not started (canvas-only mode)"
 } else {

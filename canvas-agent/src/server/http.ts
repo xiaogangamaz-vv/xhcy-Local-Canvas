@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 
 import { runClaudeTurn } from "../agent/claude.js";
-import { runNativeTurn } from "../agent/native.js";
+import { interruptNativeTurn, isCodexAvailable, runNativeTurn } from "../agent/native.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
 import { messageMetadataStore } from "../agent/message-metadata.js";
@@ -17,6 +17,7 @@ import { SkillStore, SkillStoreError } from "../skills/store.js";
 
 /** 启动仅监听本机的 Canvas Agent HTTP 服务。 */
 export function startHttpServer() {
+    const serverStartedAt = Date.now();
     const config = loadConfig(true);
     const port = Number(process.env.PORT) || Number(new URL(config.url).port) || DEFAULT_PORT;
     config.url = `http://127.0.0.1:${port}`;
@@ -432,9 +433,27 @@ export function startHttpServer() {
         const model = String(req.body?.model || "").trim();
         if (!prompt.trim()) return res.status(400).json({ ok: false, error: "请输入任务内容" });
         if (!baseUrl || !apiKey || !model) return res.status(400).json({ ok: false, error: "缺少模型配置：需要填写模型服务地址（baseUrl）、API Key 和模型名称（model）" });
-        void runNativeTurn(prompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model } });
+        const conversationId = String(req.body?.conversationId || "").trim() || undefined;
+        const skillName = String(req.body?.skillName || "").trim() || undefined;
+        const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : undefined;
+        void runNativeTurn(prompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, skillName, attachments });
         res.json({ ok: true });
     });
+    app.post("/agent/native/interrupt", (req, res) => {
+        const ok = interruptNativeTurn(String(req.body?.conversationId || "").trim() || undefined);
+        res.status(ok ? 200 : 409).json({ ok, ...(ok ? {} : { error: "当前没有可停止的任务" }) });
+    });
+    app.get("/agent/diagnostics", route(async (_req, res) => {
+        const workspacePath = ensureSiteWorkspace(config).workspacePath;
+        let skillsCount = 0;
+        try {
+            const entries = await readdir(path.join(workspacePath, ".agents", "skills"), { withFileTypes: true });
+            skillsCount = entries.filter((entry) => entry.isDirectory()).length;
+        } catch {
+            skillsCount = 0;
+        }
+        res.json({ ok: true, uptimeMs: Date.now() - serverStartedAt, workspacePath, skillsCount, codexAvailable: isCodexAvailable() });
+    }));
     app.use((_req, res) => res.status(404).json({ ok: false, error: "not found" }));
     app.use((error: Error, req: Request, res: Response, _next: NextFunction) => {
         logger.error("HTTP request failed", { method: req.method, path: req.path, error });

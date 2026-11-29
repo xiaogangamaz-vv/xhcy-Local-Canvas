@@ -72,11 +72,17 @@ export async function interruptCodexTurn(endpoint: string, token: string, thread
     await fetchAgentJson(endpoint, token, "/agent/codex/interrupt", jsonPost({ threadId }));
 }
 
-export type AgentNativeTurnInput = { prompt: string; baseUrl: string; apiKey: string; model: string };
+export type AgentNativeAttachment = { name: string; type: string; dataUrl: string };
+export type AgentNativeTurnInput = { prompt: string; baseUrl: string; apiKey: string; model: string; conversationId?: string; attachments?: AgentNativeAttachment[]; skillName?: string };
 
 /** 内置 Agent 回合：只提交 prompt 与站点模型配置，结果事件走现有 /events 通道（与 /agent/claude/turn 同款契约）。 */
 export async function postNativeTurn(endpoint: string, token: string, input: AgentNativeTurnInput) {
     await fetchAgentJson(endpoint, token, "/agent/native/turn", jsonPost(input));
+}
+
+/** 中断进行中的内置 Agent 回合，结束信号仍走 agent_error / agent_done 事件。 */
+export async function interruptNativeTurn(endpoint: string, token: string, conversationId: string) {
+    await fetchAgentJson(endpoint, token, "/agent/native/interrupt", jsonPost({ conversationId }));
 }
 
 export async function acknowledgeCodexHistory(endpoint: string, token: string, threadId: string, turnIds: string[]) {
