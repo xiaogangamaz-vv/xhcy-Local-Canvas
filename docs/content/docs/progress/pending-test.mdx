@@ -103,3 +103,5 @@ The Chinese version contains the complete item-by-item acceptance checklist.
 - 分辨率为自动时保留比例选择，比例为自动时禁用 W/H；手动输入 W/H 后，对齐开关仍应按原有方式工作。
 - Gemini 请求应带 aspectRatio（所选比例）；分辨率选了 1K / 2K / 4K 时应按尺寸表带上 imageConfig.imageSize，选自动时不带。质量不参与分辨率换算，视频尺寸设置保持原有行为。
 - 图像质量可选自动与 5 档（低 / 中 / 高 / 极高 / 最高），请求里的 quality 字段应与所选档位一致，且尺寸不随质量变化。
+- Character node: create one from the canvas create menu (or by dragging a connection), rename it to a character name, upload a lock image, and type appearance/outfit/voice notes in the card's setting field. Connect it to a generation config node and generate: the lock image must be used as an image reference. The node also appears in the left outline with a person icon, and the Agent can create character nodes via canvas_create_node.
+- Native Agent skill references: with the built-in Agent, start an 电商套图 turn that requires the product/data analysis step; the Agent should follow the detailed rules from the skill's references/product-data-analysis.md (numbered selling-point library with real mention counting), not just the SKILL.md summary. The agent log should not warn about missing references.

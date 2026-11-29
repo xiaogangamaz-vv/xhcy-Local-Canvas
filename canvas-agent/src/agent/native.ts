@@ -86,18 +86,45 @@ function nativeTools() {
     return cachedTools;
 }
 
-/** 读取工作区技能的 SKILL.md 正文；找不到时记一条日志并返回 null，不中断任务。 */
-async function loadSkillBody(workspacePath: string | undefined, skillName: string, emit: AgentEmit) {
+/** 技能 references 注入上限：单文件与总量都设上限，避免参考文件把上下文撑爆（数值已在变更说明中告知用户）。 */
+const SKILL_REFERENCE_FILE_MAX_BYTES = 32_000;
+const SKILL_REFERENCES_TOTAL_MAX_BYTES = 64_000;
+
+/** 读取工作区技能的 SKILL.md 正文与 references/ 参考文件；找不到 SKILL.md 时记一条日志并返回 null，不中断任务。 */
+async function loadSkillPack(workspacePath: string | undefined, skillName: string, emit: AgentEmit) {
     if (!workspacePath || /[/\\]/.test(skillName) || skillName === "." || skillName === "..") {
         emit("agent_log", { text: `技能「${skillName}」名称无效或工作区未知，本轮不注入技能正文` });
         return null;
     }
+    const skillDir = path.join(workspacePath, ".agents", "skills", skillName);
+    let body: string;
     try {
-        return await fs.promises.readFile(path.join(workspacePath, ".agents", "skills", skillName, "SKILL.md"), "utf8");
+        body = await fs.promises.readFile(path.join(skillDir, "SKILL.md"), "utf8");
     } catch {
         emit("agent_log", { text: `未找到技能「${skillName}」的 SKILL.md，本轮不注入技能正文` });
         return null;
     }
+    const references: { name: string; content: string }[] = [];
+    try {
+        const entries = (await fs.promises.readdir(path.join(skillDir, "references"), { withFileTypes: true }))
+            .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".md"))
+            .map((entry) => entry.name)
+            .sort();
+        let totalBytes = 0;
+        for (const name of entries) {
+            if (totalBytes >= SKILL_REFERENCES_TOTAL_MAX_BYTES) {
+                emit("agent_log", { text: `技能「${skillName}」的参考文件总量已达注入上限，其余文件本轮不注入` });
+                break;
+            }
+            const raw = await fs.promises.readFile(path.join(skillDir, "references", name), "utf8");
+            const truncated = Buffer.byteLength(raw, "utf8") > SKILL_REFERENCE_FILE_MAX_BYTES ? `${raw.slice(0, SKILL_REFERENCE_FILE_MAX_BYTES)}\n（该参考文件过长，已截断）` : raw;
+            totalBytes += Buffer.byteLength(truncated, "utf8");
+            references.push({ name, content: truncated });
+        }
+    } catch {
+        /* 没有 references 目录的技能很常见，静默跳过即可。 */
+    }
+    return { body, references };
 }
 
 /** 把本轮附件转成用户消息内容：图片转 image_url 部分，非图片忽略并记日志。 */
@@ -129,11 +156,13 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
     try {
         const messages: NativeMessage[] = [{ role: "system", content: `${AGENT_PROMPT}\n\n${NATIVE_MODE_NOTE}` }];
         if (options.skillName) {
-            const skillBody = await loadSkillBody(deps.workspacePath, String(options.skillName).trim(), emit);
-            if (skillBody) {
+            const skillName = String(options.skillName).trim();
+            const pack = await loadSkillPack(deps.workspacePath, skillName, emit);
+            if (pack) {
+                const referenceText = pack.references.length ? `\n\n以下是该技能的参考文件，同样按它执行：${pack.references.map((ref) => `\n\n--- references/${ref.name} ---\n${ref.content}`).join("")}` : "";
                 messages.push({
                     role: "system",
-                    content: `以下是本轮启用的技能「${String(options.skillName).trim()}」的 SKILL.md 正文，请按它执行。注意：该技能的 references/ 参考文件未随附、当前也无法读取，需要细节时以正文为准。\n\n${skillBody}`,
+                    content: `以下是本轮启用的技能「${skillName}」的 SKILL.md 正文，请按它执行。\n\n${pack.body}${referenceText}`,
                 });
             }
         }

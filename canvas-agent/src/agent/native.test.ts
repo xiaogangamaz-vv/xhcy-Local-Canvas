@@ -148,7 +148,33 @@ test("runNativeTurn injects the requested skill body into the request", async ()
         const systemMessages = seen[0].body.messages.filter((message) => message.role === "system");
         assert.equal(systemMessages.length, 2);
         assert.match(String(systemMessages[1].content), /技能特征文本：先列卖点库再出图/);
-        assert.match(String(systemMessages[1].content), /references\/ 参考文件未随附/);
+    } finally {
+        server.close();
+        fs.rmSync(workspacePath, { recursive: true, force: true });
+    }
+});
+
+test("runNativeTurn injects skill references after the body and skips non-markdown files", async () => {
+    const workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), "native-skill-ref-"));
+    const skillDir = path.join(workspacePath, ".agents", "skills", "demo-skill");
+    fs.mkdirSync(path.join(skillDir, "references"), { recursive: true });
+    fs.writeFileSync(path.join(skillDir, "SKILL.md"), "# 演示技能\n\n正文要求：细节见参考文件。\n", "utf8");
+    fs.writeFileSync(path.join(skillDir, "references", "guide.md"), "参考特征文本：卖点必须逐条计数。\n", "utf8");
+    fs.writeFileSync(path.join(skillDir, "references", "notes.txt"), "不应注入的文本文件内容。\n", "utf8");
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startTextModelServer(seen);
+    try {
+        await runNativeTurn("帮我做主图", () => undefined, {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+            workspacePath,
+        }, { skillName: "demo-skill" });
+        const systemMessages = seen[0].body.messages.filter((message) => message.role === "system");
+        assert.equal(systemMessages.length, 2);
+        const injected = String(systemMessages[1].content);
+        assert.match(injected, /--- references\/guide\.md ---/);
+        assert.match(injected, /参考特征文本：卖点必须逐条计数/);
+        assert.doesNotMatch(injected, /不应注入的文本文件内容/);
     } finally {
         server.close();
         fs.rmSync(workspacePath, { recursive: true, force: true });

@@ -7,3 +7,8 @@ description: Planned follow-up work
 
 - Replace the Claude Code CLI adapter with a Claude Agent SDK adapter and improve the tool queue, following the [Local Agent Integration Plan](/docs/progress/local-agent-integration-plan).
 - Add Skill installation from web search, Skill resource-file management, and controlled local-memory persistence.
+- Port the scene node + bottom storyboard strip and storyboard board node from xhcy-canvas (story_scene@1 cards auto-ordered by canvas position), then the script node with structured story_outline.
+- Add a generation task center: aggregate per-node generation states (queued/running/succeeded/failed) into one panel with cancel and retry, reusing the existing per-node task IDs and polling recovery.
+- Add Jianying (CapCut) draft export for storyboard shot sequences, based on the MIT jianying-mcp TypeScript implementation, exposed as an Agent tool.
+- Port the ai.xhcyai.org site adapter from xhcy-canvas: three-way model catalogue intersection, per-model image parameter contracts, and the async image task flow (submit, poll, download, sync fallback).
+- Add canvas snapshots: automatic snapshot before Agent bulk edits plus manual snapshot/restore entries.
