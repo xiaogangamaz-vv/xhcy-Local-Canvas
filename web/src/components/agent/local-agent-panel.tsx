@@ -989,14 +989,16 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             } else if (payload.name === "canvas_apply_ops") {
                 const context = canvasContextRef.current;
                 if (!context) throw new Error(rt("openCanvasFirst"));
-                result = context.applyOps(appliedOps);
-                void postState(endpoint, token, clientIdRef.current, result as CanvasAgentSnapshot);
+                const applied = context.applyOps(appliedOps) as CanvasAgentSnapshot;
+                void postState(endpoint, token, clientIdRef.current, applied);
+                result = { ok: !(applied.receipt?.failed.length), ...(applied.receipt || { applied: appliedOps.length, failed: [] }), projectId: applied.projectId, title: applied.title };
             } else if (payload.name === "canvas_create_attachment_nodes") {
                 const context = canvasContextRef.current;
                 if (!context) throw new Error(rt("openCanvasFirst"));
                 appliedOps = await attachmentNodeOps(endpoint, token, clientIdRef.current, payload.input?.nodes);
-                result = context.applyOps(appliedOps);
-                await postState(endpoint, token, clientIdRef.current, result as CanvasAgentSnapshot);
+                const applied = context.applyOps(appliedOps) as CanvasAgentSnapshot;
+                await postState(endpoint, token, clientIdRef.current, applied);
+                result = { ok: !(applied.receipt?.failed.length), ...(applied.receipt || { applied: appliedOps.length, failed: [] }) };
             } else {
                 const snapshot = canvasContextRef.current?.snapshot;
                 if (!snapshot) throw new Error(rt("openCanvasFirst"));

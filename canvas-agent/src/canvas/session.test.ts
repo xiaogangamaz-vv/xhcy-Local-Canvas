@@ -581,3 +581,26 @@ class FakeSseResponse extends EventEmitter {
         this.emit("close");
     }
 }
+
+test("canvas_get_node returns the full untruncated node content and errors for missing nodes", async (t) => {
+    const session = new CanvasSession();
+    const client = connect(session, "reader");
+    t.after(() => client.close());
+    const longText = "卖点库全文".repeat(100);
+    session.updateState({
+        projectId: "canvas-nodes",
+        title: "canvas-nodes",
+        nodes: [{ id: "text-1", type: "text", title: "卖点库", position: { x: 0, y: 0 }, width: 340, height: 240, metadata: { content: longText } }],
+        connections: [],
+        selectedNodeIds: [],
+        viewport: { x: 0, y: 0, k: 1 },
+    }, "reader");
+    session.activateClient("reader");
+
+    const state = await session.callTool("canvas_get_state", {}) as { nodes: Array<{ metadata?: { content?: string } }> };
+    assert.ok((state.nodes[0].metadata?.content || "").endsWith("..."));
+    const node = await session.callTool("canvas_get_node", { nodeId: "text-1" }) as { id: string; metadata?: { content?: string } };
+    assert.equal(node.id, "text-1");
+    assert.equal(node.metadata?.content, longText);
+    await assert.rejects(session.callTool("canvas_get_node", { nodeId: "missing" }), /节点不存在/);
+});

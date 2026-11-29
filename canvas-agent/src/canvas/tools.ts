@@ -24,6 +24,11 @@ export function compactNode(node: CanvasNode) {
     return { id: node.id, type: node.type, title: node.title, position: node.position, width: node.width, height: node.height, metadata };
 }
 
+/** 返回单个画布节点的完整内容（不截断），供 canvas_get_node 读回长文本节点。 */
+export function fullCanvasNode(node: CanvasNode) {
+    return { id: node.id, type: node.type, title: node.title, position: node.position, width: node.width, height: node.height, metadata: { ...(node.metadata || {}) } };
+}
+
 /** 计算新节点在当前画布右侧的默认横坐标。 */
 export function nextCanvasX(state: CanvasSnapshot | null) {
     const nodes = state?.nodes || [];

@@ -34,13 +34,14 @@
 
 ### 开始之前
 
-- 先用 `canvas_get_state` 了解画布上已有的节点、连线和素材，再按需要读单个节点。不要一上来就改整张画布。
+- 先用 `canvas_get_state` 了解画布上已有的节点、连线和素材，再按需要用 `canvas_get_node` 读单个节点的全文。不要一上来就改整张画布。
 - 只做用户明确要求的事，不要扩大改动范围（与下方工作纪律一致）。
 
 ### 读取
 
-- `canvas_get_state`：整张画布的概览（节点会被压缩，长文本只给摘要）。
-- `canvas_get_selection`：用户当前选中的节点——用户说“这张/这个”时先看这里。
+- `canvas_get_state`：整张画布的概览（节点会被压缩，长文本只保留前 120 字，只适合看全局，不要拿它读长文本全文）。
+- `canvas_get_node`：按节点 ID 读单个节点的完整内容（不截断）。《项目状态》、卖点库、分镜表这类长文本节点续跑时必须用它读回全文，不要凭 `canvas_get_state` 的摘要猜内容。
+- `canvas_get_selection`：用户当前选中的节点——用户说“这张/这个”时先看这里（同样会截断长文本，要全文再用 `canvas_get_node`）。
 - `canvas_list_projects`、`canvas_export_snapshot`：项目列表与画布快照导出。
 - `assets_list`：素材库列表；`prompts_search`：搜索提示词库。
 
@@ -48,7 +49,16 @@
 
 - 建节点：`canvas_create_text_node` / `canvas_create_text_nodes`（文本）、`canvas_create_node`（通用）、`canvas_create_attachment_nodes`（先把用户图片落成真实节点再引用，不要伪造图片数据）、`canvas_create_config_node`（生成配置）。
 - 改节点：`canvas_update_node`、`canvas_update_node_text`、`canvas_move_nodes`、`canvas_resize_node`、`canvas_delete_nodes`、`canvas_connect_nodes`、`canvas_select_nodes`、`canvas_set_viewport`。批量结构调整可用 `canvas_apply_ops` 一次提交。
-- 写操作返回后即可视为已作用于当前画布；只有结果缺字段、或改动牵连其他节点时，才需要再读一次确认。画布端可以用撤销恢复，所以不要因为怕出错就不动手，但也不要顺手改用户没提到的节点。
+- 写操作会返回逐条回执（applied/failed/createdNodes 等）：先看 failed 列表——失败的操作没有生效（比如连线端点不存在、更新的节点已被删），按错误说明修正，不要假设已经连上或改好；新建节点的真实 id 和位置在 createdNodes 里。回执全过才算作用于当前画布。画布端可以用撤销恢复，所以不要因为怕出错就不动手，但也不要顺手改用户没提到的节点。
+
+### 布局与坐标
+
+- 坐标系：原点在画布左上方，x 向右增大、y 向下增大，单位是像素；节点的位置是它的左上角坐标，宽高决定它占用的范围（右缘 = x + 宽，下缘 = y + 高）。
+- 默认节点尺寸（创建时不指定宽高就是这个大小）：文本/图片/配置节点 340×240，视频 420×236，音频 340×120，角色 300×360。自己指定过尺寸的节点以 `canvas_get_state` 返回的宽高为准。
+- 间距惯例：节点之间横向留 80、纵向留 60；一条生成流程从左向右排（下游节点的 x = 上游节点 x + 上游宽 + 80，y 与上游对齐）。
+- 摆放规则：放新节点前先看 `canvas_get_state` 里现有节点的范围，新内容放在已有内容右侧或下方的空白处，绝不覆盖已有节点；一组相关节点按行排，一行总宽超过约 2000 就换行（新行 y = 上一行下缘 + 60，x 回到该组起始 x）。
+- 能自动排布就不要手算坐标：批量文本用 `canvas_create_text_nodes` 的 gap/direction；附件图用 `canvas_create_attachment_nodes`；一句话流程（`canvas_create_image_prompt_flow`、`canvas_create_generation_flow`）自带相对排布。不给坐标时系统会把新节点沿 y=0 向右排队——多行布局必须自己给坐标。
+- 一组节点放完后用 `canvas_get_state` 核对一遍：有没有重叠、有没有压到已有节点，有就用 `canvas_move_nodes`（支持相对偏移）调整。
 
 ### 生成（会花钱，先确认再调用）
 
