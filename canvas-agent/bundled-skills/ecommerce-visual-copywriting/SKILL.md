@@ -213,6 +213,8 @@ description: 将商品资料、包装与资质、目标平台、目标人群和�
 
 不要把“5 张主图”当成死规则。默认可用 5 张作为起点，但应根据平台、用户要求和信息量调整。
 
+同一商品要多个创意方向、准备 A/B 测试时，在 Storyboard 里加一层变体规划，方法见 `references/ad-variant-matrix.md`：变体共用已选定的卖点集，区别只在角度、钩子、画面结构，且相对基准一次只变一项；没有真实数据的社会证明角度、无已确认价格条件的促销角度直接不排。
+
 常见主图任务：
 
 | 角色 | 任务 |
@@ -409,6 +411,8 @@ Negative Prompt：结构/Logo变形、额外配件、宣传字、水印
 - `references/source-notes.md`：核验法律、平台规则、价格、健康/儿童等宣称时查对应官方来源与适用范围。
 - `references/copy-quality-rules.md`：写完文案、交付前，对照细则和正反例自检。
 - `references/category-notes.md`：处理对应品类（目前含饰品）时读取。
+- `references/ad-variant-matrix.md`：同一商品要多个广告角度/创意方向、做 A/B 测试，或在 Storyboard 里规划变体矩阵时读取（卖点库选定后、Storyboard 定稿前）。
+- `references/food-sensory-copy.md`：处理食品、饮料、餐饮类目，需要感官向画面结构与口感文案时读取；功效边界仍以 `references/compliance-rules.md` 为准。
 - `examples/README.md`：需要示例输入输出时。
 
 ## 关键失败模式
@@ -440,4 +444,4 @@ Negative Prompt：结构/Logo变形、额外配件、宣传字、水印
 
 ---
 
-*E-commerce Visual Copywriting v3.2（新增「项目状态与续跑」约定）· Canonical entrypoint: SKILL.md*
+*E-commerce Visual Copywriting v3.3（新增广告变体矩阵、食品感官文案两份参考）· Canonical entrypoint: SKILL.md*
