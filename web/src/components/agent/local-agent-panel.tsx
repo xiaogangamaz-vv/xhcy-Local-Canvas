@@ -23,7 +23,7 @@ import { decodeChannelModel, encodeChannelModel, resolveModelRequestConfig, useC
 import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
-import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, interruptCodexTurn, interruptNativeTurn, postCodexApproval, postNativeTurn, postState, postToolResult, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
+import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptCodexTurn, interruptNativeTurn, postCodexApproval, postNativeTurn, postState, postToolResult, rewindNativeConversation, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
 import { AGENT_CREATION_MODES, withCreationModePrefix } from "./agent-creation-modes";
@@ -920,6 +920,109 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
     };
 
+    // 内置会话回退后的本地截断：删掉第 toTurn 轮的 user 消息及其后所有条目（轮次按 user 消息计数，system 摘要不计）。
+    const truncateMessagesFromTurn = (toTurn: number) => {
+        const current = useAgentStore.getState().messages;
+        let seen = -1;
+        const cutIndex = current.findIndex((item) => item.role === "user" && ++seen === toTurn);
+        if (cutIndex >= 0) setAgentState({ messages: current.slice(0, cutIndex) });
+    };
+
+    // 把焦点送回输入框并把光标放到末尾（输入框是 Agent 面板内的 contentEditable 区域）。
+    const focusAgentComposer = () => {
+        requestAnimationFrame(() => {
+            const editor = document.querySelector<HTMLElement>('[data-canvas-shortcuts-ignore] [contenteditable="true"][role="textbox"]');
+            if (!editor) return;
+            editor.focus();
+            const selection = window.getSelection();
+            if (!selection) return;
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            range.collapse(false);
+            selection.removeAllRanges();
+            selection.addRange(range);
+        });
+    };
+
+    // 重新生成：先让 Agent 端回退会话，再把该轮原文按无附件、无技能走内置发送流程重发。
+    const regenerateNativeTurn = async (toTurn: number) => {
+        const conversationId = nativeConversationIdRef.current;
+        if (!conversationId) return;
+        try {
+            const data = await rewindNativeConversation(endpoint, token, conversationId, toTurn);
+            if (data.deleted) clearAgentSession();
+            else truncateMessagesFromTurn(toTurn);
+            const userText = (data.userText || "").trim();
+            if (!userText) return;
+            workflowSkillNameRef.current = "";
+            clearSkillSelection();
+            setAgentState({ attachments: [], canvasReferences: [] });
+            await sendNativePrompt(withCreationModePrefix(userText, creationMode), userText, [], []);
+        } catch (error) {
+            addEventLog(t("agent.turnActions.failed"), error instanceof Error ? error.message : String(error));
+        }
+    };
+
+    // 编辑：确认后回退会话，把该轮原文填回输入框（不自动发送）。
+    const editNativeTurn = (toTurn: number) => {
+        const conversationId = nativeConversationIdRef.current;
+        if (!conversationId) return;
+        modal.confirm({
+            title: t("agent.turnActions.confirmEditTitle"),
+            content: t("agent.turnActions.confirmEditDescription"),
+            okText: t("agent.turnActions.edit"),
+            cancelText: t("common.cancel"),
+            onOk: async () => {
+                try {
+                    const data = await rewindNativeConversation(endpoint, token, conversationId, toTurn);
+                    if (data.deleted) clearAgentSession();
+                    else truncateMessagesFromTurn(toTurn);
+                    setAgentState({ prompt: data.userText || "" });
+                    focusAgentComposer();
+                } catch (error) {
+                    addEventLog(t("agent.turnActions.failed"), error instanceof Error ? error.message : String(error));
+                }
+            },
+        });
+    };
+
+    // 删除：确认后回退会话并截断本地消息，不回填输入框。
+    const deleteNativeTurn = (toTurn: number) => {
+        const conversationId = nativeConversationIdRef.current;
+        if (!conversationId) return;
+        modal.confirm({
+            title: t("agent.turnActions.confirmDeleteTitle"),
+            content: t("agent.turnActions.confirmDeleteDescription"),
+            okText: t("common.delete"),
+            okType: "danger",
+            cancelText: t("common.cancel"),
+            onOk: async () => {
+                try {
+                    const data = await rewindNativeConversation(endpoint, token, conversationId, toTurn);
+                    if (data.deleted) clearAgentSession();
+                    else truncateMessagesFromTurn(toTurn);
+                } catch (error) {
+                    addEventLog(t("agent.turnActions.failed"), error instanceof Error ? error.message : String(error));
+                }
+            },
+        });
+    };
+
+    // 从此分叉：复制到新会话后刷新历史列表并切过去。
+    const forkNativeTurn = async (toTurn: number) => {
+        const conversationId = nativeConversationIdRef.current;
+        if (!conversationId) return;
+        try {
+            const data = await forkNativeConversation(endpoint, token, conversationId, toTurn);
+            if (!data.id) return;
+            await loadNativeConversations();
+            await resumeNativeConversation(data.id);
+            message.success(t("agent.turnActions.forked"));
+        } catch (error) {
+            addEventLog(t("agent.turnActions.failed"), error instanceof Error ? error.message : String(error));
+        }
+    };
+
     const stopTurn = async () => {
         if (!connected || (!sending && !waiting)) return;
         setAgentState({ activity: rt("stopping") });
@@ -1636,7 +1739,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 />
             ) : (
                 <>
-                    <AgentChatTimeline theme={theme} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} />
+                    <AgentChatTimeline theme={theme} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} nativeTurnActions={runtime === "native" && nativeConversationIdRef.current ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn } : undefined} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}
                     <CreationModeBar

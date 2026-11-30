@@ -111,6 +111,19 @@ export async function deleteNativeConversation(endpoint: string, token: string, 
     await fetchAgentJson(endpoint, token, `/agent/native/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+export type AgentNativeRewindResponse = { ok?: boolean; userText?: string; deleted?: boolean; turns?: number };
+export type AgentNativeForkResponse = { ok?: boolean; id?: string; title?: string; turns?: number };
+
+/** 回退内置 Agent 会话：删除第 toTurn 轮（按 user 消息计数，从 0 起）及之后的所有轮次，返回该轮的用户原文；deleted 表示会话已空被删。 */
+export function rewindNativeConversation(endpoint: string, token: string, id: string, toTurn: number) {
+    return fetchAgentJson<AgentNativeRewindResponse>(endpoint, token, `/agent/native/conversations/${encodeURIComponent(id)}/rewind`, jsonPost({ toTurn }));
+}
+
+/** 从第 toTurn 轮（含该轮）分叉内置 Agent 会话，返回新会话的 id 与标题。 */
+export function forkNativeConversation(endpoint: string, token: string, id: string, toTurn: number) {
+    return fetchAgentJson<AgentNativeForkResponse>(endpoint, token, `/agent/native/conversations/${encodeURIComponent(id)}/fork`, jsonPost({ toTurn }));
+}
+
 export async function acknowledgeCodexHistory(endpoint: string, token: string, threadId: string, turnIds: string[]) {
     await fetchAgentJson(endpoint, token, "/agent/codex/history/ack", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ threadId, turnIds }) });
 }

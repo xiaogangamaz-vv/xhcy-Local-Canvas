@@ -1,4 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "antd";
+import { GitFork, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { motion, useSpring, useTransform } from "motion/react";
 import { useTranslation } from "react-i18next";
 
@@ -13,6 +15,15 @@ import { AgentScrollToBottom } from "./agent-scroll-to-bottom";
 const SCROLL_BOTTOM_THRESHOLD = 48;
 const historyMessageStyle = { contentVisibility: "auto", containIntrinsicSize: "0 80px" } as const;
 
+/** 内置 Agent 的消息级操作回调（toTurn 按 user 消息顺序计数，从 0 起）；仅内置模式且已有会话时由面板传入。 */
+export type AgentNativeTurnActions = {
+    disabled: boolean;
+    onRegenerate: (toTurn: number) => void;
+    onEdit: (toTurn: number) => void;
+    onDelete: (toTurn: number) => void;
+    onFork: (toTurn: number) => void;
+};
+
 export function AgentChatTimeline({
     theme,
     pendingTool,
@@ -23,6 +34,7 @@ export function AgentChatTimeline({
     onApproveTool,
     onApprovalDecision,
     onSuggestion,
+    nativeTurnActions,
 }: {
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     pendingTool: AgentPendingToolCall | null;
@@ -33,6 +45,7 @@ export function AgentChatTimeline({
     onApproveTool: () => void;
     onApprovalDecision: (approval: AgentPendingApproval, decision: "accept" | "acceptForSession" | "decline") => void;
     onSuggestion: (prompt: string) => void;
+    nativeTurnActions?: AgentNativeTurnActions;
 }) {
     const { t } = useTranslation();
     const messages = useAgentStore((state) => state.messages);
@@ -40,6 +53,18 @@ export function AgentChatTimeline({
     const bootstrapStatus = useAgentStore((state) => state.bootstrapStatus);
     const mcpStartupStatuses = useAgentStore((state) => state.mcpStartupStatuses);
     const timeline = useMemo(() => groupTimelineMessages(messages), [messages]);
+    // 每条 user 消息的轮次下标（按 messages 列表顺序数 user 消息，system 摘要不计）与最后一条 user 消息。
+    const userTurns = useMemo(() => {
+        const index = new Map<string, number>();
+        let lastUserId = "";
+        let turn = 0;
+        messages.forEach((item) => {
+            if (item.role !== "user") return;
+            index.set(item.id, turn++);
+            lastUserId = item.id;
+        });
+        return { index, lastUserId };
+    }, [messages]);
     const listRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const followMessagesRef = useRef(true);
@@ -87,7 +112,7 @@ export function AgentChatTimeline({
                     {idle ? <AgentEmptyState theme={theme} connected={connected} onPick={onSuggestion} /> : null}
                     {timeline.map((entry) => entry.type === "commands"
                         ? <AgentCommandGroupRow key={entry.id} items={entry.items} theme={theme} />
-                        : <AgentChatMessageRow key={entry.item.id} item={entry.item} theme={theme} />)}
+                        : <AgentChatMessageRow key={entry.item.id} item={entry.item} theme={theme} turnActions={nativeTurnActions} turnIndex={entry.item.role === "user" ? userTurns.index.get(entry.item.id) : undefined} isLastUser={entry.item.id === userTurns.lastUserId} />)}
                     {pendingTool ? (
                         <AgentPendingToolCard
                             summary={summarizeCanvasAgentOps(pendingTool.input?.ops || []) || toolName(pendingTool.name)}
@@ -119,15 +144,40 @@ export function AgentTaskProgress({ theme, busy }: { theme: (typeof canvasThemes
     );
 }
 
-const AgentChatMessageRow = memo(function AgentChatMessageRow({ item, theme }: { item: AgentChatItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+const AgentChatMessageRow = memo(function AgentChatMessageRow({ item, theme, turnActions, turnIndex, isLastUser }: { item: AgentChatItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; turnActions?: AgentNativeTurnActions; turnIndex?: number; isLastUser?: boolean }) {
     const endpoint = useAgentStore((state) => state.url);
     const token = useAgentStore((state) => state.token);
     return (
-        <div style={item.streamId ? undefined : historyMessageStyle}>
+        <div className="group" style={item.streamId ? undefined : historyMessageStyle}>
             <AgentChatMessage item={agentMessageToChatMessage(item, endpoint, token)} theme={theme} />
+            {turnActions && turnIndex !== undefined ? <AgentNativeTurnActionRow actions={turnActions} toTurn={turnIndex} isLastUser={Boolean(isLastUser)} theme={theme} /> : null}
         </div>
     );
 });
+
+// 用户消息下方的轮次操作行：扁平无底色小按钮，hover 该条消息时才显示，不撑大布局。
+function AgentNativeTurnActionRow({ actions, toTurn, isLastUser, theme }: { actions: AgentNativeTurnActions; toTurn: number; isLastUser: boolean; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+    const { t } = useTranslation();
+    const buttonProps = { type: "text", size: "small", className: "!h-6 !px-1.5 !text-[11px]", style: { color: theme.node.muted }, disabled: actions.disabled } as const;
+    return (
+        <div className="flex justify-end gap-0.5 pt-0.5 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100">
+            {isLastUser ? (
+                <Button {...buttonProps} icon={<RotateCcw className="size-3" />} onClick={() => actions.onRegenerate(toTurn)}>
+                    {t("agent.turnActions.regenerate")}
+                </Button>
+            ) : null}
+            <Button {...buttonProps} icon={<Pencil className="size-3" />} onClick={() => actions.onEdit(toTurn)}>
+                {t("agent.turnActions.edit")}
+            </Button>
+            <Button {...buttonProps} icon={<Trash2 className="size-3" />} onClick={() => actions.onDelete(toTurn)}>
+                {t("agent.turnActions.delete")}
+            </Button>
+            <Button {...buttonProps} icon={<GitFork className="size-3" />} onClick={() => actions.onFork(toTurn)}>
+                {t("agent.turnActions.fork")}
+            </Button>
+        </div>
+    );
+}
 
 const AgentCommandGroupRow = memo(function AgentCommandGroupRow({ items, theme }: { items: AgentChatItem[]; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
     return (

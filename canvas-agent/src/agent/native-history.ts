@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -31,8 +32,8 @@ const HISTORY_FILE_NAME = "native-conversations.json";
 /** 结构化压缩摘要：覆盖前 coversMessages 条早期消息的检查点，后续上下文以它代替原文。 */
 export type NativeHistorySummary = { text: string; coversMessages: number; updatedAt: number };
 
-/** 一条会话记录：最近消息原文 + 可选的早期摘要 + 本会话使用的模型。 */
-export type NativeConversationEntry = { updatedAt: number; model?: string; summary?: NativeHistorySummary; messages: NativeMessage[] };
+/** 一条会话记录：最近消息原文 + 可选的早期摘要 + 本会话使用的模型；分叉出的会话带 forkedFrom 记下源会话 id。 */
+export type NativeConversationEntry = { updatedAt: number; model?: string; summary?: NativeHistorySummary; messages: NativeMessage[]; forkedFrom?: string };
 
 type NativeHistoryFile = { version: number; conversations: Record<string, NativeConversationEntry> };
 
@@ -71,6 +72,21 @@ export function sanitizeHistoryTail(messages: NativeMessage[]) {
     }
 }
 
+/** 计算每轮的起始下标：一轮从一条 user 消息开始，到下一条 user 消息之前结束；轮次按 user 消息出现顺序从 0 计。 */
+export function turnStartIndices(messages: NativeMessage[]): number[] {
+    const starts: number[] = [];
+    messages.forEach((message, index) => {
+        if (message.role === "user") starts.push(index);
+    });
+    return starts;
+}
+
+/** 取一条 user 消息的纯文本：字符串内容直接用，多模态内容拼接其中的 text 部分。 */
+function userMessageText(message: NativeMessage): string {
+    if (message.role !== "user") return "";
+    return typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("");
+}
+
 /**
  * 原生会话历史存储：内存 Map + 落盘到配置目录的 native-conversations.json。
  * 落盘用临时文件 + rename 原子替换；首次覆盖进程启动时已存在的文件前先备份为 .bak；
@@ -102,7 +118,7 @@ export class NativeHistoryStore {
     /** 列出全部会话（按最近更新倒序），供面板的会话列表展示；标题由首条用户消息派生，不另存字段。 */
     list(): NativeConversationSummary[] {
         return [...this.conversations.entries()]
-            .map(([id, entry]) => ({ id, title: conversationTitle(entry.messages), updatedAt: entry.updatedAt, turns: entry.messages.filter((message) => message.role === "user").length, ...(entry.model ? { model: entry.model } : {}) }))
+            .map(([id, entry]) => ({ id, title: conversationTitle(entry.messages) + (entry.forkedFrom ? "（分叉）" : ""), updatedAt: entry.updatedAt, turns: entry.messages.filter((message) => message.role === "user").length, ...(entry.model ? { model: entry.model } : {}) }))
             .sort((a, b) => b.updatedAt - a.updatedAt);
     }
 
@@ -115,8 +131,46 @@ export class NativeHistoryStore {
     compact(conversationId: string, tailMessages: NativeMessage[], summary: NativeHistorySummary) {
         const existing = this.conversations.get(conversationId);
         if (!existing) return;
-        this.conversations.set(conversationId, { updatedAt: Date.now(), messages: trimNativeHistory(tailMessages), summary, ...(existing.model ? { model: existing.model } : {}) });
+        this.conversations.set(conversationId, { updatedAt: Date.now(), messages: trimNativeHistory(tailMessages), summary, ...(existing.model ? { model: existing.model } : {}), ...(existing.forkedFrom ? { forkedFrom: existing.forkedFrom } : {}) });
         this.save();
+    }
+
+    /**
+     * 回退会话：删掉第 toTurn 轮及其后的全部消息，保留部分过一遍尾部清理（不留未完成的工具往返），
+     * 摘要与模型不动，并落盘。返回被删那轮的用户文本；保留后消息为空且没有摘要时整个会话删除（deleted: true）。
+     * 会话不存在或 toTurn 越界返回 undefined。
+     */
+    rewind(conversationId: string, toTurn: number): { userText: string; deleted: boolean } | undefined {
+        const entry = this.conversations.get(conversationId);
+        if (!entry) return undefined;
+        const starts = turnStartIndices(entry.messages);
+        if (!Number.isInteger(toTurn) || toTurn < 0 || toTurn >= starts.length) return undefined;
+        const userText = userMessageText(entry.messages[starts[toTurn]]);
+        const kept = sanitizeHistoryTail(entry.messages.slice(0, starts[toTurn]));
+        if (!kept.length && !entry.summary) {
+            this.conversations.delete(conversationId);
+            this.save();
+            return { userText, deleted: true };
+        }
+        this.conversations.set(conversationId, { ...entry, updatedAt: Date.now(), messages: kept });
+        this.save();
+        return { userText, deleted: false };
+    }
+
+    /**
+     * 分叉会话：把第 0..toTurn 轮（含该轮全部消息）连同摘要、模型复制到一个新会话，
+     * 新会话带 forkedFrom 记下源会话 id，并落盘。返回新会话 id；会话不存在或 toTurn 越界返回 undefined。
+     */
+    fork(conversationId: string, toTurn: number): string | undefined {
+        const entry = this.conversations.get(conversationId);
+        if (!entry) return undefined;
+        const starts = turnStartIndices(entry.messages);
+        if (!Number.isInteger(toTurn) || toTurn < 0 || toTurn >= starts.length) return undefined;
+        const end = toTurn + 1 < starts.length ? starts[toTurn + 1] : entry.messages.length;
+        const newId = randomUUID();
+        this.conversations.set(newId, { updatedAt: Date.now(), messages: sanitizeHistoryTail(entry.messages.slice(0, end)), forkedFrom: conversationId, ...(entry.model ? { model: entry.model } : {}), ...(entry.summary ? { summary: entry.summary } : {}) });
+        this.save();
+        return newId;
     }
 
     /** 删除一个会话并落盘；不存在时返回 false。 */
@@ -129,7 +183,7 @@ export class NativeHistoryStore {
     /** 回存某会话的历史：裁剪到上限、淘汰最旧会话，并落盘。meta.model 记下本会话最近使用的模型（不传时保留原值），已有摘要不被消息回存冲掉。 */
     set(conversationId: string, messages: NativeMessage[], meta?: { model?: string }) {
         const existing = this.conversations.get(conversationId);
-        this.conversations.set(conversationId, { updatedAt: Date.now(), messages: trimNativeHistory(messages), ...(meta?.model || existing?.model ? { model: meta?.model || existing?.model } : {}), ...(existing?.summary ? { summary: existing.summary } : {}) });
+        this.conversations.set(conversationId, { updatedAt: Date.now(), messages: trimNativeHistory(messages), ...(meta?.model || existing?.model ? { model: meta?.model || existing?.model } : {}), ...(existing?.summary ? { summary: existing.summary } : {}), ...(existing?.forkedFrom ? { forkedFrom: existing.forkedFrom } : {}) });
         while (this.conversations.size > MAX_CONVERSATIONS) {
             let oldestId = "";
             let oldestAt = Infinity;
@@ -162,7 +216,7 @@ export class NativeHistoryStore {
             for (const [id, entry] of Object.entries(data.conversations)) {
                 if (entry && Array.isArray(entry.messages)) {
                     const summary = entry.summary && typeof entry.summary.text === "string" && Number.isFinite(entry.summary.coversMessages) ? { text: entry.summary.text, coversMessages: entry.summary.coversMessages, updatedAt: Number(entry.summary.updatedAt) || 0 } : undefined;
-                    this.conversations.set(id, { updatedAt: Number(entry.updatedAt) || 0, messages: entry.messages, ...(typeof entry.model === "string" && entry.model ? { model: entry.model } : {}), ...(summary ? { summary } : {}) });
+                    this.conversations.set(id, { updatedAt: Number(entry.updatedAt) || 0, messages: entry.messages, ...(typeof entry.model === "string" && entry.model ? { model: entry.model } : {}), ...(summary ? { summary } : {}), ...(typeof entry.forkedFrom === "string" && entry.forkedFrom ? { forkedFrom: entry.forkedFrom } : {}) });
                 }
             }
             return true;

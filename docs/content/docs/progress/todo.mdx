@@ -12,6 +12,6 @@ description: Planned follow-up work
 - Add Jianying (CapCut) draft export for storyboard shot sequences, based on the MIT jianying-mcp TypeScript implementation, exposed as an Agent tool.
 - Port the ai.xhcyai.org site adapter from xhcy-canvas: three-way model catalogue intersection, per-model image parameter contracts, and the async image task flow (submit, poll, download, sync fallback).
 - Add canvas snapshots: automatic snapshot before Agent bulk edits plus manual snapshot/restore entries.
-- Native conversation upgrades (from the agent-chat research pass): regenerate and edit-and-resend (truncate history by whole turns, never splitting tool-call pairs) plus delete-a-turn; fork a conversation from a chosen turn (linear slice copy); fold tool calls into grouped summary cards in the chat timeline; per-conversation usage display aggregated from the cost ledger by conversationId.
+- Native conversation upgrades (remaining from the agent-chat research pass): fold tool calls into grouped summary cards in the chat timeline; per-conversation usage display aggregated from the cost ledger by conversationId. (Regenerate / edit-and-resend / delete-a-turn and fork-from-a-turn have landed — see Pending Tests.)
 
 - Canvas screenshot read-back tool for the Agent (visual self-check of its own layout/generation results, following the mcp_excalidraw describe+screenshot pattern); the rest of the node-control ops upgrade (validateOnly, insert_between, align/distribute, sanitize pass, layered snapshots) has landed.

@@ -5,7 +5,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 
 import { runClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
-import { interruptNativeTurn, isCodexAvailable, resolveNativeApproval, runNativeTurn } from "../agent/native.js";
+import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, resolveNativeApproval, runNativeTurn } from "../agent/native.js";
 import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
@@ -460,6 +460,28 @@ export function startHttpServer() {
     app.delete("/agent/native/conversations/:id", (req, res) => {
         const ok = getDefaultNativeHistoryStore().delete(req.params.id);
         res.status(ok ? 200 : 404).json({ ok, ...(ok ? {} : { error: "会话不存在" }) });
+    });
+    app.post("/agent/native/conversations/:id/rewind", (req, res) => {
+        const store = getDefaultNativeHistoryStore();
+        const id = req.params.id;
+        if (isNativeTurnActive(id)) return res.status(409).json({ ok: false, error: "该会话正在运行中，请先停止或等它完成" });
+        const toTurn = req.body?.toTurn;
+        if (!Number.isInteger(toTurn) || toTurn < 0) return res.status(400).json({ ok: false, error: "toTurn 必须是非负整数" });
+        const result = store.rewind(id, toTurn);
+        if (!result) return res.status(404).json({ ok: false, error: "会话不存在或回退目标无效" });
+        const turns = result.deleted ? 0 : store.list().find((item) => item.id === id)?.turns ?? 0;
+        res.json({ ok: true, userText: result.userText, deleted: result.deleted, turns });
+    });
+    app.post("/agent/native/conversations/:id/fork", (req, res) => {
+        const store = getDefaultNativeHistoryStore();
+        const id = req.params.id;
+        if (isNativeTurnActive(id)) return res.status(409).json({ ok: false, error: "该会话正在运行中，请先停止或等它完成" });
+        const toTurn = req.body?.toTurn;
+        if (!Number.isInteger(toTurn) || toTurn < 0) return res.status(400).json({ ok: false, error: "toTurn 必须是非负整数" });
+        const newId = store.fork(id, toTurn);
+        if (!newId) return res.status(404).json({ ok: false, error: "会话不存在或分叉目标无效" });
+        const summary = store.list().find((item) => item.id === newId);
+        res.json({ ok: true, id: newId, title: summary?.title ?? "", turns: summary?.turns ?? 0 });
     });
     app.get("/agent/diagnostics", route(async (_req, res) => {
         const workspacePath = ensureSiteWorkspace(config).workspacePath;

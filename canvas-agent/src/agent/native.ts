@@ -87,6 +87,11 @@ export function interruptNativeTurn(conversationId?: string) {
     return true;
 }
 
+/** 某会话当前是否有原生任务正在运行（消息级操作回退/分叉前用它拦截并发修改）。 */
+export function isNativeTurnActive(conversationId: string) {
+    return activeNativeTurns.has(conversationId);
+}
+
 /** 沿用 Codex 客户端的定位逻辑，判断随包的 Codex CLI 执行文件是否存在。 */
 export function isCodexAvailable() {
     try {
