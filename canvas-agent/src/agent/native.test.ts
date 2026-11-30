@@ -511,3 +511,36 @@ test("runNativeTurn runs the generation after approval, and acceptForSession cov
         server.close();
     }
 });
+
+test("runNativeTurn rejects an apiKey containing non-ASCII characters before any request", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startTextModelServer(seen);
+    try {
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        await runNativeTurn("你好", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "粘贴你的KEY", model: "test-model" }, costLedgerDir: testCostDir,
+        });
+        assert.equal(seen.length, 0);
+        const error = events.find((event) => event.type === "agent_error");
+        assert.ok(error, "应发出 agent_error");
+        assert.match(String(error.payload.message || ""), /API Key 格式不对/);
+    } finally {
+        server.close();
+    }
+});
+
+test("runNativeTurn trims surrounding whitespace from the apiKey", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startTextModelServer(seen);
+    try {
+        await runNativeTurn("你好", () => {}, {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "  test-key\n", model: "test-model" }, costLedgerDir: testCostDir,
+        });
+        assert.equal(seen.length, 1);
+        assert.equal(seen[0].authorization, "Bearer test-key");
+    } finally {
+        server.close();
+    }
+});

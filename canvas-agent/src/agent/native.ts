@@ -193,6 +193,10 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         if (budget.requests > caps.requests) throw new TurnBudgetError(`本轮模型请求已达上限 ${caps.requests} 次，已停止本轮，避免无限循环消耗额度`);
     };
     try {
+        // 先校验 Key：请求头只接受 ASCII，Key 里混了中文/空格（如把占位文字粘成 Key）时 fetch 会抛看不懂的 ByteString 错误，这里提前给出可读原因，也不浪费重试。
+        const trimmedApiKey = deps.modelConfig.apiKey.trim();
+        if (/[^\x21-\x7E]/.test(trimmedApiKey)) throw new Error("API Key 格式不对：里面混了中文或空格等非法字符（比如把「粘贴你的KEY」这类占位文字当成了 Key）。请到渠道设置里把该渠道的 API Key 换成模型站点生成的真实 Key，再重新发送");
+        deps.modelConfig.apiKey = trimmedApiKey;
         // 上下文压缩：历史过长或估算 token 接近上下文上限时，把早期轮次压成结构化摘要（原文仍留在摘要里保标识符），失败则按原历史继续。
         if (conversationId && history.length) {
             const contextLimit = options.contextLimit && options.contextLimit > 0 ? options.contextLimit : DEFAULT_CONTEXT_LIMIT;
