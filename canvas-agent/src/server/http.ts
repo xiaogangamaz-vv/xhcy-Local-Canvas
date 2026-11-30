@@ -10,6 +10,7 @@ import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
 import { messageMetadataStore } from "../agent/message-metadata.js";
+import { listProviderDescriptors } from "../agent/providers.js";
 import type { AgentAttachment, AgentPermissionMode } from "../agent/types.js";
 import { AGENT_PROTOCOL_VERSION, CanvasSession } from "../canvas/session.js";
 import { DEFAULT_PORT, ensureSiteWorkspace, loadConfig, saveConfig, updateSiteWorkspace, type CanvasAgentConfig } from "../config.js";
@@ -526,6 +527,14 @@ export function startHttpServer() {
         const summary = store.list().find((item) => item.id === newId);
         res.json({ ok: true, id: newId, title: summary?.title ?? "", turns: summary?.turns ?? 0 });
     });
+    app.post("/agent/config", route(async (req, res) => {
+        const value = req.body?.externalGeneration;
+        if (typeof value !== "boolean") return res.status(400).json({ ok: false, error: "externalGeneration 必须是布尔值" });
+        // 以磁盘上的最新配置为底写回，避免覆盖其他字段；同时同步内存中的配置对象。
+        saveConfig({ ...loadConfig(), externalGeneration: value });
+        config.externalGeneration = value;
+        res.json({ ok: true, externalGeneration: value });
+    }));
     app.get("/agent/diagnostics", route(async (_req, res) => {
         const workspacePath = ensureSiteWorkspace(config).workspacePath;
         let skillsCount = 0;
@@ -535,7 +544,16 @@ export function startHttpServer() {
         } catch {
             skillsCount = 0;
         }
-        res.json({ ok: true, uptimeMs: Date.now() - serverStartedAt, workspacePath, skillsCount, codexAvailable: isCodexAvailable() });
+        const providers = await Promise.all(listProviderDescriptors().map(async (descriptor) => {
+            let status: Awaited<ReturnType<typeof descriptor.probe>>;
+            try {
+                status = await descriptor.probe();
+            } catch {
+                status = { available: false, version: null, loggedIn: null, detail: "探测失败" };
+            }
+            return { id: descriptor.id, label: descriptor.label, status, capabilities: descriptor.capabilities() };
+        }));
+        res.json({ ok: true, uptimeMs: Date.now() - serverStartedAt, workspacePath, skillsCount, codexAvailable: isCodexAvailable(), externalGeneration: config.externalGeneration === true, providers });
     }));
     app.get("/agent/costs", (_req, res) => {
         res.json({ ok: true, ...readCostSummary() });

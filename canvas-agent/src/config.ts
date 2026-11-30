@@ -12,14 +12,16 @@ export const AGENT_PROMPT = fs.readFileSync(new URL("../agent-instructions.md", 
 const initializedWorkspaces = new Set<string>();
 
 export type SiteWorkspaceConfig = { workspacePath: string; activeThreadId?: string; pinnedThreadIds?: string[] };
-export type CanvasAgentConfig = { url: string; token: string; origins?: string[]; workspace?: SiteWorkspaceConfig };
+/** externalGeneration：是否允许外部 MCP 客户端（external 档位）调用生成类工具；缺省 false，第一方通道不受影响。 */
+export type CanvasAgentConfig = { url: string; token: string; origins?: string[]; workspace?: SiteWorkspaceConfig; externalGeneration?: boolean };
 
-/** 读取本地 Canvas Agent 配置，不存在时生成默认配置。 */
+/** 读取本地 Canvas Agent 配置，不存在时生成默认配置。externalGeneration 归一为布尔：只有显式 true 才开启。 */
 export function loadConfig(create = false): CanvasAgentConfig {
     try {
-        return JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")) as CanvasAgentConfig;
+        const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")) as CanvasAgentConfig;
+        return { ...parsed, externalGeneration: parsed.externalGeneration === true };
     } catch {
-        const config = { url: `http://127.0.0.1:${Number(process.env.PORT) || DEFAULT_PORT}`, token: crypto.randomBytes(18).toString("hex") };
+        const config: CanvasAgentConfig = { url: `http://127.0.0.1:${Number(process.env.PORT) || DEFAULT_PORT}`, token: crypto.randomBytes(18).toString("hex"), externalGeneration: false };
         if (create) saveConfig(config);
         return config;
     }

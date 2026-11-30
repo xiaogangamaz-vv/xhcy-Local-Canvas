@@ -1,14 +1,14 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { App, Button, Input, Tooltip } from "antd";
+import { App, Button, Input, Switch, Tooltip } from "antd";
 import copyToClipboard from "copy-to-clipboard";
 import { Copy, KeyRound, Link2, PlugZap, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import { fetchAgentCosts, fetchAgentJson, type AgentCostsResponse } from "@/services/api/canvas-agent";
+import { fetchAgentCosts, fetchAgentJson, setAgentExternalGeneration, type AgentCostsResponse } from "@/services/api/canvas-agent";
 import type { AgentRuntime } from "@/stores/use-agent-store";
 
-type AgentDiagnostics = { ok?: boolean; uptimeMs?: number; workspacePath?: string; skillsCount?: number; codexAvailable?: boolean };
+type AgentDiagnostics = { ok?: boolean; uptimeMs?: number; workspacePath?: string; skillsCount?: number; codexAvailable?: boolean; externalGeneration?: boolean };
 
 // 白标：默认不展示任何上游安装命令。需要恢复时用 VITE_AGENT_COMMAND 指定自己的
 // 启动命令、VITE_AGENT_PLUGIN_ID 指定自己的 Codex 插件 ID。
@@ -84,6 +84,22 @@ export function AgentConnectView({
     useEffect(() => {
         if (connected) void loadDiagnostics();
     }, [connected, loadDiagnostics]);
+    const [externalGenerationSaving, setExternalGenerationSaving] = useState(false);
+    // 「外部客户端可生成」开关：先本地同步显示，请求失败再回滚并提示。
+    const changeExternalGeneration = async (value: boolean) => {
+        const endpoint = url.trim().replace(/\/$/, "");
+        setExternalGenerationSaving(true);
+        setDiagnostics((current) => (current ? { ...current, externalGeneration: value } : current));
+        try {
+            const data = await setAgentExternalGeneration(endpoint, token, value);
+            setDiagnostics((current) => (current ? { ...current, externalGeneration: data.externalGeneration ?? value } : current));
+        } catch {
+            setDiagnostics((current) => (current ? { ...current, externalGeneration: !value } : current));
+            message.error(t("agent.diagnostics.externalGenerationFailed"));
+        } finally {
+            setExternalGenerationSaving(false);
+        }
+    };
     const todayCosts = connected ? costs?.today : undefined;
     const costTokensText = todayCosts && todayCosts.promptTokens != null && todayCosts.completionTokens != null ? (todayCosts.promptTokens + todayCosts.completionTokens).toLocaleString() : "—";
     const uptimeText = (() => {
@@ -283,6 +299,15 @@ export function AgentConnectView({
                             ) : null}
                         </div>
                     )}
+                    <div className="mt-3 border-t pt-2.5" style={{ borderColor: theme.node.stroke }}>
+                        <div className="flex items-center justify-between gap-3">
+                            <span className="text-xs font-medium leading-5">{t("agent.diagnostics.externalGeneration")}</span>
+                            <Switch size="small" checked={Boolean(diagnostics?.externalGeneration)} loading={externalGenerationSaving} disabled={!connected || externalGenerationSaving} onChange={(value) => void changeExternalGeneration(value)} />
+                        </div>
+                        <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
+                            {t("agent.diagnostics.externalGenerationHint")}
+                        </div>
+                    </div>
                     {todayCosts ? (
                         <div className="mt-3 border-t pt-2.5" style={{ borderColor: theme.node.stroke }}>
                             <div className="text-xs font-medium leading-5">{t("agent.diagnostics.costToday")}</div>

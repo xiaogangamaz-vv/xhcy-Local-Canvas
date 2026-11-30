@@ -99,6 +99,13 @@ export function fetchAgentCosts(endpoint: string, token: string) {
     return fetchAgentJson<AgentCostsResponse>(endpoint, token, "/agent/costs");
 }
 
+export type AgentExternalGenerationResponse = { ok?: boolean; externalGeneration?: boolean };
+
+/** 设置「外部客户端可生成」开关（POST /agent/config）：打开后，外部 MCP 客户端调用生成工具会直接消耗额度；关闭时只能读取和编辑画布。 */
+export function setAgentExternalGeneration(endpoint: string, token: string, value: boolean) {
+    return fetchAgentJson<AgentExternalGenerationResponse>(endpoint, token, "/agent/config", jsonPost({ externalGeneration: value }));
+}
+
 export type AgentNativeConversationSummary = { id: string; title: string; updatedAt: number; turns: number; model?: string };
 export type AgentNativeDisplayMessage = { role: "user" | "assistant" | "tool" | "system"; text: string };
 
