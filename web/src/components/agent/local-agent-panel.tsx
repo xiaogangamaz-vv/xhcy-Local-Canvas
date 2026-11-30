@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button, Tooltip } from "antd";
 import dayjs from "dayjs";
-import { Bot, ChevronUp, Clapperboard, Cpu, History, MessageSquare, PanelRightClose, PlugZap, Plus, ShoppingBag, Sparkles, Terminal } from "lucide-react";
+import { Bot, Brain, ChevronUp, Clapperboard, Cpu, History, MessageSquare, PanelRightClose, PlugZap, Plus, ShoppingBag, Sparkles, Terminal, TriangleAlert, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
@@ -69,6 +69,7 @@ import {
 } from "./agent-event-formatters";
 import { AgentHistoryView, AgentNativeHistoryView } from "./agent-history-view";
 import { AgentLogView } from "./agent-log-view";
+import { AgentProjectMemoryView } from "./agent-project-memory-view";
 import { AgentPanelTabs } from "./agent-panel-tabs";
 import { AgentSkillsView } from "./agent-skills-view";
 
@@ -90,6 +91,7 @@ const AGENT_WORKFLOWS: Array<{ id: string; labelKey: string; promptKey: string; 
 ];
 
 type AgentWorkspace = { workspacePath: string; activeThreadId?: string };
+type AgentDiagnosticsContinuity = { history?: { degraded?: boolean; restoredFromBackup?: boolean } };
 type AgentThreadsResponse = { ok?: boolean; workspace?: AgentWorkspace; conversation?: AgentConversationState; data?: AgentThreadSummary[] };
 type AgentThreadResponse = { ok?: boolean; workspace?: AgentWorkspace; conversation?: AgentConversationState; thread?: AgentThreadSummary; messages?: AgentChatItem[]; settledTurnIds?: string[]; historyReady?: boolean };
 type AgentWorkspaceResponse = { ok?: boolean; workspace?: AgentWorkspace; conversation?: AgentConversationState };
@@ -199,12 +201,28 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const attachmentUrlsRef = useRef(new Set<string>());
     const clientIdRef = useRef("");
     // 内置通道的会话标识：面板内生成，同一对话内保持不变，新对话/清空会话时换新值（与 Codex 的 threadId 相互独立）。
-    const nativeConversationIdRef = useRef("");
+    // 初始值取持久化指针（上次会话），连接成功后由对账逻辑校验并接回，刷新/重开面板不再丢会话。
+    const nativeConversationIdRef = useRef(useAgentStore.getState().nativeConversationId || "");
+    // 会话指针的唯一写入点：ref（回合发送/操作即时读取）、localStorage 与 store 持久镜像三处同步，
+    // 任何地方都不许再直接给 nativeConversationIdRef.current 赋值。
+    const setNativeConversationId = useCallback((conversationId: string) => {
+        nativeConversationIdRef.current = conversationId;
+        try {
+            if (conversationId) localStorage.setItem("canvas-agent-native-conversation-id", conversationId);
+            else localStorage.removeItem("canvas-agent-native-conversation-id");
+        } catch {
+            // 持久化失败时 ref 与 store 仍保持一致，只是刷新后接不回这条会话。
+        }
+        setAgentState({ nativeConversationId: conversationId });
+    }, [setAgentState]);
     // 一句话工作流指定的技能名：优先于技能面板的当前选择，只对下一轮内置发送生效，发送时消费。
     const workflowSkillNameRef = useRef("");
     const [clientReady, setClientReady] = useState(false);
     // 内置 Agent 的历史会话列表（历史页签在内置模式下展示，数据来自 Agent 端落盘的原生会话）。
     const [nativeConversations, setNativeConversations] = useState<AgentNativeConversationSummary[]>([]);
+    // 批 A：服务端会话历史的降级/备份恢复提示（每次连接至多出现一次，可手动关闭）。
+    const [historyNotice, setHistoryNotice] = useState<"degraded" | "restored" | null>(null);
+    const nativeConversationId = useAgentStore((state) => state.nativeConversationId);
     const [loadingNativeConversations, setLoadingNativeConversations] = useState(false);
     // 内置 Agent 的本会话模型选择（编码后的渠道模型值；空 = 用配置里的默认文本模型），恢复会话时按会话记录的模型回填。
     const [nativeModelValue, setNativeModelValue] = useState("");
@@ -353,12 +371,12 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             setLoadingNativeConversations(false);
         }
     }, [endpoint, token]);
-    const resumeNativeConversation = async (conversationId: string) => {
+    const resumeNativeConversation = async (conversationId: string, conversationsOverride?: AgentNativeConversationSummary[]) => {
         try {
             const data = await fetchNativeConversation(endpoint, token, conversationId);
-            nativeConversationIdRef.current = conversationId;
+            setNativeConversationId(conversationId);
             // 恢复会话时把模型选择切回该会话记录的模型（渠道里能找到同名文本模型时才切）。
-            const savedModel = nativeConversations.find((item) => item.id === conversationId)?.model;
+            const savedModel = (conversationsOverride || nativeConversations).find((item) => item.id === conversationId)?.model;
             if (savedModel) {
                 const config = useConfigStore.getState().config;
                 const match = config.channels.flatMap((channel) => channel.models.filter((entry) => entry.capability === "text").map((entry) => encodeChannelModel(channel.id, entry.name))).find((value) => decodeChannelModel(value)?.model === savedModel);
@@ -385,6 +403,26 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             await loadNativeConversations();
         } catch (error) {
             addEventLog(rt("historyReadFailed"), error instanceof Error ? error.message : String(error));
+        }
+    };
+    // 批 A 连接对账：刚连上时把持久指针接回服务端仍在的会话（指针失效则接最近更新的一条）。
+    // 只在面板尚无消息、没有回合进行中时执行——用户已经开始新对话就绝不抢切；任何失败静默降级，
+    // 用户仍可去历史页签手动恢复。草稿（prompt/附件）不在接回路径的清理范围内，不受影响。
+    const reconcileNativeConversationOnConnect = async () => {
+        const state = useAgentStore.getState();
+        if (state.runtime !== "native" || state.sending || state.waiting || state.messages.length) return;
+        // 没有持久指针 = 首次使用或用户刚显式开了新对话，保持空白，不擅自接任何会话。
+        const persistedId = nativeConversationIdRef.current;
+        if (!persistedId) return;
+        try {
+            const data = await fetchNativeConversations(endpoint, token);
+            const list = [...(data.conversations || [])].sort((a, b) => b.updatedAt - a.updatedAt);
+            setNativeConversations(list);
+            if (!list.length) return;
+            const target = list.find((item) => item.id === persistedId) || list[0];
+            await resumeNativeConversation(target.id, list);
+        } catch {
+            // 对账失败不弹错，保持现状。
         }
     };
     const loadThreads = useCallback(async (skipHistory = false, expectedTurnId = "") => {
@@ -704,6 +742,29 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         if (connected) void loadSkills(endpoint, token);
     }, [connected, endpoint, loadSkills, token]);
 
+    // 批 A：每次「刚连接上」只做一次——读 diagnostics 给出历史降级/备份恢复提示，并对账接回 native 会话。
+    // 守卫在断开时重置，所以同一连接内不会重复触发；两件事彼此独立，任一失败都不影响另一件与正常使用。
+    const continuityCheckedRef = useRef(false);
+    useEffect(() => {
+        if (!connected) {
+            continuityCheckedRef.current = false;
+            setHistoryNotice(null);
+            return;
+        }
+        if (continuityCheckedRef.current) return;
+        continuityCheckedRef.current = true;
+        void (async () => {
+            try {
+                const data = await fetchAgentJson<AgentDiagnosticsContinuity>(endpoint, token, "/agent/diagnostics");
+                if (data.history?.degraded) setHistoryNotice("degraded");
+                else if (data.history?.restoredFromBackup) setHistoryNotice("restored");
+            } catch {
+                // 诊断读不到就不提示。
+            }
+        })();
+        void reconcileNativeConversationOnConnect();
+    }, [connected, endpoint, token]);
+
     useEffect(() => {
         if (!connected) return;
         // Codex 模型列表只在 Codex 运行时有用；内置模式跳过，避免本机 Codex 异常时刷错误日志。
@@ -928,10 +989,12 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         let nativePrompt = requestPrompt;
         if (!referenceImages.length) nativePrompt = nativePrompt.replace("\n其中图片素材的实际内容已作为本轮图片附件提供，可直接查看；nodeId 用于后续画布操作。", "");
         if (nativeAttachments.length && !referenceImages.length) nativePrompt += "\n本轮已随附图片附件，可直接查看。";
-        if (!nativeConversationIdRef.current) nativeConversationIdRef.current = createId();
+        if (!nativeConversationIdRef.current) setNativeConversationId(createId());
         // 工作流指定的技能优先于技能面板选择，消费一次后清空；没指定时沿用面板选择。
         const skillName = workflowSkillNameRef.current || useAgentSkillStore.getState().selectedSkill?.name;
         workflowSkillNameRef.current = "";
+        // 批 C：带上当前画布项目 id，服务端据此把本轮确认的事实写进该项目的项目记忆；不在画布页时取不到就不带。
+        const canvasProjectId = currentState.canvasContext?.snapshot.projectId || "";
         try {
             await postNativeTurn(endpoint, token, {
                 prompt: nativePrompt,
@@ -940,6 +1003,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 model: resolved.model,
                 conversationId: nativeConversationIdRef.current,
                 clientId: clientIdRef.current,
+                ...(canvasProjectId ? { projectId: canvasProjectId } : {}),
                 ...(nativeAttachments.length ? { attachments: nativeAttachments } : {}),
                 ...(skillName ? { skillName } : {}),
                 ...(turnContextLimit ? { contextLimit: turnContextLimit } : {}),
@@ -1298,6 +1362,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     const toggleAgentConnection = async ({ silent = false }: { silent?: boolean } = {}) => {
         if (enabled) {
+            if (useAgentStore.getState().runtime === "native") {
+                // 批 A：内置模式手动断开只断传输——会话指针与消息列表保留，重连后自动接回同一会话。
+                // 清会话只保留给「新对话」与「删除会话」两个显式动作，不再顺手发生在断开里。
+                pendingToolRef.current = null;
+                setAgentState({ enabled: false, connected: false, activity: rt("offline"), connectError: "", waiting: false, sending: false, pendingTool: null, pendingApprovals: [] });
+                return;
+            }
             clearAgentSession({ enabled: false, connected: false, activity: rt("offline"), connectError: "" });
             return;
         }
@@ -1369,7 +1440,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     }, [autoConnect, connected, enabled, urlAgentAutoConnect]);
 
     function clearAgentSession(patch: Parameters<typeof setAgentState>[0] = {}) {
-        nativeConversationIdRef.current = "";
+        setNativeConversationId("");
         setNativeModelValue("");
         workflowSkillNameRef.current = "";
         loadThreadsSequenceRef.current += 1;
@@ -1420,7 +1491,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             clearAgentSession({ activeTab: "chat" });
             return;
         }
-        nativeConversationIdRef.current = createId();
+        setNativeConversationId(createId());
         const operation = beginThreadOperation();
         clearSkillSelection();
         setAgentState({ activeTab: "chat", activity: rt("creatingConversation") });
@@ -1741,6 +1812,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 items={[
                     { value: "chat", label: t("agent.panel.chat"), icon: <MessageSquare className="size-3.5" /> },
                     { value: "history", label: t("agent.panel.history"), icon: <History className="size-3.5" />, count: runtime === "native" ? nativeConversations.length : threads.length },
+                    { value: "memory", label: t("agent.panel.memory"), icon: <Brain className="size-3.5" /> },
                     { value: "skills", label: t("agent.panel.skills"), icon: <Sparkles className="size-3.5" />, count: skillCount },
                     { value: "log", label: t("agent.panel.logs"), icon: <Terminal className="size-3.5" />, count: eventLogs.length },
                 ]}
@@ -1761,6 +1833,16 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     </>
                 }
             />
+
+            {historyNotice ? (
+                <div className="flex items-start gap-2 border-b px-3 py-2 text-[11px] leading-4" style={{ borderColor: theme.node.stroke, color: historyNotice === "degraded" ? "#dc2626" : theme.node.muted }}>
+                    <TriangleAlert className="mt-px size-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1">{t(historyNotice === "degraded" ? "agent.continuity.historyDegraded" : "agent.continuity.historyRestored")}</span>
+                    <button type="button" aria-label={t("agent.continuity.dismiss")} className="shrink-0 transition hover:opacity-70" style={{ color: theme.node.muted }} onClick={() => setHistoryNotice(null)}>
+                        <X className="size-3.5" />
+                    </button>
+                </div>
+            ) : null}
 
             {activeTab === "setup" ? (
                 <AgentConnectView
@@ -1787,7 +1869,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     <AgentNativeHistoryView
                         theme={theme}
                         conversations={nativeConversations}
-                        activeConversationId={nativeConversationIdRef.current}
+                        activeConversationId={nativeConversationId}
                         loading={loadingNativeConversations}
                         busy={sending || waiting}
                         connected={connected}
@@ -1811,6 +1893,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         onDeleteThreads={confirmDeleteThreads}
                     />
                 )
+            ) : activeTab === "memory" ? (
+                <AgentProjectMemoryView theme={theme} endpoint={endpoint} token={token} connected={connected} />
             ) : activeTab === "log" ? (
                 <AgentLogView
                     logs={eventLogs}
@@ -1827,7 +1911,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         <span className="min-w-0 truncate" style={{ color: theme.node.muted }}>{activity}</span>
                         <span className="ml-auto shrink-0" style={{ color: theme.node.muted }}>{t(runtime === "native" ? "agent.runtimeSelect.native" : "agent.runtimeSelect.codex")}</span>
                     </div>
-                    <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationIdRef.current ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn, onResendError: resendFailedNativeTurn } : undefined} />
+                    <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationId ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn, onResendError: resendFailedNativeTurn } : undefined} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}
                     <ComposerChipRow

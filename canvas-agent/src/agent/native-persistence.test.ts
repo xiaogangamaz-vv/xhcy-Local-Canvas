@@ -39,11 +39,12 @@ test("history store backs up the pre-existing file before the first overwrite", 
     const dir = tmpDir("native-history-");
     try {
         const filePath = path.join(dir, "native-conversations.json");
-        const original = JSON.stringify({ version: 1, conversations: { old: { updatedAt: 1, messages: [userMsg("旧会话")] } } });
+        // 旧会话以 assistant 结尾（已收尾的正常会话）；以裸 user 结尾的会话会被启动恢复扫描补中断占位，不属本用例范围。
+        const original = JSON.stringify({ version: 1, conversations: { old: { updatedAt: 1, messages: [userMsg("旧会话"), assistantMsg("旧回复")] } } });
         fs.writeFileSync(filePath, original, "utf8");
 
         const store = new NativeHistoryStore(dir);
-        assert.deepEqual(store.get("old"), [userMsg("旧会话")]);
+        assert.deepEqual(store.get("old"), [userMsg("旧会话"), assistantMsg("旧回复")]);
         store.set("new", [userMsg("新会话")]);
 
         assert.equal(fs.readFileSync(`${filePath}.bak`, "utf8"), original);

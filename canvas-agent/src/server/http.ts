@@ -10,6 +10,7 @@ import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
 import { messageMetadataStore } from "../agent/message-metadata.js";
+import { getDefaultProjectMemoryStore } from "../agent/project-memory.js";
 import { listProviderDescriptors } from "../agent/providers.js";
 import type { AgentAttachment, AgentPermissionMode } from "../agent/types.js";
 import { AGENT_PROTOCOL_VERSION, CanvasSession } from "../canvas/session.js";
@@ -437,6 +438,7 @@ export function startHttpServer() {
         if (!prompt.trim()) return res.status(400).json({ ok: false, error: "请输入任务内容" });
         if (!baseUrl || !apiKey || !model) return res.status(400).json({ ok: false, error: "缺少模型配置：需要填写模型服务地址（baseUrl）、API Key 和模型名称（model）" });
         const conversationId = String(req.body?.conversationId || "").trim() || undefined;
+        const projectId = String(req.body?.projectId || "").trim() || undefined;
         const skillName = String(req.body?.skillName || "").trim() || undefined;
         const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : undefined;
         const contextLimit = Number(req.body?.contextLimit) > 0 ? Number(req.body.contextLimit) : undefined;
@@ -466,7 +468,7 @@ export function startHttpServer() {
             }
         }
         const effectivePrompt = attachmentRefs.length ? withAttachmentContext(prompt, attachmentRefs) : prompt;
-        const turnPromise = runNativeTurn(effectivePrompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) });
+        const turnPromise = runNativeTurn(effectivePrompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, projectId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) });
         if (registeredClientId) {
             void turnPromise.finally(() => {
                 session.clearTurnAttachments(registeredClientId);
@@ -527,6 +529,27 @@ export function startHttpServer() {
         const summary = store.list().find((item) => item.id === newId);
         res.json({ ok: true, id: newId, title: summary?.title ?? "", turns: summary?.turns ?? 0 });
     });
+    app.get("/agent/project-memory", (req, res) => {
+        const projectId = String(req.query.projectId || "").trim();
+        if (!projectId) return res.status(400).json({ ok: false, error: "缺少 projectId" });
+        const store = getDefaultProjectMemoryStore();
+        res.json({ ok: true, projectId, entries: store.listActive(projectId), degraded: store.degraded });
+    });
+    app.post("/agent/project-memory", (req, res) => {
+        const projectId = String(req.body?.projectId || "").trim();
+        const label = String(req.body?.label || "").trim();
+        const content = typeof req.body?.content === "string" ? req.body.content : "";
+        if (!projectId || !label || !content) return res.status(400).json({ ok: false, error: "projectId、label、content 均为必填且 content 不能为空" });
+        const entries = getDefaultProjectMemoryStore().upsert(projectId, label, content);
+        res.json({ ok: true, entries });
+    });
+    app.post("/agent/project-memory/invalidate", (req, res) => {
+        const projectId = String(req.body?.projectId || "").trim();
+        const label = String(req.body?.label || "").trim();
+        if (!projectId || !label) return res.status(400).json({ ok: false, error: "projectId 与 label 均为必填" });
+        const entries = getDefaultProjectMemoryStore().invalidate(projectId, label);
+        res.json({ ok: true, entries });
+    });
     app.post("/agent/config", route(async (req, res) => {
         const value = req.body?.externalGeneration;
         if (typeof value !== "boolean") return res.status(400).json({ ok: false, error: "externalGeneration 必须是布尔值" });
@@ -553,7 +576,8 @@ export function startHttpServer() {
             }
             return { id: descriptor.id, label: descriptor.label, status, capabilities: descriptor.capabilities() };
         }));
-        res.json({ ok: true, uptimeMs: Date.now() - serverStartedAt, workspacePath, skillsCount, codexAvailable: isCodexAvailable(), externalGeneration: config.externalGeneration === true, providers });
+        const historyStore = getDefaultNativeHistoryStore();
+        res.json({ ok: true, uptimeMs: Date.now() - serverStartedAt, workspacePath, skillsCount, codexAvailable: isCodexAvailable(), externalGeneration: config.externalGeneration === true, providers, history: { degraded: historyStore.degraded, restoredFromBackup: historyStore.restoredFromBackup }, projectMemory: { degraded: getDefaultProjectMemoryStore().degraded } });
     }));
     app.get("/agent/costs", (_req, res) => {
         res.json({ ok: true, ...readCostSummary() });

@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
 import type { ServerResponse } from "node:http";
 
+import { getDefaultProjectMemoryStore, type ProjectMemoryStore } from "../agent/project-memory.js";
 import type { AgentAttachment } from "../agent/types.js";
 import { logger } from "../utils/logger.js";
-import { buildCanvasToolRequest, fitAttachmentNodeSize } from "./operations.js";
+import { buildCanvasToolRequest, findProjectStatusNode, fitAttachmentNodeSize } from "./operations.js";
 import type { ToolName } from "./schemas.js";
 import { compactCanvasState, compactNode, fullCanvasNode, isToolName, nextCanvasX, parseToolInput } from "./tools.js";
 import type { CanvasSnapshot } from "./types.js";
@@ -60,8 +61,11 @@ export class CanvasSession {
     private conversationInventoryComplete = false;
     private preparedConversationThreadId = "";
     private conversationPrepareTimer: ReturnType<typeof setTimeout> | null = null;
+    /** 项目记忆存储覆盖（测试注入临时目录实例）；不传时用配置目录的默认单例。 */
+    private readonly projectMemoryStoreOverride?: ProjectMemoryStore;
 
-    constructor(activeThreadId = "") {
+    constructor(activeThreadId = "", projectMemoryStore?: ProjectMemoryStore) {
+        this.projectMemoryStoreOverride = projectMemoryStore;
         this.conversationState = {
             revision: 1,
             conversationId: activeThreadId || crypto.randomUUID(),
@@ -472,6 +476,8 @@ export class CanvasSession {
         if (!isToolName(name)) throw new Error(`未知工具：${String(name)}`);
         logger.info("MCP tool called", { name, input: rawInput, targetClientId: this.targetClientId });
         const input = parseToolInput(name, rawInput) as Record<string, unknown>;
+        // 项目记忆由本地 Agent 直接处理（读写配置目录的项目记忆存储），不经过画布网页，也不需要网页已连接。
+        if (name === "project_memory_update") return this.updateProjectMemory(input);
         if (SITE_TOOLS.has(name)) {
             if (!this.clients.size) throw new Error("当前没有已连接网页");
             return await this.requestCanvasTool(name, input);
@@ -489,9 +495,30 @@ export class CanvasSession {
             return { nodes: (this.canvasState?.nodes || []).filter((node) => ids.has(node.id)).map(compactNode) };
         }
         if (name === "canvas_create_attachment_nodes") return await this.createAttachmentNodes(input as { attachmentIds: string[]; x?: number; y?: number; gap?: number; direction?: "row" | "column" });
+        // 《项目状态》去重：同名（或同《项目状态》前缀）的文本节点已存在时不重复新建，直接把既有节点返回给模型。
+        // 拦截放在 session 层而不是 operations 层：ops 层只负责把调用翻译成批量操作、拿不到执行结果，
+        // 而这里同时握有当前画布快照（现有节点清单）与直答通道，能把「已存在，未重复创建」连同节点本身一次回给模型。
+        if (name === "canvas_create_text_node") {
+            const existing = findProjectStatusNode(this.canvasState, typeof input.title === "string" ? input.title : undefined);
+            if (existing) return { ...fullCanvasNode(existing), note: "已存在同名状态节点，未重复创建；后续更新请用 canvas_update_node_text 修改这个节点，不要再新建。" };
+        }
         if (!this.clients.size) throw new Error("当前没有已连接画布");
         const request = buildCanvasToolRequest(name, input, this.canvasState);
         return await this.requestCanvasTool(request.name, request.input);
+    }
+
+    /**
+     * 执行 project_memory_update：invalidate 为 true 时把该 label 的有效条目标记失效（忽略 content），
+     * 否则 content 必填、做新增/更新。返回该项目当前的有效条目清单。
+     */
+    private updateProjectMemory(input: Record<string, unknown>) {
+        const store = this.projectMemoryStoreOverride ?? getDefaultProjectMemoryStore();
+        const projectId = String(input.projectId || "");
+        const label = String(input.label || "");
+        if (input.invalidate === true) return { ok: true, projectId, entries: store.invalidate(projectId, label) };
+        const content = typeof input.content === "string" ? input.content : "";
+        if (!content) throw new Error("更新项目记忆需要提供 content；只把旧条目标记失效时请传 invalidate: true");
+        return { ok: true, projectId, entries: store.upsert(projectId, label, content) };
     }
 
     /** 将当前 turn 的附件转换为画布图片节点。 */

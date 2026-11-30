@@ -2,7 +2,7 @@ import { GENERATION_TOOL_NAMES } from "../agent/cost-ledger.js";
 import { toolNames, type ToolName } from "./schemas.js";
 
 /** 工具所属的功能域，仅用于目录组织与分档，不改变工具本身的定义。 */
-export type ToolDomain = "site" | "read" | "edit" | "attachment" | "generation" | "assets";
+export type ToolDomain = "site" | "read" | "edit" | "attachment" | "generation" | "assets" | "memory";
 
 /** 工具可见性：internal 只给第一方通道（Codex / 内置运行时），不对外部 MCP 客户端注册。 */
 export type ToolVisibility = "public" | "internal";
@@ -13,7 +13,7 @@ export type McpProfile = "internal" | "external";
 export type ToolCatalogEntry = { domain: ToolDomain; visibility: ToolVisibility };
 
 /**
- * 工具目录：给 schemas.ts 的 35 个工具补上分域与可见性元数据。
+ * 工具目录：给 schemas.ts 的 36 个工具补上分域与可见性元数据。
  * 生成判定不在这里另立名单——isGenerationTool 直接查 cost-ledger 的 GENERATION_TOOL_NAMES，
  * 保证审批门、预算计数与外部生成门控永远用同一份生成集。
  */
@@ -53,6 +53,7 @@ export const toolCatalog: Record<ToolName, ToolCatalogEntry> = {
     prompts_search: { domain: "assets", visibility: "public" },
     assets_list: { domain: "assets", visibility: "public" },
     assets_add: { domain: "assets", visibility: "public" },
+    project_memory_update: { domain: "memory", visibility: "public" },
 };
 
 /** 是否为会真正触发付费生成的工具（与审批门、预算计数共用同一份名单）。 */

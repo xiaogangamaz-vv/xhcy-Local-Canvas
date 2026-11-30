@@ -39,7 +39,7 @@ export type AgentConversationState = {
     sourceClientId?: string;
     error?: string;
 };
-export type AgentPanelTab = "chat" | "setup" | "history" | "skills" | "log";
+export type AgentPanelTab = "chat" | "setup" | "history" | "memory" | "skills" | "log";
 
 const CONNECT_TIMEOUT_MS = 6000;
 let agentSource: EventSource | null = null;
@@ -53,6 +53,8 @@ type AgentStore = {
     canvasContext: AgentCanvasContext | null;
     url: string;
     token: string;
+    /** 当前内置（native）会话 id 的持久镜像：与 localStorage 的 canvas-agent-native-conversation-id 同步，面板刷新/重开后靠它对账接回会话。 */
+    nativeConversationId: string;
     connected: boolean;
     enabled: boolean;
     silentConnect: boolean;
@@ -107,6 +109,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     canvasContext: null,
     url: typeof window === "undefined" ? "http://127.0.0.1:17371" : localStorage.getItem("canvas-agent-url") || "http://127.0.0.1:17371",
     token: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-token") || "",
+    nativeConversationId: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-native-conversation-id") || "",
     connected: false,
     enabled: false,
     silentConnect: false,

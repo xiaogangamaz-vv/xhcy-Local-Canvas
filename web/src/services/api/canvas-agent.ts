@@ -73,7 +73,7 @@ export async function interruptCodexTurn(endpoint: string, token: string, thread
 }
 
 export type AgentNativeAttachment = { name: string; type: string; dataUrl: string; nodeId?: string };
-export type AgentNativeTurnInput = { prompt: string; baseUrl: string; apiKey: string; model: string; conversationId?: string; clientId?: string; attachments?: AgentNativeAttachment[]; skillName?: string; contextLimit?: number };
+export type AgentNativeTurnInput = { prompt: string; baseUrl: string; apiKey: string; model: string; conversationId?: string; clientId?: string; projectId?: string; attachments?: AgentNativeAttachment[]; skillName?: string; contextLimit?: number };
 
 /** 内置 Agent 回合：只提交 prompt 与站点模型配置，结果事件走现有 /events 通道（与 /agent/claude/turn 同款契约）。 */
 export async function postNativeTurn(endpoint: string, token: string, input: AgentNativeTurnInput) {
@@ -135,6 +135,24 @@ export function rewindNativeConversation(endpoint: string, token: string, id: st
 /** 从第 toTurn 轮（含该轮）分叉内置 Agent 会话，返回新会话的 id 与标题。 */
 export function forkNativeConversation(endpoint: string, token: string, id: string, toTurn: number) {
     return fetchAgentJson<AgentNativeForkResponse>(endpoint, token, `/agent/native/conversations/${encodeURIComponent(id)}/fork`, jsonPost({ toTurn }));
+}
+
+export type AgentProjectMemoryEntry = { label: string; content: string; updatedAt: number };
+export type AgentProjectMemoryResponse = { ok?: boolean; projectId?: string; entries?: AgentProjectMemoryEntry[]; degraded?: boolean };
+
+/** 读取某个画布项目的项目记忆（仅有效条目，按 label 唯一）；degraded 表示服务端记忆文件损坏、当前为临时模式。 */
+export function fetchProjectMemory(endpoint: string, token: string, projectId: string) {
+    return fetchAgentJson<AgentProjectMemoryResponse>(endpoint, token, `/agent/project-memory?projectId=${encodeURIComponent(projectId)}`);
+}
+
+/** 新增或覆盖一条项目记忆（按 label upsert），返回保存后的有效条目全量。 */
+export function saveProjectMemoryEntry(endpoint: string, token: string, projectId: string, label: string, content: string) {
+    return fetchAgentJson<AgentProjectMemoryResponse>(endpoint, token, "/agent/project-memory", jsonPost({ projectId, label, content }));
+}
+
+/** 把一条项目记忆标记失效（不物理删除，数据文件里仍可找回），返回失效后的有效条目全量。 */
+export function invalidateProjectMemoryEntry(endpoint: string, token: string, projectId: string, label: string) {
+    return fetchAgentJson<AgentProjectMemoryResponse>(endpoint, token, "/agent/project-memory/invalidate", jsonPost({ projectId, label }));
 }
 
 export async function acknowledgeCodexHistory(endpoint: string, token: string, threadId: string, turnIds: string[]) {

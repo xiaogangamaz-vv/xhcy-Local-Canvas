@@ -5,8 +5,8 @@ import { GENERATION_TOOL_NAMES } from "../agent/cost-ledger.js";
 import { toolNames } from "./schemas.js";
 import { EXTERNAL_GENERATION_REFUSAL, externalGenerationRefusal, isGenerationTool, toolCatalog, toolsForProfile } from "./tool-catalog.js";
 
-test("tool catalog covers exactly the 35 schema tools", () => {
-    assert.equal(toolNames.length, 35);
+test("tool catalog covers exactly the 36 schema tools", () => {
+    assert.equal(toolNames.length, 36);
     assert.deepEqual(new Set(Object.keys(toolCatalog)), new Set(toolNames));
 });
 
@@ -17,14 +17,20 @@ test("only the attachment registry and site navigation are internal", () => {
 
 test("toolsForProfile hides internal tools from the external profile only", () => {
     const internal = toolsForProfile("internal");
-    assert.equal(internal.length, 35);
+    assert.equal(internal.length, 36);
     assert.deepEqual(new Set(internal), new Set(toolNames));
     const external = toolsForProfile("external");
-    assert.equal(external.length, 33);
+    assert.equal(external.length, 34);
     assert.ok(!external.includes("canvas_create_attachment_nodes"));
     assert.ok(!external.includes("site_navigate"));
     assert.ok(external.includes("canvas_get_state"));
     assert.ok(external.includes("assets_add"));
+});
+
+test("project memory tool sits in the memory domain, public and non-generation", () => {
+    assert.deepEqual(toolCatalog.project_memory_update, { domain: "memory", visibility: "public" });
+    assert.equal(isGenerationTool("project_memory_update"), false);
+    assert.ok(toolsForProfile("external").includes("project_memory_update"));
 });
 
 test("isGenerationTool follows the shared generation set, not the catalog domain", () => {

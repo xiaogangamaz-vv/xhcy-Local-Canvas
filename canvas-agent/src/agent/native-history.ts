@@ -90,19 +90,33 @@ function userMessageText(message: NativeMessage): string {
 /**
  * 原生会话历史存储：内存 Map + 落盘到配置目录的 native-conversations.json。
  * 落盘用临时文件 + rename 原子替换；首次覆盖进程启动时已存在的文件前先备份为 .bak；
- * 文件损坏或版本未知时拒绝覆盖原文件，降级为纯内存模式。
+ * 主文件损坏或版本未知时先尝试从 .bak 恢复，主备皆坏才拒绝覆盖原文件、降级为纯内存模式（两种结局都有标记对外可见）。
+ * 加载后做一次恢复扫描：尾部是裸 user 消息的会话（回合被受理后从未收尾）补一条中断占位再落盘。
  */
 export class NativeHistoryStore {
-    /** 是否可落盘；文件损坏/版本未知时为 false（纯内存模式）。 */
+    /** 是否可落盘；主文件与 .bak 皆损坏/版本未知时为 false（纯内存模式）。 */
     readonly persistent: boolean;
     private readonly filePath: string;
     private readonly conversations = new Map<string, NativeConversationEntry>();
     private hadFileAtLoad = false;
     private backedUp = false;
+    private degradedFlag = false;
+    private restoredFromBackupFlag = false;
 
     constructor(dir: string) {
         this.filePath = path.join(dir, HISTORY_FILE_NAME);
         this.persistent = this.load();
+        if (this.persistent) this.sweepInterruptedTurns();
+    }
+
+    /** 是否已降级为纯内存模式（主文件与 .bak 皆不可用）；供 diagnostics 如实上报，不再静默降级。 */
+    get degraded() {
+        return this.degradedFlag;
+    }
+
+    /** 本次加载是否因主文件损坏而从 .bak 备份恢复；供 diagnostics 如实上报。 */
+    get restoredFromBackup() {
+        return this.restoredFromBackupFlag;
     }
 
     /** 当前保存的会话个数。 */
@@ -199,7 +213,11 @@ export class NativeHistoryStore {
         this.save();
     }
 
-    /** 启动时加载已有历史文件；文件不存在视为空历史，损坏/版本未知则降级并拒绝覆盖。 */
+    /**
+     * 启动时加载已有历史文件；文件不存在视为空历史。
+     * 主文件损坏/版本未知时先尝试解析 .bak 备份恢复（备份是最近一次覆盖前留下的好副本）；
+     * 主备皆坏才降级为纯内存模式并拒绝覆盖原文件。两种结局都通过 degraded / restoredFromBackup 标记对外可见。
+     */
     private load() {
         let raw: string;
         try {
@@ -209,22 +227,58 @@ export class NativeHistoryStore {
         }
         this.hadFileAtLoad = true;
         try {
-            const data = JSON.parse(raw) as NativeHistoryFile;
-            if (!data || typeof data !== "object" || (data.version !== 1 && data.version !== NATIVE_HISTORY_VERSION) || !data.conversations || typeof data.conversations !== "object") {
-                throw new Error("历史文件结构或版本不受支持");
-            }
-            for (const [id, entry] of Object.entries(data.conversations)) {
-                if (entry && Array.isArray(entry.messages)) {
-                    const summary = entry.summary && typeof entry.summary.text === "string" && Number.isFinite(entry.summary.coversMessages) ? { text: entry.summary.text, coversMessages: entry.summary.coversMessages, updatedAt: Number(entry.summary.updatedAt) || 0 } : undefined;
-                    this.conversations.set(id, { updatedAt: Number(entry.updatedAt) || 0, messages: entry.messages, ...(typeof entry.model === "string" && entry.model ? { model: entry.model } : {}), ...(summary ? { summary } : {}), ...(typeof entry.forkedFrom === "string" && entry.forkedFrom ? { forkedFrom: entry.forkedFrom } : {}) });
-                }
-            }
+            this.parseFile(raw);
             return true;
         } catch (error) {
-            logger.warn("原生会话历史文件损坏或版本未知，已降级为纯内存模式，原文件不会被覆盖", { file: this.filePath, error });
-            this.conversations.clear();
-            return false;
+            try {
+                const backupRaw = fs.readFileSync(`${this.filePath}.bak`, "utf8");
+                this.conversations.clear();
+                this.parseFile(backupRaw);
+                this.restoredFromBackupFlag = true;
+                // .bak 已是最后的好副本：首次落盘时不要再拿损坏的主文件去覆盖它，直接跳过备份步。
+                this.backedUp = true;
+                logger.warn("原生会话历史文件损坏或版本未知，已从 .bak 备份恢复", { file: this.filePath, error });
+                return true;
+            } catch {
+                logger.warn("原生会话历史文件损坏或版本未知，已降级为纯内存模式，原文件不会被覆盖", { file: this.filePath, error });
+                this.conversations.clear();
+                this.degradedFlag = true;
+                return false;
+            }
         }
+    }
+
+    /** 解析一份历史文件内容并填入内存；结构或版本不受支持时抛错（由 load 决定恢复或降级）。 */
+    private parseFile(raw: string) {
+        const data = JSON.parse(raw) as NativeHistoryFile;
+        if (!data || typeof data !== "object" || (data.version !== 1 && data.version !== NATIVE_HISTORY_VERSION) || !data.conversations || typeof data.conversations !== "object") {
+            throw new Error("历史文件结构或版本不受支持");
+        }
+        for (const [id, entry] of Object.entries(data.conversations)) {
+            if (entry && Array.isArray(entry.messages)) {
+                const summary = entry.summary && typeof entry.summary.text === "string" && Number.isFinite(entry.summary.coversMessages) ? { text: entry.summary.text, coversMessages: entry.summary.coversMessages, updatedAt: Number(entry.summary.updatedAt) || 0 } : undefined;
+                this.conversations.set(id, { updatedAt: Number(entry.updatedAt) || 0, messages: entry.messages, ...(typeof entry.model === "string" && entry.model ? { model: entry.model } : {}), ...(summary ? { summary } : {}), ...(typeof entry.forkedFrom === "string" && entry.forkedFrom ? { forkedFrom: entry.forkedFrom } : {}) });
+            }
+        }
+    }
+
+    /**
+     * 启动恢复扫描：最后一条是裸 user 消息的会话，说明回合已被受理（意图先行已落盘）但从未收尾——
+     * 典型是进程在回合中途被杀/崩溃，连失败 catch 都没来得及跑。给它补一条「被中断」失败占位并落盘，
+     * 避免半截会话以无结尾形态进入后续上下文，也让面板能如实展示这轮的结果。
+     * 前提：正常运行中不会出现裸 user 结尾——回合进行中不经过 load（load 只在进程启动构造存储时发生），
+     * 回合的每步落盘都带后续条目、成功有收尾、失败有 catch 占位。
+     * 幂等：补过占位的会话尾部是 assistant，重复 load 不会重复补。
+     */
+    private sweepInterruptedTurns() {
+        let patched = false;
+        for (const [id, entry] of this.conversations) {
+            if (entry.messages.at(-1)?.role !== "user") continue;
+            const messages = trimNativeHistory([...entry.messages, { role: "assistant", content: "（上一轮被中断，未完成）", failed: true }]);
+            this.conversations.set(id, { ...entry, messages });
+            patched = true;
+        }
+        if (patched) this.save();
     }
 
     /** 原子落盘：先写临时文件再 rename 替换；覆盖旧文件前先备份一份 .bak。 */

@@ -8,6 +8,7 @@ import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
 import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
 import { getDefaultNativeHistoryStore, sanitizeHistoryTail, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
+import { buildProjectMemoryInjection, getDefaultProjectMemoryStore, type ProjectMemoryStore } from "./project-memory.js";
 import type { AgentEmit } from "./types.js";
 
 /** 原生模式使用的 OpenAI 兼容模型配置；apiKey 只进请求头，不写日志、不落盘。 */
@@ -20,6 +21,8 @@ export type NativeDeps = {
     workspacePath?: string;
     /** 会话历史存储；默认用配置目录的落盘存储，测试可注入临时目录的实例。 */
     historyStore?: NativeHistoryStore;
+    /** 项目记忆存储；默认用配置目录的落盘存储，测试可注入临时目录的实例。仅在本轮带 projectId 时才会读。 */
+    projectMemoryStore?: ProjectMemoryStore;
     /** 成本账本所在目录；默认配置目录，测试可注入临时目录。 */
     costLedgerDir?: string;
     /** 模型服务空闲超时（毫秒）；默认 UPSTREAM_IDLE_TIMEOUT_MS，测试可注入更小值。 */
@@ -38,6 +41,8 @@ export type NativeAttachment = { name?: string; type?: string; dataUrl?: string 
 /** 单轮任务的可选参数：跨轮会话、启用技能与附件。 */
 export type NativeTurnOptions = {
     conversationId?: string;
+    /** 当前画布项目 id（面板传入）；有值且该项目有有效项目记忆时，开局把项目记忆编译注入上下文。 */
+    projectId?: string;
     skillName?: string;
     attachments?: NativeAttachment[];
     /** 当前模型的上下文长度（token，面板从 models.dev 注册表解析后传入）；缺省时用 DEFAULT_CONTEXT_LIMIT 估算压缩触发点。 */
@@ -278,6 +283,13 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         if (summaryText) {
             messages.push({ role: "system", content: `以下是本会话早期对话的结构化摘要（原文已压缩；摘要中的编号、节点与任务标识必须逐字沿用，不要臆造摘要之外的早期细节）：\n\n${summaryText}` });
         }
+        // 项目记忆开局注入：本轮带了画布项目 id 且该项目有有效条目时，把项目级长期事实编译成一节系统提示；
+        // 没有 projectId 或没有条目时不注入，行为与此前完全一致。Codex 路径不走这里，不受影响。
+        const projectId = String(options.projectId || "").trim();
+        if (projectId) {
+            const section = buildProjectMemoryInjection(deps.projectMemoryStore ?? getDefaultProjectMemoryStore(), projectId);
+            if (section) messages.push({ role: "system", content: section });
+        }
         messages.push(...toModelContextMessages(history));
         const turnStart = messages.length;
         // 附件预落画布：已登记的上传图先由系统一次性落成画布节点（直接调工具，不走审批与预算计数），
@@ -311,6 +323,11 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         }
         messages.push({ role: "user", content: buildUserContent(effectivePrompt, options.attachments, emit) });
         turnCapture = { messages, turnStart };
+        // 意图先行（WAL 式）：发出首个上游请求之前，先把本轮 user 消息落盘到会话历史。
+        // 这样进程在回合中途被杀/崩溃时，这轮至少以「已受理」形态存在，重启后由历史存储的恢复扫描补中断占位，
+        // 而不是整轮凭空消失。与后续每步/收尾落盘的衔接不会重复：它们都以 [...history, ...messages.slice(turnStart)]
+        // 同一基准续写，slice 里本轮 user 消息只出现一次，write-ahead 写的正是这同一份前缀。
+        if (conversationId) historyStore.set(conversationId, [...history, ...messages.slice(turnStart)], { model: deps.modelConfig.model });
         emit("agent_log", { text: `正在请求模型服务：${chatCompletionsUrl(deps.modelConfig)}（模型 ${deps.modelConfig.model}）` });
         const turnKey = crypto.randomUUID();
         /** 本轮失败熔断状态（只在本轮内有效）：同指纹失败计数、已确认不存在的附件 id、附件缺失失败次数。 */

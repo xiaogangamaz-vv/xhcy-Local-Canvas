@@ -168,6 +168,19 @@ function findNode(state: CanvasSnapshot | null, id: string): CanvasNode | undefi
     return (state?.nodes || []).find((node) => node.id === id);
 }
 
+/** 技能约定的项目状态节点标题：每个项目只保留一个状态节点，重复新建会让进度指针分裂。 */
+export const PROJECT_STATUS_TITLE = "《项目状态》";
+
+/**
+ * 查找画布上已存在的《项目状态》文本节点（canvas_create_text_node 的去重规则）：
+ * 仅当本次要建的标题恰为《项目状态》、或以《项目状态》开头时才查；
+ * 命中条件是已有文本节点与本次同标题、或同样以《项目状态》开头。其他标题一律返回 undefined，不受影响。
+ */
+export function findProjectStatusNode(state: CanvasSnapshot | null, title: string | undefined): CanvasNode | undefined {
+    if (!title || (title !== PROJECT_STATUS_TITLE && !title.startsWith(PROJECT_STATUS_TITLE))) return undefined;
+    return (state?.nodes || []).find((node) => node.type === "text" && typeof node.title === "string" && (node.title === title || node.title.startsWith(PROJECT_STATUS_TITLE)));
+}
+
 /** 移除对象中未设置的生成参数。 */
 function cleanRecord(value: Record<string, unknown>) {
     return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== ""));
