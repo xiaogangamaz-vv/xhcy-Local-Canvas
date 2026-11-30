@@ -262,6 +262,9 @@ export default {
             deleteTitle: "Delete canvases?", deleteDescription: "This will delete {{count}} canvases along with their nodes and connections.",
         },
         export: { defaultProjectName: "XHCY Canvas", defaultNodesName: "Canvas elements", item: "Element" },
+        jianying: {
+            entry: "Export Jianying draft", title: "Export Jianying draft", defaultName: "Jianying draft", nameLabel: "Draft name", namePlaceholder: "Enter a draft name", loading: "Preparing clips…", clipsTitle: "Clips ({{count}})", orderHint: "Clips join in list order; reorder or remove as needed", duration: "{{seconds}}s", resolution: "{{width}} × {{height}}", moveUp: "Move up", moveDown: "Move down", remove: "Remove", noClips: "No exportable video clips in the selected nodes", skippedTitle: "{{count}} nodes skipped", export: "Export draft", success: "Jianying draft exported with {{count}} clips", partialSuccess: "Exported {{count}} clips; dropped for missing media: {{titles}}", failed: "Export failed: {{error}}",
+        },
         createMenu: {
             fromNode: "Generate from this node", close: "Close", text: "Generate text", textDescription: "Scripts, ad copy, and brand content", image: "Generate image", video: "Generate video", audio: "Audio reference", config: "Configuration node", configDescription: "Model, size, count, and input order", select: "Select a node",
         },

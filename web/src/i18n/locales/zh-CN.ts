@@ -262,6 +262,9 @@ export default {
             deleteTitle: "删除画布？", deleteDescription: "将删除 {{count}} 个画布，里面的节点和连线也会一起移除。",
         },
         export: { defaultProjectName: "星火画布", defaultNodesName: "画布元素", item: "元素" },
+        jianying: {
+            entry: "导出剪映草稿", title: "导出剪映草稿", defaultName: "剪映草稿", nameLabel: "草稿名", namePlaceholder: "输入草稿名", loading: "正在整理片段…", clipsTitle: "片段（{{count}}）", orderHint: "按列表顺序首尾相接，可调整或移除", duration: "{{seconds}} 秒", resolution: "{{width}} × {{height}}", moveUp: "上移", moveDown: "下移", remove: "移除", noClips: "所选节点里没有可导出的视频片段", skippedTitle: "已跳过 {{count}} 个节点", export: "导出草稿", success: "已导出剪映草稿，共 {{count}} 个片段", partialSuccess: "已导出 {{count}} 个片段，以下片段素材缺失被剔除：{{titles}}", failed: "导出失败：{{error}}",
+        },
         createMenu: {
             fromNode: "引用该节点生成", close: "关闭", text: "文本生成", textDescription: "脚本、广告词、品牌文案", image: "图片生成", video: "视频生成", audio: "音频参考", config: "配置节点", configDescription: "模型、尺寸、数量和输入顺序", select: "选择节点",
         },

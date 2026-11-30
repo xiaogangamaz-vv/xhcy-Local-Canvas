@@ -9,7 +9,7 @@ description: Planned follow-up work
 - Add Skill installation from web search, Skill resource-file management, and controlled local-memory persistence.
 - Port the scene node + bottom storyboard strip and storyboard board node from xhcy-canvas (story_scene@1 cards auto-ordered by canvas position), then the script node with structured story_outline.
 - Add a generation task center: aggregate per-node generation states (queued/running/succeeded/failed) into one panel with cancel and retry, reusing the existing per-node task IDs and polling recovery.
-- Add Jianying (CapCut) draft export for storyboard shot sequences, based on the MIT jianying-mcp TypeScript implementation, exposed as an Agent tool.
+- Jianying (CapCut) draft export, phase 2: expose the export as an Agent tool (executed through the web panel bridge, since media bytes live in the browser's IndexedDB) and add a subtitle track once a timed-text convention exists for storyboard dialogue. (Phase 1 — in-app draft writer adapted from ComfyReel's MIT implementation plus a side-panel export entry with order confirmation — has landed; see Pending Tests.)
 - Port the ai.xhcyai.org site adapter from xhcy-canvas: three-way model catalogue intersection, per-model image parameter contracts, and the async image task flow (submit, poll, download, sync fallback).
 - Add canvas snapshots: automatic snapshot before Agent bulk edits plus manual snapshot/restore entries.
 - Native conversation upgrades (remaining from the agent-chat research pass): per-conversation usage display aggregated from the cost ledger by conversationId. (Tool-call folding cards and the B-style panel redesign, plus regenerate / edit-and-resend / delete-a-turn and fork-from-a-turn, have landed — see Pending Tests.)

@@ -1,9 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { App, Empty, Input, Popconfirm, Select, Spin, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, Check, ChevronRight, Download, Eye, FileText, Image as ImageIcon, LayoutGrid, ListChecks, Music2, Plus, Rows3, Search, Settings2, Square, Trash2, Type, User, Video } from "lucide-react";
+import { BookOpen, Check, ChevronRight, Clapperboard, Download, Eye, FileText, Image as ImageIcon, LayoutGrid, ListChecks, Music2, Plus, Rows3, Search, Settings2, Square, Trash2, Type, User, Video } from "lucide-react";
 import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
+import { useParams } from "react-router-dom";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { exportCanvasNodes } from "@/lib/canvas/canvas-export";
@@ -17,9 +18,13 @@ import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-st
 import { usePromptSourceStore } from "@/stores/use-prompt-source-store";
 import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 import type { InsertAssetPayload } from "./asset-picker-modal";
+import { JianyingExportDialog } from "./jianying-export-dialog";
+
+const EMPTY_CONNECTIONS: CanvasConnection[] = [];
 
 const PANEL_MOTION_SECONDS = CANVAS_SIDE_PANEL_MOTION_MS / 1000;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
@@ -151,6 +156,10 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
     const [checked, setChecked] = useState<Set<string>>(new Set());
     const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
     const [exporting, setExporting] = useState(false);
+    const [jianyingOpen, setJianyingOpen] = useState(false);
+    const params = useParams<{ id: string }>();
+    // 连线保存在项目存储里（画布页会把本地状态实时同步进去），按路由项目 id 取当前画布的连线。
+    const connections = useCanvasStore((state) => state.projects.find((project) => project.id === (params.id || ""))?.connections) || EMPTY_CONNECTIONS;
     const nodeViewMode = useCanvasSidePanelStore((state) => state.nodeViewMode);
     const setNodeViewMode = useCanvasSidePanelStore((state) => state.setNodeViewMode);
 
@@ -206,6 +215,9 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
             onFocusNode(node.id);
         }, PRESS_FOCUS_DELAY);
     };
+
+    const checkedNodes = useMemo(() => nodes.filter((node) => checked.has(node.id)), [nodes, checked]);
+    const hasVideoTarget = checkedNodes.some((node) => node.type === CanvasNodeType.Video);
 
     const handleExport = async () => {
         const targets = nodes.filter((node) => checked.has(node.id));
@@ -361,8 +373,19 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                         <Download className="size-3.5" />
                         {t("canvas.exportSelected")}
                     </button>
+                    <button
+                        type="button"
+                        onClick={() => setJianyingOpen(true)}
+                        disabled={!hasVideoTarget}
+                        className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                        style={{ color: theme.node.text }}
+                    >
+                        <Clapperboard className="size-3.5" />
+                        {t("canvas.jianying.entry")}
+                    </button>
                 </div>
             ) : null}
+            <JianyingExportDialog open={jianyingOpen} nodes={checkedNodes} connections={connections} onClose={() => setJianyingOpen(false)} />
         </div>
     );
 }
