@@ -48,7 +48,8 @@
 ### 写入
 
 - 建节点：`canvas_create_text_node` / `canvas_create_text_nodes`（文本）、`canvas_create_node`（通用）、`canvas_create_attachment_nodes`（先把用户图片落成真实节点再引用，不要伪造图片数据）、`canvas_create_config_node`（生成配置）。
-- 改节点：`canvas_update_node`、`canvas_update_node_text`、`canvas_move_nodes`、`canvas_resize_node`、`canvas_delete_nodes`、`canvas_connect_nodes`、`canvas_select_nodes`、`canvas_set_viewport`。批量结构调整可用 `canvas_apply_ops` 一次提交。
+- 改节点：`canvas_update_node`、`canvas_update_node_text`、`canvas_move_nodes`、`canvas_resize_node`、`canvas_delete_nodes`、`canvas_connect_nodes`、`canvas_select_nodes`、`canvas_set_viewport`。批量结构调整可用 `canvas_apply_ops` 一次提交；它还支持 `insert_between`（在一条已有连线中间插入新节点，自动改接前后连线）、`align_nodes`（一组节点按左/右/上/下/水平居中/垂直居中对齐）、`distribute_nodes`（一组节点横向或纵向等距分布）——整理布局时优先用这些 op，不要逐个手算坐标搬节点。
+- 大批量改动（一次超过约 10 条 op）先用 `canvas_apply_ops` 带 `validateOnly: true` 干跑一遍：它只返回逐条回执不改画布，failed 清空了再真跑。
 - 写操作会返回逐条回执（applied/failed/createdNodes 等）：先看 failed 列表——失败的操作没有生效（比如连线端点不存在、更新的节点已被删），按错误说明修正，不要假设已经连上或改好；新建节点的真实 id 和位置在 createdNodes 里。回执全过才算作用于当前画布。画布端可以用撤销恢复，所以不要因为怕出错就不动手，但也不要顺手改用户没提到的节点。
 
 ### 布局与坐标

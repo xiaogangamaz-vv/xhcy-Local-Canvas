@@ -89,10 +89,20 @@ export function useAgentBridge(params: AgentBridgeParams) {
         return { ...agentUndoSnapshot, projectId, title: projectTitle };
     }, [agentUndoSnapshot, projectTitle, projectId]);
 
+    // 干跑校验：在当前快照上试算 ops 并返回逐条回执，不改动真实画布（applyCanvasAgentOps 是纯函数，试算结果直接丢弃）。
+    const validateAgentOps = useCallback(
+        (ops?: CanvasAgentOp[]) => {
+            const current = { projectId, title: projectTitle, nodes: nodesRef.current, connections: connectionsRef.current, selectedNodeIds: Array.from(selectedNodeIdsRef.current), viewport: viewportRef.current };
+            const safeOps = (Array.isArray(ops) ? ops : []).filter((op) => op?.type !== "run_generation");
+            return applyCanvasAgentOps(current, safeOps);
+        },
+        [projectId, projectTitle],
+    );
+
     useEffect(() => {
-        setAgentCanvasContext({ snapshot: agentSnapshot, applyOps: applyAgentOps, undoOps: undoAgentOps, canUndo: Boolean(agentUndoSnapshot) });
+        setAgentCanvasContext({ snapshot: agentSnapshot, applyOps: applyAgentOps, validateOps: validateAgentOps, undoOps: undoAgentOps, canUndo: Boolean(agentUndoSnapshot) });
         return () => setAgentCanvasContext(null);
-    }, [agentSnapshot, applyAgentOps, agentUndoSnapshot, setAgentCanvasContext, undoAgentOps]);
+    }, [agentSnapshot, applyAgentOps, validateAgentOps, agentUndoSnapshot, setAgentCanvasContext, undoAgentOps]);
 
     return { applyAgentOps };
 }

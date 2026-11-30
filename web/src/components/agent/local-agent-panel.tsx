@@ -1019,7 +1019,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             return;
         }
         try {
-            const input: { ops?: CanvasAgentOp[]; path?: string } = payload.input || {};
+            const input: { ops?: CanvasAgentOp[]; path?: string; validateOnly?: boolean } = payload.input || {};
             addEventLog(toolName(payload.name), payload, payload);
             let result: unknown;
             let appliedOps = input.ops || [];
@@ -1030,9 +1030,15 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             } else if (payload.name === "canvas_apply_ops") {
                 const context = canvasContextRef.current;
                 if (!context) throw new Error(rt("openCanvasFirst"));
-                const applied = context.applyOps(appliedOps) as CanvasAgentSnapshot;
-                void postState(endpoint, token, clientIdRef.current, applied);
-                result = { ok: !(applied.receipt?.failed.length), ...(applied.receipt || { applied: appliedOps.length, failed: [] }), projectId: applied.projectId, title: applied.title };
+                if (input.validateOnly) {
+                    // 干跑：只试算回执，不改画布、不回写状态。
+                    const trial = context.validateOps(appliedOps) as CanvasAgentSnapshot;
+                    result = { ok: !(trial.receipt?.failed.length), validateOnly: true, ...(trial.receipt || { applied: 0, failed: [] }) };
+                } else {
+                    const applied = context.applyOps(appliedOps) as CanvasAgentSnapshot;
+                    void postState(endpoint, token, clientIdRef.current, applied);
+                    result = { ok: !(applied.receipt?.failed.length), ...(applied.receipt || { applied: appliedOps.length, failed: [] }), projectId: applied.projectId, title: applied.title };
+                }
             } else if (payload.name === "canvas_create_attachment_nodes") {
                 const context = canvasContextRef.current;
                 if (!context) throw new Error(rt("openCanvasFirst"));

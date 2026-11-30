@@ -10,9 +10,47 @@ export type CanvasAgentOp =
     | { type: "delete_node"; id?: string; ids?: string[]; nodeType?: CanvasNodeTypeId }
     | { type: "delete_connections"; id?: string; ids?: string[]; all?: boolean }
     | { type: "connect_nodes"; id?: string; fromNodeId: string; toNodeId: string }
+    | { type: "insert_between"; id?: string; nodeType?: CanvasNodeTypeId; title?: string; position?: { x: number; y: number }; x?: number; y?: number; width?: number; height?: number; metadata?: CanvasNodeMetadata; fromNodeId: string; toNodeId: string }
+    | { type: "align_nodes"; ids: string[]; align: "left" | "right" | "top" | "bottom" | "centerX" | "centerY" }
+    | { type: "distribute_nodes"; ids: string[]; direction: "horizontal" | "vertical" }
     | { type: "set_viewport"; viewport: ViewportTransform }
     | { type: "select_nodes"; ids: string[] }
     | { type: "run_generation"; nodeId: string; mode?: "text" | "image" | "video" | "audio"; prompt?: string };
+
+const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation"]);
+
+/** 把数字字符串宽容地转成数字（模型偶尔会把坐标写成字符串）；转不了就原样返回，交给主流程按失败处理。 */
+function coerceNumber(value: unknown): unknown {
+    if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) return Number(value);
+    return value;
+}
+
+/**
+ * ops 落地前的清洗层（借 drawio/tldraw 的 repair 思路）：只修无歧义的小错——坐标/尺寸的数字字符串转数字；
+ * 修不了的原样透传，由主流程逐条回执失败原因，不静默吞掉。
+ */
+export function sanitizeCanvasAgentOp(op: CanvasAgentOp): CanvasAgentOp {
+    if (!op || typeof op !== "object") return op;
+    const record = op as unknown as Record<string, unknown>;
+    const next: Record<string, unknown> = { ...record };
+    for (const key of ["x", "y", "width", "height"]) {
+        if (key in next) next[key] = coerceNumber(next[key]);
+    }
+    if (next.position && typeof next.position === "object") {
+        const position = next.position as Record<string, unknown>;
+        next.position = { ...position, x: coerceNumber(position.x), y: coerceNumber(position.y) };
+    }
+    if (next.patch && typeof next.patch === "object") {
+        const patch = { ...(next.patch as Record<string, unknown>) };
+        for (const key of ["width", "height"]) if (key in patch) patch[key] = coerceNumber(patch[key]);
+        if (patch.position && typeof patch.position === "object") {
+            const position = patch.position as Record<string, unknown>;
+            patch.position = { ...position, x: coerceNumber(position.x), y: coerceNumber(position.y) };
+        }
+        next.patch = patch;
+    }
+    return next as CanvasAgentOp;
+}
 
 export type CanvasAgentSnapshot = {
     projectId: string;
@@ -54,11 +92,17 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
     const receipt: CanvasAgentOpReceipt = { applied: 0, failed: [], createdNodes: [], updatedNodeIds: [], deletedNodeIds: [], createdConnections: [], deletedConnectionIds: [] };
     const fail = (index: number, type: string, error: string) => receipt.failed.push({ index, type, error });
 
-    (Array.isArray(ops) ? ops : []).forEach((op, index) => {
+    (Array.isArray(ops) ? ops : []).forEach((rawOp, index) => {
+        const op = sanitizeCanvasAgentOp(rawOp);
         if (!op?.type) {
             fail(index, "unknown", "缺少操作类型");
             return;
         }
+        if (!KNOWN_OP_TYPES.has(op.type)) {
+            fail(index, String(op.type), `未知操作类型：${String(op.type)}`);
+            return;
+        }
+        if (op.type === "run_generation") return;
         if (op.type === "add_node") {
             const nodeType = op.nodeType && isRegisteredNodeType(op.nodeType) ? op.nodeType : CanvasNodeType.Text;
             const spec = getNodeSpec(nodeType);
@@ -125,6 +169,10 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 fail(index, op.type, "缺少连线端点");
                 return;
             }
+            if (op.fromNodeId === op.toNodeId) {
+                fail(index, op.type, "节点不能与自身相连");
+                return;
+            }
             const missing = [op.fromNodeId, op.toNodeId].filter((id) => !nodes.some((node) => node.id === id));
             if (missing.length) {
                 fail(index, op.type, `节点不存在：${missing.join("、")}`);
@@ -152,6 +200,99 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             if (missing.length) fail(index, op.type, `节点不存在：${missing.join("、")}`);
             selectedNodeIds = (op.ids || []).filter((id) => nodes.some((node) => node.id === id));
             receipt.applied += 1;
+        }
+        if (op.type === "insert_between") {
+            const from = nodes.find((node) => node.id === op.fromNodeId);
+            const to = nodes.find((node) => node.id === op.toNodeId);
+            if (!from || !to) {
+                fail(index, op.type, `节点不存在：${[!from ? op.fromNodeId : "", !to ? op.toNodeId : ""].filter(Boolean).join("、")}`);
+                return;
+            }
+            const connIndex = connections.findIndex((conn) => conn.fromNodeId === op.fromNodeId && conn.toNodeId === op.toNodeId);
+            if (connIndex < 0) {
+                fail(index, op.type, "两个节点之间没有直连的连线，无法插入");
+                return;
+            }
+            const nodeType = op.nodeType && isRegisteredNodeType(op.nodeType) ? op.nodeType : CanvasNodeType.Text;
+            const spec = getNodeSpec(nodeType);
+            const width = op.width || spec.width;
+            const height = op.height || spec.height;
+            const gapStart = from.position.x + from.width;
+            const node: CanvasNodeData = {
+                id: op.id || `${nodeType}-${Date.now()}-${index}`,
+                type: nodeType,
+                title: op.title || spec.title,
+                position: op.position || { x: op.x ?? gapStart + Math.max(0, (to.position.x - gapStart - width) / 2), y: op.y ?? (from.position.y + to.position.y) / 2 },
+                width,
+                height,
+                metadata: { ...spec.metadata, ...op.metadata },
+            };
+            nodes = [...nodes, node];
+            const removed = connections[connIndex];
+            connections = connections.filter((_, i) => i !== connIndex);
+            const first = { id: nanoid(), fromNodeId: from.id, toNodeId: node.id };
+            const second = { id: nanoid(), fromNodeId: node.id, toNodeId: to.id };
+            connections = [...connections, first, second];
+            receipt.applied += 1;
+            receipt.createdNodes.push({ id: node.id, type: node.type, title: node.title, x: node.position.x, y: node.position.y, width: node.width, height: node.height });
+            receipt.createdConnections.push(first, second);
+            receipt.deletedConnectionIds.push(removed.id);
+        }
+        if (op.type === "align_nodes") {
+            const targets = nodes.filter((node) => (op.ids || []).includes(node.id));
+            const missing = (op.ids || []).filter((id) => !nodes.some((node) => node.id === id));
+            if (missing.length) fail(index, op.type, `节点不存在：${missing.join("、")}`);
+            if (targets.length < 2) {
+                if (!missing.length) fail(index, op.type, "对齐至少需要 2 个存在的节点");
+                return;
+            }
+            const minX = Math.min(...targets.map((node) => node.position.x));
+            const maxRight = Math.max(...targets.map((node) => node.position.x + node.width));
+            const minY = Math.min(...targets.map((node) => node.position.y));
+            const maxBottom = Math.max(...targets.map((node) => node.position.y + node.height));
+            nodes = nodes.map((node) => {
+                if (!(op.ids || []).includes(node.id)) return node;
+                const position = { ...node.position };
+                if (op.align === "left") position.x = minX;
+                if (op.align === "right") position.x = maxRight - node.width;
+                if (op.align === "top") position.y = minY;
+                if (op.align === "bottom") position.y = maxBottom - node.height;
+                if (op.align === "centerX") position.x = (minX + maxRight) / 2 - node.width / 2;
+                if (op.align === "centerY") position.y = (minY + maxBottom) / 2 - node.height / 2;
+                return { ...node, position };
+            });
+            receipt.applied += 1;
+            receipt.updatedNodeIds.push(...targets.map((node) => node.id));
+        }
+        if (op.type === "distribute_nodes") {
+            const targets = nodes.filter((node) => (op.ids || []).includes(node.id));
+            const missing = (op.ids || []).filter((id) => !nodes.some((node) => node.id === id));
+            if (missing.length) fail(index, op.type, `节点不存在：${missing.join("、")}`);
+            if (targets.length < 3) {
+                if (!missing.length) fail(index, op.type, "分布至少需要 3 个存在的节点");
+                return;
+            }
+            const horizontal = op.direction !== "vertical";
+            const sorted = [...targets].sort((a, b) => (horizontal ? a.position.x - b.position.x : a.position.y - b.position.y));
+            const startOf = (node: CanvasNodeData) => (horizontal ? node.position.x : node.position.y);
+            const sizeOf = (node: CanvasNodeData) => (horizontal ? node.width : node.height);
+            const firstStart = startOf(sorted[0]);
+            const lastEnd = startOf(sorted[sorted.length - 1]) + sizeOf(sorted[sorted.length - 1]);
+            const totalSize = sorted.reduce((sum, node) => sum + sizeOf(node), 0);
+            const gap = (lastEnd - firstStart - totalSize) / (sorted.length - 1);
+            let cursor = firstStart;
+            const placed = new Map<string, number>();
+            for (const node of sorted) {
+                placed.set(node.id, cursor);
+                cursor += sizeOf(node) + gap;
+            }
+            nodes = nodes.map((node) => {
+                const at = placed.get(node.id);
+                if (at === undefined) return node;
+                return { ...node, position: horizontal ? { ...node.position, x: at } : { ...node.position, y: at } };
+            });
+            receipt.applied += 1;
+            receipt.updatedNodeIds.push(...sorted.map((node) => node.id));
         }
     });
 

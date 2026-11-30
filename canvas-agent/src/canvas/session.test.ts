@@ -604,3 +604,27 @@ test("canvas_get_node returns the full untruncated node content and errors for m
     assert.equal(node.metadata?.content, longText);
     await assert.rejects(session.callTool("canvas_get_node", { nodeId: "missing" }), /节点不存在/);
 });
+
+test("canvas_get_state layers distant nodes without metadata and counts them", async (t) => {
+    const session = new CanvasSession();
+    const client = connect(session, "layered");
+    t.after(() => client.close());
+    session.updateState({
+        projectId: "canvas-layered",
+        title: "canvas-layered",
+        nodes: [
+            { id: "near", type: "text", title: "近处", position: { x: 10, y: 10 }, width: 340, height: 240, metadata: { content: "近处内容" } },
+            { id: "far", type: "text", title: "远处", position: { x: 9000, y: 9000 }, width: 340, height: 240, metadata: { content: "远处内容" } },
+        ],
+        connections: [],
+        selectedNodeIds: [],
+        viewport: { x: 0, y: 0, k: 1 },
+    }, "layered");
+    session.activateClient("layered");
+    const state = await session.callTool("canvas_get_state", {}) as { nodes: Array<{ id: string; metadata?: unknown }>; distantNodeCount?: number };
+    assert.equal(state.distantNodeCount, 1);
+    assert.ok(state.nodes.find((node) => node.id === "near")?.metadata);
+    assert.equal(state.nodes.find((node) => node.id === "far")?.metadata, undefined);
+    const far = await session.callTool("canvas_get_node", { nodeId: "far" }) as { metadata?: { content?: string } };
+    assert.equal(far.metadata?.content, "远处内容");
+});
