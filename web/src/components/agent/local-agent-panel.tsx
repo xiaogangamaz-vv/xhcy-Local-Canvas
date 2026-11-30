@@ -1200,16 +1200,30 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
     };
 
+    const decideApprovalRef = useRef(decideApproval);
+    useEffect(() => {
+        decideApprovalRef.current = decideApproval;
+    });
+    // 内置运行时在「本会话自动 / 始终自动」下不再逐个弹卡：待审批项一出现就自动通过（decideApproval 内部用 deciding 防重）。
+    useEffect(() => {
+        if (runtime !== "native" || permissionMode === "request") return;
+        pendingApprovals.forEach((approval) => {
+            if (!approval.deciding) void decideApprovalRef.current(approval, "acceptForSession");
+        });
+    }, [pendingApprovals, runtime, permissionMode]);
+
     const changePermissionMode = (nextMode: AgentPermissionMode) => {
+        const native = runtime === "native";
         const apply = () => {
-            localStorage.setItem("canvas-agent-permission-mode", nextMode);
+            // 内置运行时的「本会话自动」只在当前会话生效，不写入本地存储，重启后回落到每次询问。
+            if (!(native && nextMode === "automatic")) localStorage.setItem("canvas-agent-permission-mode", nextMode);
             setAgentState({ permissionMode: nextMode });
         };
         if (nextMode !== "full") return apply();
         modal.confirm({
-            title: rt("enableFullAccess"),
-            content: rt("fullAccessDescription"),
-            okText: rt("enableFullAccessAction"),
+            title: rt(native ? "enableGenerationAuto" : "enableFullAccess"),
+            content: rt(native ? "generationAutoDescription" : "fullAccessDescription"),
+            okText: rt(native ? "generationAutoAction" : "enableFullAccessAction"),
             okType: "danger",
             cancelText: t("common.cancel"),
             onOk: apply,
@@ -1739,7 +1753,12 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 />
             ) : (
                 <>
-                    <AgentChatTimeline theme={theme} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} nativeTurnActions={runtime === "native" && nativeConversationIdRef.current ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn } : undefined} />
+                    <div className="flex items-center gap-2 px-4 pt-2 text-[11px]">
+                        <span className="size-1.5 shrink-0 rounded-full border" style={{ borderColor: connected ? theme.node.text : theme.node.faint, background: connected ? theme.node.text : "transparent" }} />
+                        <span className="min-w-0 truncate" style={{ color: theme.node.muted }}>{activity}</span>
+                        <span className="ml-auto shrink-0" style={{ color: theme.node.muted }}>{t(runtime === "native" ? "agent.runtimeSelect.native" : "agent.runtimeSelect.codex")}</span>
+                    </div>
+                    <AgentChatTimeline theme={theme} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationIdRef.current ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn } : undefined} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}
                     <CreationModeBar
@@ -1810,8 +1829,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         onRemoveAttachment={removeAttachment}
                         confirmTools={confirmTools}
                         onConfirmToolsChange={(confirmTools) => setAgentState({ confirmTools })}
-                        permissionMode={runtime === "native" ? undefined : permissionMode}
-                        onPermissionModeChange={runtime === "native" ? undefined : changePermissionMode}
+                        permissionMode={permissionMode}
+                        onPermissionModeChange={changePermissionMode}
+                        permissionVariant={runtime === "native" ? "generation" : "codex"}
                         models={runtime === "native" ? [] : models}
                         model={model}
                         reasoningEffort={reasoningEffort}
@@ -1858,7 +1878,7 @@ function WorkflowEntryBar({ theme, onStart }: { theme: (typeof canvasThemes)[key
                     <button
                         key={workflow.id}
                         type="button"
-                        className="flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] leading-none transition hover:bg-black/5 dark:hover:bg-white/10"
+                        className="flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs leading-none transition hover:bg-black/5 dark:hover:bg-white/10"
                         style={{ borderColor: theme.node.stroke, color: theme.node.muted }}
                         onClick={() => onStart(workflow)}
                     >
@@ -1885,7 +1905,7 @@ function CreationModeBar({ theme, value, onChange }: { theme: (typeof canvasThem
                         key={mode.value}
                         type="button"
                         aria-pressed={selected}
-                        className={`h-6 rounded-full border px-2 text-[11px] leading-none transition hover:bg-black/5 dark:hover:bg-white/10 ${selected ? "font-medium" : ""}`}
+                        className={`h-7 rounded-full border px-2.5 text-xs leading-none transition hover:bg-black/5 dark:hover:bg-white/10 ${selected ? "font-medium" : ""}`}
                         style={{ borderColor: selected ? theme.node.text : theme.node.stroke, color: selected ? theme.node.text : theme.node.muted }}
                         onClick={() => onChange(mode.value)}
                     >

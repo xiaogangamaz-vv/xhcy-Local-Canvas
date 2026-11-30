@@ -25,6 +25,7 @@ export function AgentChatComposer({
     onConfirmToolsChange,
     permissionMode,
     onPermissionModeChange,
+    permissionVariant,
     models,
     model,
     reasoningEffort,
@@ -47,6 +48,7 @@ export function AgentChatComposer({
     onConfirmToolsChange?: (confirmTools: boolean) => void;
     permissionMode?: AgentPermissionMode;
     onPermissionModeChange?: (permissionMode: AgentPermissionMode) => void;
+    permissionVariant?: "codex" | "generation";
     models?: AgentModel[];
     model?: string;
     reasoningEffort?: AgentReasoningEffort | "";
@@ -90,7 +92,7 @@ export function AgentChatComposer({
                             </>
                         ) : null}
                         {onConfirmToolsChange ? <ToolConfirmationMenu confirmTools={Boolean(confirmTools)} theme={theme} onChange={onConfirmToolsChange} /> : null}
-                        {permissionMode && onPermissionModeChange ? <PermissionModeMenu permissionMode={permissionMode} theme={theme} onChange={onPermissionModeChange} /> : null}
+                        {permissionMode && onPermissionModeChange ? <PermissionModeMenu permissionMode={permissionMode} theme={theme} onChange={onPermissionModeChange} variant={permissionVariant} /> : null}
                         {models?.length && model && reasoningEffort && onModelChange && onReasoningEffortChange ? <AgentModelControls models={models} model={model} reasoningEffort={reasoningEffort} onModelChange={onModelChange} onReasoningEffortChange={onReasoningEffortChange} /> : null}
                         {left}
                     </div>
@@ -147,17 +149,18 @@ function AgentModelControls({ models, model, reasoningEffort, onModelChange, onR
     );
 }
 
-function PermissionModeMenu({ permissionMode, theme, onChange }: { permissionMode: AgentPermissionMode; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onChange: (permissionMode: AgentPermissionMode) => void }) {
+function PermissionModeMenu({ permissionMode, theme, onChange, variant = "codex" }: { permissionMode: AgentPermissionMode; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onChange: (permissionMode: AgentPermissionMode) => void; variant?: "codex" | "generation" }) {
     const { t } = useTranslation();
+    const generation = variant === "generation";
     const permissionOptions: Array<{ key: AgentPermissionMode; title: string; shortTitle: string; description: string; icon: ReactNode }> = [
-        { key: "request", title: t("agent.composer.permission.request"), shortTitle: t("agent.composer.permission.request"), description: t("agent.composer.permission.requestDescription"), icon: <ShieldAlert className="size-3.5" /> },
-        { key: "automatic", title: t("agent.composer.permission.automatic"), shortTitle: t("agent.composer.permission.automatic"), description: t("agent.composer.permission.automaticDescription"), icon: <ShieldCheck className="size-3.5" /> },
-        { key: "full", title: t("agent.composer.permission.full"), shortTitle: t("agent.composer.permission.fullShort"), description: t("agent.composer.permission.fullDescription"), icon: <ShieldOff className="size-3.5" /> },
+        { key: "request", title: t(generation ? "agent.composer.generation.ask" : "agent.composer.permission.request"), shortTitle: t(generation ? "agent.composer.generation.askShort" : "agent.composer.permission.request"), description: t(generation ? "agent.composer.generation.askDescription" : "agent.composer.permission.requestDescription"), icon: <ShieldAlert className="size-3.5" /> },
+        { key: "automatic", title: t(generation ? "agent.composer.generation.session" : "agent.composer.permission.automatic"), shortTitle: t(generation ? "agent.composer.generation.sessionShort" : "agent.composer.permission.automatic"), description: t(generation ? "agent.composer.generation.sessionDescription" : "agent.composer.permission.automaticDescription"), icon: <ShieldCheck className="size-3.5" /> },
+        { key: "full", title: t(generation ? "agent.composer.generation.always" : "agent.composer.permission.full"), shortTitle: t(generation ? "agent.composer.generation.alwaysShort" : "agent.composer.permission.fullShort"), description: t(generation ? "agent.composer.generation.alwaysDescription" : "agent.composer.permission.fullDescription"), icon: <ShieldOff className="size-3.5" /> },
     ];
     const current = permissionOptions.find((item) => item.key === permissionMode) || permissionOptions[0];
     const [open, setOpen] = useState(false);
     return (
-        <Tooltip title={t("agent.composer.permissionLabel", { mode: current.shortTitle })} placement="top" open={open ? false : undefined}>
+        <Tooltip title={t(generation ? "agent.composer.generation.label" : "agent.composer.permissionLabel", { mode: current.shortTitle })} placement="top" open={open ? false : undefined}>
             <span className="inline-flex shrink-0">
                 <Dropdown
                     trigger={["click"]}
@@ -172,7 +175,7 @@ function PermissionModeMenu({ permissionMode, theme, onChange }: { permissionMod
                         })),
                     }}
                 >
-                    <button type="button" className="flex h-9 w-9 min-w-9 shrink-0 items-center justify-center gap-0 rounded-full px-0 text-xs font-medium transition hover:bg-black/5 @min-[660px]:h-9 @min-[660px]:w-auto @min-[660px]:min-w-0 @min-[660px]:justify-start @min-[660px]:gap-1.5 @min-[660px]:px-2.5 dark:hover:bg-white/10" style={{ color: permissionMode === "full" ? "#ea580c" : theme.node.text }} aria-label={t("agent.composer.selectPermission", { mode: current.title })}>
+                    <button type="button" className="flex h-9 w-9 min-w-9 shrink-0 items-center justify-center gap-0 rounded-full px-0 text-xs font-medium transition hover:bg-black/5 @min-[660px]:h-9 @min-[660px]:w-auto @min-[660px]:min-w-0 @min-[660px]:justify-start @min-[660px]:gap-1.5 @min-[660px]:px-2.5 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label={t(generation ? "agent.composer.generation.select" : "agent.composer.selectPermission", { mode: current.title })}>
                         {current.icon}
                         <span className="hidden @min-[660px]:inline">{current.shortTitle}</span>
                         <ChevronUp className="hidden size-3 opacity-50 @min-[660px]:block" />

@@ -35,6 +35,8 @@ export function AgentChatTimeline({
     onApprovalDecision,
     onSuggestion,
     nativeTurnActions,
+    onWorkflow,
+    onOpenSkills,
 }: {
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     pendingTool: AgentPendingToolCall | null;
@@ -46,6 +48,8 @@ export function AgentChatTimeline({
     onApprovalDecision: (approval: AgentPendingApproval, decision: "accept" | "acceptForSession" | "decline") => void;
     onSuggestion: (prompt: string) => void;
     nativeTurnActions?: AgentNativeTurnActions;
+    onWorkflow?: (id: "ecommerce" | "storyboard") => void;
+    onOpenSkills?: () => void;
 }) {
     const { t } = useTranslation();
     const messages = useAgentStore((state) => state.messages);
@@ -108,8 +112,8 @@ export function AgentChatTimeline({
     return (
         <div className="relative min-h-0 flex-1">
             <div ref={listRef} className="thin-scrollbar h-full select-text overflow-y-auto" onScroll={updateScrollState}>
-                <div ref={contentRef} className={idle ? "flex min-h-full flex-col justify-center px-4 py-6" : "space-y-4 px-4 pt-4"}>
-                    {idle ? <AgentEmptyState theme={theme} connected={connected} onPick={onSuggestion} /> : null}
+                <div ref={contentRef} className={idle ? "flex min-h-full flex-col justify-end px-4 pb-5 pt-6" : "space-y-4 px-4 pt-4"}>
+                    {idle ? <AgentEmptyState theme={theme} connected={connected} onPick={onSuggestion} onWorkflow={onWorkflow} onOpenSkills={onOpenSkills} /> : null}
                     {timeline.map((entry) => entry.type === "commands"
                         ? <AgentCommandGroupRow key={entry.id} items={entry.items} theme={theme} />
                         : <AgentChatMessageRow key={entry.item.id} item={entry.item} theme={theme} turnActions={nativeTurnActions} turnIndex={entry.item.role === "user" ? userTurns.index.get(entry.item.id) : undefined} isLastUser={entry.item.id === userTurns.lastUserId} />)}

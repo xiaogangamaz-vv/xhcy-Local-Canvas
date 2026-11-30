@@ -1,72 +1,86 @@
-import { ChevronRight, Clapperboard, Film, Image as ImageIcon, Images, ListChecks, ScanSearch, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import { useAgentStore } from "@/stores/use-agent-store";
+import { AgentBotFace, type AgentBotExpression } from "./agent-bot-face";
 
 type AgentTheme = (typeof canvasThemes)[keyof typeof canvasThemes];
 
-const SHORTCUTS = [
-    { key: "readCanvas", icon: ScanSearch },
-    { key: "storyboard", icon: Clapperboard },
-    { key: "adaptImage", icon: Images },
-    { key: "optimizePrompts", icon: ListChecks },
-] as const;
-
-const ACTIONS = [
-    { key: "actionImage", icon: ImageIcon },
-    { key: "actionVideo", icon: Film },
-] as const;
+const SLEEP_AFTER_MS = 5 * 60 * 1000;
 
 /**
- * 对话为空时的引导面板。
- * 只做一件事：把一句话模板塞进输入框，让用户自己确认再发送。
- * 不在这里直接替用户发请求，也不假装已经做了事。
+ * 对话为空时的初始页：机器人脸 + 大标题 + 纯文字行列表。
+ * 行点击只把模板塞进输入框（或触发面板已有的工作流/技能入口），不直接替用户发送。
+ * 脸的表情由全局 store 状态驱动：报错 X 眼、发送中思考、输入中光标眼、久置打盹。
  */
-export function AgentEmptyState({ theme, connected, onPick }: { theme: AgentTheme; connected: boolean; onPick: (prompt: string) => void }) {
+export function AgentEmptyState({
+    theme,
+    connected,
+    onPick,
+    onWorkflow,
+    onOpenSkills,
+}: {
+    theme: AgentTheme;
+    connected: boolean;
+    onPick: (prompt: string) => void;
+    onWorkflow?: (id: "ecommerce" | "storyboard") => void;
+    onOpenSkills?: () => void;
+}) {
     const { t } = useTranslation();
+    const prompt = useAgentStore((state) => state.prompt);
+    const sending = useAgentStore((state) => state.sending);
+    const waiting = useAgentStore((state) => state.waiting);
+    const connectError = useAgentStore((state) => state.connectError);
+    const [idleLong, setIdleLong] = useState(false);
+    useEffect(() => {
+        let timer = window.setTimeout(() => setIdleLong(true), SLEEP_AFTER_MS);
+        const reset = () => {
+            setIdleLong(false);
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => setIdleLong(true), SLEEP_AFTER_MS);
+        };
+        window.addEventListener("pointermove", reset);
+        window.addEventListener("keydown", reset);
+        return () => {
+            window.clearTimeout(timer);
+            window.removeEventListener("pointermove", reset);
+            window.removeEventListener("keydown", reset);
+        };
+    }, []);
+
+    const expression: AgentBotExpression = connectError ? "error" : sending || waiting ? "thinking" : prompt.trim() ? "typing" : idleLong ? "sleep" : "idle";
+    const rows: { label: string; onClick: () => void }[] = [
+        { label: t("agent.empty.ecommerceRow.label"), onClick: () => (onWorkflow ? onWorkflow("ecommerce") : onPick(t("agent.workflows.ecommercePrompt"))) },
+        { label: t("agent.empty.skillsRow.label"), onClick: () => (onOpenSkills ? onOpenSkills() : onPick(t("agent.empty.skillsRow.label"))) },
+        { label: t("agent.empty.storyboard.label"), onClick: () => (onWorkflow ? onWorkflow("storyboard") : onPick(t("agent.empty.storyboard.prompt"))) },
+        { label: t("agent.empty.readCanvas.label"), onClick: () => onPick(t("agent.empty.readCanvas.prompt")) },
+        { label: t("agent.empty.optimizePrompts.label"), onClick: () => onPick(t("agent.empty.optimizePrompts.prompt")) },
+    ];
+
     return (
-        <div className="flex flex-col items-center justify-center px-1 py-2">
-            <span className="grid size-14 shrink-0 place-items-center rounded-full border" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
-                <Sparkles className="size-5" />
-            </span>
-            <div className="mt-4 text-center text-[15px] font-medium leading-6" style={{ color: theme.node.text }}>
+        <div className="flex w-full flex-col items-center">
+            <AgentBotFace size={56} expression={expression} theme={theme} />
+            <div className="mt-5 text-center text-[22px] font-bold leading-8 tracking-wide" style={{ color: theme.node.text }}>
                 {t("agent.empty.title")}
             </div>
-            <div className="mt-1 text-center text-[11px] leading-5" style={{ color: theme.node.muted }}>
-                {t("agent.empty.hint")}
-            </div>
-            <div className="mt-5 w-full space-y-0.5">
-                {SHORTCUTS.map(({ key, icon: Icon }) => (
+            <div className="mt-7 w-full divide-y">
+                {rows.map((row) => (
                     <button
-                        key={key}
+                        key={row.label}
                         type="button"
-                        className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/6"
-                        onClick={() => onPick(t(`agent.empty.${key}.prompt`))}
+                        className="flex w-full items-center justify-between py-[11px] text-left text-[14px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                        style={{ color: theme.node.text, borderColor: theme.node.stroke }}
+                        onClick={row.onClick}
                     >
-                        <Icon className="size-4 shrink-0" style={{ color: theme.node.muted }} />
-                        <span className="min-w-0 flex-1 text-[12.5px] leading-5" style={{ color: theme.node.text }}>
-                            {t(`agent.empty.${key}.label`)}
-                        </span>
-                        <ChevronRight className="size-3.5 shrink-0 opacity-40" style={{ color: theme.node.muted }} />
-                    </button>
-                ))}
-            </div>
-            <div className="mt-3 flex w-full flex-wrap justify-center gap-1.5">
-                {ACTIONS.map(({ key, icon: Icon }) => (
-                    <button
-                        key={key}
-                        type="button"
-                        className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11.5px] transition-colors hover:bg-black/5 dark:hover:bg-white/6"
-                        style={{ borderColor: theme.node.stroke, color: theme.node.muted }}
-                        onClick={() => onPick(t(`agent.empty.${key}.prompt`))}
-                    >
-                        <Icon className="size-3.5" />
-                        {t(`agent.empty.${key}.label`)}
+                        <span className="min-w-0">{row.label}</span>
+                        <ChevronRight className="size-3.5 shrink-0 opacity-35" style={{ color: theme.node.muted }} />
                     </button>
                 ))}
             </div>
             {connected ? null : (
-                <div className="mt-3 text-center text-[10.5px] leading-4" style={{ color: theme.node.muted }}>
+                <div className="mt-4 text-center text-[11px] leading-4" style={{ color: theme.node.muted }}>
                     {t("agent.empty.offlineHint")}
                 </div>
             )}
