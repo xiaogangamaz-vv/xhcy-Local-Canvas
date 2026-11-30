@@ -2,9 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button, Tooltip } from "antd";
 import dayjs from "dayjs";
-import { Bot, Clapperboard, History, MessageSquare, PanelRightClose, PlugZap, Plus, ShoppingBag, Sparkles, Terminal } from "lucide-react";
+import { Bot, ChevronUp, Clapperboard, Cpu, History, MessageSquare, PanelRightClose, PlugZap, Plus, ShoppingBag, Sparkles, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import i18n from "@/i18n";
 import { readAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -1856,22 +1857,28 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         left={
                             runtime === "native" ? (
                                 <span className="flex min-w-0 items-center gap-1.5">
-                                    <select
-                                        aria-label={t("agent.nativeModel.label")}
-                                        value={effectiveNativeModelValue}
-                                        onChange={(event) => setNativeModelValue(event.target.value)}
-                                        className="h-7 min-w-0 w-44 max-w-[36vw] rounded-full border px-2 text-xs outline-none"
-                                        style={{ background: "transparent", color: theme.node.text, borderColor: theme.node.stroke }}
-                                    >
-                                        {nativeTextModelOptions.some((option) => option.value === effectiveNativeModelValue) ? null : <option value={effectiveNativeModelValue}>{effectiveNativeModelName}</option>}
-                                        {nativeTextModelOptions.map((option) => (
-                                            <option key={option.value} value={option.value}>
-                                                {option.name}
-                                                {visionSupportSync(option.name, option.vision).vision ? t("agent.nativeModel.visionSuffix") : ""}
-                                                {aiConfig.channels.length > 1 ? ` · ${option.channelName}` : ""}
-                                            </option>
-                                        ))}
-                                    </select>
+                                    <Select value={effectiveNativeModelValue} onValueChange={setNativeModelValue}>
+                                        <SelectTrigger
+                                            hideChevron
+                                            className="h-9 w-9 min-w-9 justify-center gap-0 rounded-full border-0 bg-transparent px-0 text-xs font-medium shadow-none hover:bg-black/5 focus:ring-0 @min-[520px]:w-auto @min-[520px]:max-w-44 @min-[520px]:justify-start @min-[520px]:gap-1.5 @min-[520px]:px-2.5 dark:bg-transparent dark:hover:bg-white/10"
+                                            style={{ color: theme.node.text }}
+                                            aria-label={t("agent.nativeModel.label")}
+                                        >
+                                            <Cpu className="size-3.5 shrink-0 opacity-70" />
+                                            <span className="hidden min-w-0 flex-1 truncate text-left @min-[520px]:inline">{effectiveNativeModelName}</span>
+                                            <ChevronUp className="hidden size-3 opacity-50 @min-[520px]:block" />
+                                        </SelectTrigger>
+                                        <SelectContent data-canvas-no-zoom position="popper" side="top" align="start" sideOffset={6} className="z-[1200] w-64 rounded-xl border border-border/70 bg-popover p-1 shadow-xl">
+                                            {nativeTextModelOptions.some((option) => option.value === effectiveNativeModelValue) ? null : <SelectItem value={effectiveNativeModelValue}>{effectiveNativeModelName}</SelectItem>}
+                                            {nativeTextModelOptions.map((option) => (
+                                                <SelectItem key={option.value} value={option.value}>
+                                                    {option.name}
+                                                    {visionSupportSync(option.name, option.vision).vision ? t("agent.nativeModel.visionSuffix") : ""}
+                                                    {aiConfig.channels.length > 1 ? ` · ${option.channelName}` : ""}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
                                     {nativeVision ? (
                                         <span className="hidden shrink-0 text-[11px] @min-[520px]:inline" style={{ color: theme.node.muted }}>
                                             {nativeVision.vision ? (nativeVision.source === "heuristic" ? t("agent.nativeModel.visionHeuristic") : t("agent.nativeModel.visionYes")) : t("agent.nativeModel.visionNo")}
