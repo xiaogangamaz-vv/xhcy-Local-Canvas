@@ -42,8 +42,11 @@ import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
+import { GenerationTaskPanel } from "@/components/canvas/generation-task-panel";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
+import { registerGenerationControls } from "@/lib/canvas/generation-controls";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
 import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -96,6 +99,16 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
 // Register built-in nodes in the shared registry once when the module loads.
 registerBuiltinNodes();
+
+function findActiveGenerationTask(nodeId: string) {
+    return useGenerationTaskStore.getState().tasks.find((task) => task.nodeId === nodeId && (task.status === "running" || task.status === "queued"));
+}
+
+function finishBoundGenerationTask(node: CanvasNodeData, patch: Partial<GenerationTaskRecord>) {
+    const taskStore = useGenerationTaskStore.getState();
+    const task = (node.metadata?.taskId ? taskStore.tasks.find((item) => item.id === node.metadata?.taskId) : undefined) || findActiveGenerationTask(node.id);
+    if (task && (task.status === "running" || task.status === "queued")) taskStore.finishTask(task.id, patch);
+}
 
 type CanvasClipboard = {
     nodes: CanvasNodeData[];
@@ -321,6 +334,8 @@ function InfiniteCanvasPage() {
             const task = await createVideoGenerationTask(config, prompt, images, { signal, videos, audios });
             if (task.provider !== "plugin") {
                 setNodes((prev) => prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoTaskId: task.id, videoTaskProvider: task.provider === "gemini" ? "gemini" : "openai", model: config.model } } : item)));
+                const activeTask = findActiveGenerationTask(nodeId);
+                if (activeTask) useGenerationTaskStore.getState().upsertTask({ id: activeTask.id, upstreamTaskId: task.id });
             }
             const video = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task, { signal }));
             setNodes((prev) => prev.map((item) => (item.id === nodeId ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra }) : item)));
@@ -364,9 +379,14 @@ function InfiniteCanvasPage() {
                             : item,
                     ),
                 );
+                finishBoundGenerationTask(node, { status: "succeeded" });
             } catch (error) {
-                if (isGenerationCanceled(error)) return;
+                if (isGenerationCanceled(error)) {
+                    finishBoundGenerationTask(node, { status: "cancelled" });
+                    return;
+                }
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                finishBoundGenerationTask(node, { status: "failed", error: errorDetails });
                 message.error(errorDetails);
                 setNodes((prev) =>
                     prev.map((item) =>
@@ -405,6 +425,12 @@ function InfiniteCanvasPage() {
         });
         setRunningNodeId((current) => (current === runningId ? null : current));
         if (!affectedNodeIds.size) return;
+        // Mark bound tasks cancelled. Stopping only detaches the local wait; for non-video media the
+        // upstream job may still run and charge, so the task record carries that honest note.
+        const taskStore = useGenerationTaskStore.getState();
+        taskStore.tasks
+            .filter((task) => (task.status === "running" || task.status === "queued") && task.nodeId && affectedNodeIds.has(task.nodeId))
+            .forEach((task) => taskStore.finishTask(task.id, { status: "cancelled", ...(task.kind !== "video" ? { error: t("canvas.generation.canceledUpstreamNote") } : {}) }));
         setNodes((prev) =>
             prev.map((node) =>
                 affectedNodeIds.has(node.id) && node.metadata?.status === NODE_STATUS_LOADING
@@ -414,8 +440,8 @@ function InfiniteCanvasPage() {
                               ...node.metadata,
                               status: NODE_STATUS_IDLE,
                               errorDetails: undefined,
-                              images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: t("common.requestCanceled") } : image)),
-                              texts: node.metadata.texts?.map((text) => (text.status === NODE_STATUS_LOADING ? { ...text, status: NODE_STATUS_ERROR, errorDetails: t("common.requestCanceled") } : text)),
+                              images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: t("canvas.generation.canceledUpstreamNote") } : image)),
+                              texts: node.metadata.texts?.map((text) => (text.status === NODE_STATUS_LOADING ? { ...text, status: NODE_STATUS_ERROR, errorDetails: t("canvas.generation.canceledUpstreamNote") } : text)),
                           },
                       }
                     : node,
@@ -2348,22 +2374,27 @@ function InfiniteCanvasPage() {
                 if (!scene) return;
                 setRunningNodeId(nodeId);
                 const controller = startGenerationRequest(nodeId, nodeId, nodeId);
-                setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)));
+                const builtinTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "image", nodeId, projectId, model: generationConfig.model, promptSummary: scene });
+                setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined, taskId: builtinTask.id, taskClientOperationId: builtinTask.clientOperationId } } : node)));
                 try {
                     const fullPrompt = (builtinPanel.promptPrefix || "") + scene;
                     const context = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, fullPrompt));
                     const refs = context.referenceImages;
                     const image = refs.length
-                        ? await requestEdit({ ...generationConfig, count: "1" }, context.prompt, refs, { signal: controller.signal }).then((items) => items[0])
-                        : await requestGeneration({ ...generationConfig, count: "1" }, context.prompt, { signal: controller.signal }).then((items) => items[0]);
+                        ? await requestEdit({ ...generationConfig, count: "1" }, context.prompt, refs, { signal: controller.signal, clientOperationId: builtinTask.clientOperationId }).then((items) => items[0])
+                        : await requestGeneration({ ...generationConfig, count: "1" }, context.prompt, { signal: controller.signal, clientOperationId: builtinTask.clientOperationId }).then((items) => items[0]);
                     const uploaded = await uploadImage(image.dataUrl, { signal: controller.signal });
                     setNodes((prev) =>
                         prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...imageMetadata(uploaded), prompt: scene, model: generationConfig.model, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)),
                     );
+                    useGenerationTaskStore.getState().finishTask(builtinTask.id, { status: "succeeded" });
                     setDialogNodeId(null);
                 } catch (error) {
-                    if (!isGenerationCanceled(error)) {
+                    if (isGenerationCanceled(error)) {
+                        useGenerationTaskStore.getState().finishTask(builtinTask.id, { status: "cancelled" });
+                    } else {
                         const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                        useGenerationTaskStore.getState().finishTask(builtinTask.id, { status: "failed", error: errorDetails });
                         message.error(errorDetails);
                         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
                     }
@@ -2394,6 +2425,13 @@ function InfiniteCanvasPage() {
                 return;
             }
             let pendingChildIds: string[] = [];
+            let activeTask: GenerationTaskRecord | null = null;
+            const finishActiveTask = (patch: Partial<GenerationTaskRecord>) => {
+                if (!activeTask) return;
+                const taskId = activeTask.id;
+                activeTask = null;
+                useGenerationTaskStore.getState().finishTask(taskId, patch);
+            };
             if (markSourceStatus) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...(node.type === CanvasNodeType.Config ? {} : { prompt }), status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)));
 
             try {
@@ -2416,6 +2454,7 @@ function InfiniteCanvasPage() {
                     const rootId = reuseImageNode ? nodeId : nanoid();
                     const imageIds = Array.from({ length: count }, () => nanoid());
                     pendingChildIds = [rootId];
+                    activeTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "image", nodeId: rootId, projectId, model: generationConfig.model, promptSummary: effectivePrompt });
                     const rootNode: CanvasNodeData = {
                         id: rootId,
                         type: CanvasNodeType.Image,
@@ -2431,6 +2470,8 @@ function InfiniteCanvasPage() {
                             status: NODE_STATUS_LOADING,
                             images: imageIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" })),
                             primaryImageId: undefined,
+                            taskId: activeTask.id,
+                            taskClientOperationId: activeTask.clientOperationId,
                             ...generationMetadata,
                         },
                     };
@@ -2482,8 +2523,8 @@ function InfiniteCanvasPage() {
                         imageIds.map(async (imageId) => {
                             try {
                                 const image = referenceImages.length
-                                    ? await requestEdit({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, { signal: controller.signal }).then((items) => items[0])
-                                    : await requestGeneration({ ...generationConfig, count: "1" }, effectivePrompt, { signal: controller.signal }).then((items) => items[0]);
+                                    ? await requestEdit({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, { signal: controller.signal, clientOperationId: activeTask?.clientOperationId }).then((items) => items[0])
+                                    : await requestGeneration({ ...generationConfig, count: "1" }, effectivePrompt, { signal: controller.signal, clientOperationId: activeTask?.clientOperationId }).then((items) => items[0]);
                                 const uploaded = await uploadImage(image.dataUrl, { signal: controller.signal });
                                 const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
                                 const item: CanvasNodeImage = { id: imageId, status: NODE_STATUS_SUCCESS, content: uploaded.url, storageKey: uploaded.storageKey, naturalWidth: uploaded.width, naturalHeight: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType };
@@ -2526,9 +2567,11 @@ function InfiniteCanvasPage() {
                     );
                     if (rootId !== nodeId) finishGenerationRequest(rootId, controller);
                     if (controller.signal.aborted) {
+                        finishActiveTask({ status: "cancelled" });
                         setNodes((prev) => prev.map((node) => (node.id === nodeId && isConfigNode && node.metadata?.status === NODE_STATUS_LOADING ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, errorDetails: undefined } } : node)));
                         return;
                     }
+                    finishActiveTask(hasSuccess ? { status: "succeeded", ...(hasFailure ? { error: firstError } : {}) } : { status: "failed", error: firstError || t("canvas.projectPage.generationFailed") });
                     if (hasFailure) {
                         message.error(hasSuccess ? t("canvas.projectPage.partialFailed") : firstError || t("canvas.projectPage.generationFailed"));
                     }
@@ -2550,6 +2593,7 @@ function InfiniteCanvasPage() {
                     const reuseVideoNode = sourceNode?.type === CanvasNodeType.Video && (overwriteExisting || isEmptyVideoNode);
                     const videoId = reuseVideoNode ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
+                    activeTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "video", nodeId: videoId, projectId, model: generationConfig.model, promptSummary: effectivePrompt });
                     const videoNode: CanvasNodeData = {
                         id: videoId,
                         type: CanvasNodeType.Video,
@@ -2568,6 +2612,8 @@ function InfiniteCanvasPage() {
                             watermark: generationConfig.videoWatermark,
                             videoMode: generationConfig.videoMode,
                             references: generationReferenceUrls(generationContext),
+                            taskId: activeTask.id,
+                            taskClientOperationId: activeTask.clientOperationId,
                         },
                     };
                     pendingChildIds = [videoId];
@@ -2588,6 +2634,10 @@ function InfiniteCanvasPage() {
                             videoMode: generationConfig.videoMode,
                             references: generationReferenceUrls(generationContext),
                         }, generationContext.referenceVideos, generationContext.referenceAudios);
+                        finishActiveTask({ status: "succeeded" });
+                    } catch (error) {
+                        finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? error.message : undefined });
+                        throw error;
                     } finally {
                         finishGenerationRequest(videoId, controller);
                     }
@@ -2600,6 +2650,7 @@ function InfiniteCanvasPage() {
                     const reuseAudioNode = sourceNode?.type === CanvasNodeType.Audio && (overwriteExisting || isEmptyAudioNode);
                     const audioId = reuseAudioNode ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
+                    activeTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "audio", nodeId: audioId, projectId, model: generationConfig.model, promptSummary: effectivePrompt });
                     const audioNode: CanvasNodeData = {
                         id: audioId,
                         type: CanvasNodeType.Audio,
@@ -2607,7 +2658,7 @@ function InfiniteCanvasPage() {
                         position: reuseAudioNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y + ((sourceNode?.height || spec.height) - spec.height) / 2 },
                         width: reuseAudioNode ? sourceNode.width : spec.width,
                         height: reuseAudioNode ? sourceNode.height : spec.height,
-                        metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, ...buildAudioGenerationMetadata(generationConfig) },
+                        metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, taskId: activeTask.id, taskClientOperationId: activeTask.clientOperationId, ...buildAudioGenerationMetadata(generationConfig) },
                     };
                     pendingChildIds = [audioId];
                     setNodes((prev) =>
@@ -2620,6 +2671,10 @@ function InfiniteCanvasPage() {
                     try {
                         const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, effectivePrompt, { signal: controller.signal }), generationConfig.audioFormat);
                         setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt: effectivePrompt, ...buildAudioGenerationMetadata(generationConfig) } } : node)));
+                        finishActiveTask({ status: "succeeded" });
+                    } catch (error) {
+                        finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? error.message : undefined });
+                        throw error;
                     } finally {
                         finishGenerationRequest(audioId, controller);
                     }
@@ -2635,6 +2690,7 @@ function InfiniteCanvasPage() {
                 const reuseTextNode = sourceNode?.type === CanvasNodeType.Text && (overwriteExisting || isEmptyTextNode);
                 const rootId = reuseTextNode ? nodeId : nanoid();
                 const textIds = Array.from({ length: textCount }, () => nanoid());
+                activeTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "text", nodeId: rootId, projectId, model: generationConfig.model, promptSummary: effectivePrompt });
                 const rootNode: CanvasNodeData = {
                     id: rootId,
                     type: CanvasNodeType.Text,
@@ -2651,6 +2707,8 @@ function InfiniteCanvasPage() {
                         textCount,
                         texts: textIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "" })),
                         primaryTextId: textIds[0],
+                        taskId: activeTask.id,
+                        taskClientOperationId: activeTask.clientOperationId,
                     },
                 };
                 pendingChildIds = [rootId];
@@ -2716,10 +2774,14 @@ function InfiniteCanvasPage() {
                     }),
                 );
                 if (rootId !== nodeId) finishGenerationRequest(rootId, controller);
-                if (controller.signal.aborted) return;
+                if (controller.signal.aborted) {
+                    finishActiveTask({ status: "cancelled" });
+                    return;
+                }
                 const completedTexts = results.flatMap((item) => (item?.status === NODE_STATUS_SUCCESS ? [item] : []));
                 const failedTexts = results.filter((item) => item?.status === NODE_STATUS_ERROR);
                 const firstText = completedTexts[0];
+                finishActiveTask(firstText ? { status: "succeeded", ...(failedTexts.length ? { error: failedTexts[0]?.errorDetails } : {}) } : { status: "failed", error: failedTexts[0]?.errorDetails || t("canvas.projectPage.generationFailed") });
                 if (completedTexts.length <= 1) setExpandedBatchNodeIds((current) => new Set([...current].filter((id) => id !== rootId)));
                 if (failedTexts.length) message.error(firstText ? t("canvas.projectPage.partialTextFailed") : failedTexts[0]?.errorDetails || t("canvas.projectPage.generationFailed"));
                 setNodes((prev) =>
@@ -2742,8 +2804,12 @@ function InfiniteCanvasPage() {
                     }),
                 );
             } catch (error) {
-                if (isGenerationCanceled(error)) return;
+                if (isGenerationCanceled(error)) {
+                    finishActiveTask({ status: "cancelled" });
+                    return;
+                }
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                finishActiveTask({ status: "failed", error: errorDetails });
                 message.error(errorDetails);
                 setNodes((prev) =>
                     prev.map((node) =>
@@ -2815,13 +2881,26 @@ function InfiniteCanvasPage() {
             }
             const retryImages = retryReferenceImages || [];
 
+            // Retries chain onto the node's previous task record (same attempt group) instead of
+            // starting an untracked new submission.
+            const retryKind = node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image";
+            const retryTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: retryKind, retryOf: node.metadata?.taskId, nodeId: node.id, projectId, model: generationConfig.model, promptSummary: prompt });
+            let retryTaskFinished = false;
+            const finishRetryTask = (patch: Partial<GenerationTaskRecord>) => {
+                if (retryTaskFinished) return;
+                retryTaskFinished = true;
+                useGenerationTaskStore.getState().finishTask(retryTask.id, patch);
+            };
             setRunningNodeId(node.id);
-            setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined, images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image)) } } : item)));
+            setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined, taskId: retryTask.id, taskClientOperationId: retryTask.clientOperationId, images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image)) } } : item)));
             const controller = startGenerationRequest(node.id, sourceNode.id, node.id);
 
             try {
                 if (node.type === CanvasNodeType.Text) {
-                    if (!context) return;
+                    if (!context) {
+                        finishRetryTask({ status: "failed", error: t("canvas.projectPage.generationFailed") });
+                        return;
+                    }
                     let streamed = "";
                     const answer = await requestImageQuestion(
                         generationConfig,
@@ -2833,6 +2912,7 @@ function InfiniteCanvasPage() {
                         { signal: controller.signal },
                     );
                     setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: answer || streamed, prompt, status: NODE_STATUS_SUCCESS } } : item)));
+                    finishRetryTask({ status: "succeeded" });
                     return;
                 }
                 if (node.type === CanvasNodeType.Video) {
@@ -2844,17 +2924,19 @@ function InfiniteCanvasPage() {
                         watermark: generationConfig.videoWatermark,
                         videoMode: generationConfig.videoMode,
                     }, context?.referenceVideos || [], context?.referenceAudios || []);
+                    finishRetryTask({ status: "succeeded" });
                     return;
                 }
                 if (node.type === CanvasNodeType.Audio) {
                     const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, prompt, { signal: controller.signal }), generationConfig.audioFormat);
                     setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, ...audioMetadata(audio), prompt, ...buildAudioGenerationMetadata(generationConfig) } } : item)));
+                    finishRetryTask({ status: "succeeded" });
                     return;
                 }
 
                 const image = useReferenceImages
-                    ? await requestEdit(generationConfig, prompt, retryImages, { signal: controller.signal }).then((items) => items[0])
-                    : await requestGeneration(generationConfig, prompt, { signal: controller.signal }).then((items) => items[0]);
+                    ? await requestEdit(generationConfig, prompt, retryImages, { signal: controller.signal, clientOperationId: retryTask.clientOperationId }).then((items) => items[0])
+                    : await requestGeneration(generationConfig, prompt, { signal: controller.signal, clientOperationId: retryTask.clientOperationId }).then((items) => items[0]);
                 const uploadedImage = await uploadImage(image.dataUrl, { signal: controller.signal });
                 const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
                 const retryImage: CanvasNodeImage = {
@@ -2899,9 +2981,14 @@ function InfiniteCanvasPage() {
                         };
                     }),
                 );
+                finishRetryTask({ status: "succeeded" });
             } catch (error) {
-                if (isGenerationCanceled(error)) return;
+                if (isGenerationCanceled(error)) {
+                    finishRetryTask({ status: "cancelled" });
+                    return;
+                }
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                finishRetryTask({ status: "failed", error: errorDetails });
                 message.error(errorDetails);
                 setNodes((prev) =>
                     prev.map((item) =>
@@ -2926,6 +3013,26 @@ function InfiniteCanvasPage() {
         },
         [completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, pollVideoNodeTask, startGenerationRequest, t],
     );
+
+    // Expose cancel/retry to the generation task center overlay while this page is mounted.
+    useEffect(() => {
+        registerGenerationControls({
+            cancel: (taskId) => {
+                const task = useGenerationTaskStore.getState().tasks.find((item) => item.id === taskId);
+                if (!task?.nodeId) return;
+                const runningIds = new Set<string>();
+                generationRequestsRef.current.forEach((request) => {
+                    if (request.targetNodeId === task.nodeId || request.originNodeId === task.nodeId) runningIds.add(request.runningNodeId);
+                });
+                runningIds.forEach((runningId) => stopGenerationByRunningId(runningId));
+            },
+            retry: (task) => {
+                const node = task.nodeId ? nodesRef.current.find((item) => item.id === task.nodeId) : undefined;
+                if (node) void handleRetryNode(node);
+            },
+        });
+        return () => registerGenerationControls(null);
+    }, [handleRetryNode, stopGenerationByRunningId]);
 
     const deleteBatchImage = useCallback((nodeId: string, imageId: string) => {
         const node = nodesRef.current.find((item) => item.id === nodeId);
@@ -3396,6 +3503,7 @@ function InfiniteCanvasPage() {
                 {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
 
                 <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} />
+                <GenerationTaskPanel onFocusNode={focusNode} />
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu

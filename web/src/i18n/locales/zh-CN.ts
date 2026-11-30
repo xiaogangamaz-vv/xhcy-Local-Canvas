@@ -265,6 +265,12 @@ export default {
         jianying: {
             entry: "导出剪映草稿", title: "导出剪映草稿", defaultName: "剪映草稿", nameLabel: "草稿名", namePlaceholder: "输入草稿名", loading: "正在整理片段…", clipsTitle: "片段（{{count}}）", orderHint: "按列表顺序首尾相接，可调整或移除", duration: "{{seconds}} 秒", resolution: "{{width}} × {{height}}", moveUp: "上移", moveDown: "下移", remove: "移除", noClips: "所选节点里没有可导出的视频片段", skippedTitle: "已跳过 {{count}} 个节点", export: "导出草稿", success: "已导出剪映草稿，共 {{count}} 个片段", partialSuccess: "已导出 {{count}} 个片段，以下片段素材缺失被剔除：{{titles}}", failed: "导出失败：{{error}}",
         },
+        generationTask: {
+            title: "生成任务", collapse: "收起任务列表", expand: "展开任务列表", activeCount: "{{count}} 个进行中",
+            statusQueued: "排队中", statusRunning: "生成中", statusFailed: "生成失败", statusCancelled: "已取消",
+            elapsed: "已耗时 {{seconds}} 秒", elapsedMinutes: "已耗时 {{minutes}} 分 {{seconds}} 秒",
+            unknownWarning: "结果未取回，可能已扣费", locate: "定位", cancel: "取消", retry: "重试",
+        },
         createMenu: {
             fromNode: "引用该节点生成", close: "关闭", text: "文本生成", textDescription: "脚本、广告词、品牌文案", image: "图片生成", video: "视频生成", audio: "音频参考", config: "配置节点", configDescription: "模型、尺寸、数量和输入顺序", select: "选择节点",
         },
@@ -301,7 +307,7 @@ export default {
         references: { title: "参考内容", select: "从画布选择参考节点", disconnect: "断开参考连接", empty: "暂无内容", selecting: "正在添加参考", choose: "选择", selectingHint: "从画布选择参考 · ESC 返回输入框" },
         composer: { title: "组装提示词", description: "@ 引用已连接资产，发送前按当前连接重新编号", placeholder: "输入提示词，按 @ 引用连接的图片、文本或组", imagePreview: "引用图片预览", resources: { image: "图片{{index}}", video: "视频{{index}}", audio: "音频{{index}}", text: "文本{{index}}", group: "组{{index}}" } },
         controls: { ratio: "比例", duplicate: "复制", delete: "删除", images: "{{count}} 张", texts: "{{count}} 条", generations: "{{count}} 次", reasoning: "推理" },
-        generation: { interrupted: "页面刷新后生成已中断，请重新生成。", front: "正面视角", rotateRight: "向右旋转 {{angle}} 度", rotateLeft: "向左旋转 {{angle}} 度", level: "水平视角", topDown: "俯视 {{angle}} 度", lowAngle: "仰视 {{angle}} 度", angleLabel: "AI 多角度：{{horizontal}}，{{pitch}}，镜头距离 {{distance}}，{{lens}}镜头", anglePrompt: "基于参考图重新生成同一主体的新视角，保持主体、颜色、材质和画面风格一致，不要只做透视变形。{{angle}}。" },
+        generation: { interrupted: "页面刷新后生成已中断，请重新生成。", interruptedUnknown: "页面刷新导致生成结果未取回，上游可能已生成并扣费；重新生成会产生新的一笔费用。", canceledUpstreamNote: "已停止等待，上游可能仍在处理并计费。", retryUnknownTitle: "上一笔生成结果未确认", retryUnknownContent: "上一笔生成可能已被上游受理并扣费，只是结果没有取回。继续重新生成将产生新的一笔费用，确定要继续吗？", front: "正面视角", rotateRight: "向右旋转 {{angle}} 度", rotateLeft: "向左旋转 {{angle}} 度", level: "水平视角", topDown: "俯视 {{angle}} 度", lowAngle: "仰视 {{angle}} 度", angleLabel: "AI 多角度：{{horizontal}}，{{pitch}}，镜头距离 {{distance}}，{{lens}}镜头", anglePrompt: "基于参考图重新生成同一主体的新视角，保持主体、颜色、材质和画面风格一致，不要只做透视变形。{{angle}}。" },
         agentOps: { add_node: "新增节点", update_node: "更新节点", delete_node: "删除节点", delete_connections: "删除连线", connect_nodes: "连接", set_viewport: "调整视图", select_nodes: "选择节点", run_generation: "触发生成" },
         pluginErrors: { invalidExport: "插件未导出有效对象", missingFields: "插件缺少 id 或 nodes", downloadFailed: "下载失败 (HTTP {{status}})", registryFailed: "获取官方插件列表失败 (HTTP {{status}})" },
         shortcut: {

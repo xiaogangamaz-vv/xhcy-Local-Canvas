@@ -1,0 +1,145 @@
+import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
+
+import { nanoid } from "nanoid";
+import { localForageStorage } from "@/lib/localforage-storage";
+
+// Unified generation task records for canvas generations, workbench dispatches, and Agent-triggered runs.
+// The task center overlay and the Agent's generation_get_status tool both read from this store.
+// Records are newest-first; only the most recent MAX_TASKS entries are kept.
+
+export type GenerationTaskSource = "canvas" | "image-workbench" | "video-workbench" | "agent";
+export type GenerationTaskKind = "text" | "image" | "video" | "audio";
+export type GenerationTaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "submission_unknown";
+
+export type GenerationTaskRecord = {
+    id: string;
+    clientOperationId: string;
+    retryOf?: string;
+    attemptGroupId: string;
+    source: GenerationTaskSource;
+    kind: GenerationTaskKind;
+    status: GenerationTaskStatus;
+    nodeId?: string;
+    projectId?: string;
+    upstreamTaskId?: string;
+    model?: string;
+    promptSummary?: string;
+    error?: string;
+    errorCode?: string;
+    // Workbench runs report per-batch outcome counts; canvas runs leave these unset.
+    successCount?: number;
+    failCount?: number;
+    createdAt: string;
+    updatedAt: string;
+    finishedAt?: string;
+};
+
+export type StartTaskInput = {
+    source: GenerationTaskSource;
+    kind: GenerationTaskKind;
+    retryOf?: string;
+    nodeId?: string;
+    projectId?: string;
+    upstreamTaskId?: string;
+    model?: string;
+    promptSummary?: string;
+    status?: GenerationTaskStatus;
+};
+
+type GenerationTaskStore = {
+    tasks: GenerationTaskRecord[];
+    upsertTask: (record: Partial<GenerationTaskRecord> & { id: string }) => void;
+    startTask: (input: StartTaskInput) => GenerationTaskRecord;
+    finishTask: (id: string, patch: Partial<GenerationTaskRecord>) => void;
+    clearFinished: () => void;
+};
+
+const GENERATION_TASK_STORE_KEY = "xhcy-canvas:generation_task_store";
+const MAX_TASKS = 200;
+const TERMINAL_STATUSES: GenerationTaskStatus[] = ["succeeded", "failed", "cancelled", "submission_unknown"];
+
+export function isGenerationTaskTerminal(status: GenerationTaskStatus) {
+    return TERMINAL_STATUSES.includes(status);
+}
+
+// Same truncation precedent as the compactPrompt helper in agent-site-tools.
+function compactPromptSummary(prompt?: string) {
+    const value = typeof prompt === "string" ? prompt.trim() : "";
+    return value ? `${value.slice(0, 200)}${value.length > 200 ? "..." : ""}` : undefined;
+}
+
+function trimTasks(tasks: GenerationTaskRecord[]) {
+    return tasks.length > MAX_TASKS ? tasks.slice(0, MAX_TASKS) : tasks;
+}
+
+export const useGenerationTaskStore = create<GenerationTaskStore>()(
+    persist(
+        (set, get) => ({
+            tasks: [],
+            upsertTask: (record) =>
+                set((state) => {
+                    const now = new Date().toISOString();
+                    const existing = state.tasks.find((task) => task.id === record.id);
+                    if (!existing) {
+                        const created: GenerationTaskRecord = {
+                            clientOperationId: nanoid(),
+                            attemptGroupId: nanoid(),
+                            source: "canvas",
+                            kind: "image",
+                            status: "running",
+                            createdAt: now,
+                            ...record,
+                            updatedAt: now,
+                        };
+                        return { tasks: trimTasks([created, ...state.tasks]) };
+                    }
+                    return { tasks: state.tasks.map((task) => (task.id === record.id ? { ...task, ...record, updatedAt: now } : task)) };
+                }),
+            startTask: (input) => {
+                const now = new Date().toISOString();
+                const previous = input.retryOf ? get().tasks.find((task) => task.id === input.retryOf) : undefined;
+                const record: GenerationTaskRecord = {
+                    id: nanoid(),
+                    clientOperationId: nanoid(),
+                    ...(input.retryOf ? { retryOf: input.retryOf } : {}),
+                    // Retries stay in the same attempt group as the task they retry.
+                    attemptGroupId: previous?.attemptGroupId ?? nanoid(),
+                    source: input.source,
+                    kind: input.kind,
+                    status: input.status ?? "running",
+                    nodeId: input.nodeId,
+                    projectId: input.projectId,
+                    upstreamTaskId: input.upstreamTaskId,
+                    model: input.model,
+                    promptSummary: compactPromptSummary(input.promptSummary),
+                    createdAt: now,
+                    updatedAt: now,
+                };
+                set((state) => ({ tasks: trimTasks([record, ...state.tasks]) }));
+                return record;
+            },
+            finishTask: (id, patch) =>
+                set((state) => ({
+                    tasks: state.tasks.map((task) => {
+                        if (task.id !== id) return task;
+                        const now = new Date().toISOString();
+                        const status = patch.status ?? task.status;
+                        return {
+                            ...task,
+                            ...patch,
+                            status,
+                            updatedAt: now,
+                            finishedAt: patch.finishedAt ?? (isGenerationTaskTerminal(status) ? task.finishedAt ?? now : task.finishedAt),
+                        };
+                    }),
+                })),
+            clearFinished: () => set((state) => ({ tasks: state.tasks.filter((task) => !isGenerationTaskTerminal(task.status)) })),
+        }),
+        {
+            name: GENERATION_TASK_STORE_KEY,
+            storage: createJSONStorage(() => localForageStorage),
+            partialize: (state) => ({ tasks: state.tasks }),
+        },
+    ),
+);

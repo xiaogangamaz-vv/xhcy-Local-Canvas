@@ -1,3 +1,5 @@
+import type { StoryboardMirror } from "@/lib/canvas/storyboard-mirror";
+
 export type Position = {
     x: number;
     y: number;
@@ -84,6 +86,11 @@ export type CanvasNodeMetadata = {
     durationMs?: number;
     videoTaskId?: string;
     videoTaskProvider?: "openai" | "gemini";
+    // Bound generation task record in use-generation-task-store (local record id + client operation id).
+    taskId?: string;
+    taskClientOperationId?: string;
+    // Structured storyboard progress mirror on storyboard table nodes; see storyboard-mirror.ts.
+    storyboard?: StoryboardMirror;
     groupId?: string;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
 };

@@ -1,4 +1,5 @@
 import { defaultConfig, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
+import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import i18n from "@/i18n";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { resolveMediaUrl } from "@/services/file-storage";
@@ -128,22 +129,36 @@ export function hasResumableVideoTask(node: CanvasNodeData) {
 }
 
 export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
-    return nodes.map((node) =>
-        node.metadata?.status === "loading"
-            ? hasResumableVideoTask(node)
-                ? node
-                : {
-                      ...node,
-                      metadata: {
-                          ...node.metadata,
-                          status: "error" as const,
-                          errorDetails: i18n.t("canvas.generation.interrupted"),
-                          images: node.metadata.images?.map((image) => (image.status === "loading" ? { ...image, status: "error" as const, errorDetails: i18n.t("canvas.generation.interrupted") } : image)),
-                          texts: node.metadata.texts?.map((text) => (text.status === "loading" ? { ...text, status: "error" as const, errorDetails: i18n.t("canvas.generation.interrupted") } : text)),
-                      },
-                  }
-            : node,
-    );
+    const taskStore = useGenerationTaskStore.getState();
+    return nodes.map((node) => {
+        if (node.metadata?.status !== "loading") return node;
+        if (hasResumableVideoTask(node)) return node;
+        const task = node.metadata?.taskId ? taskStore.tasks.find((item) => item.id === node.metadata?.taskId) : undefined;
+        if (task?.upstreamTaskId && node.type === CanvasNodeType.Video && !node.metadata?.content) {
+            // The task record kept the upstream id even if the node metadata lost it; restore it so
+            // the existing video resume polling picks this node up with unchanged behavior.
+            return { ...node, metadata: { ...node.metadata, videoTaskId: task.upstreamTaskId } };
+        }
+        // Synchronous generations (image/text/audio) have no upstream id to resume from: the result
+        // is lost with the page, but the provider may already have charged. Say so honestly and mark
+        // the bound task submission_unknown instead of a plain failure.
+        const kind = node.metadata?.generationMode || (node.type === CanvasNodeType.Image ? "image" : node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Audio ? "audio" : node.type === CanvasNodeType.Video ? "video" : undefined);
+        const isSyncKind = kind === "image" || kind === "text" || kind === "audio";
+        const errorDetails = i18n.t(isSyncKind ? "canvas.generation.interruptedUnknown" : "canvas.generation.interrupted");
+        if (task && (task.status === "running" || task.status === "queued")) {
+            taskStore.finishTask(task.id, isSyncKind ? { status: "submission_unknown", error: errorDetails } : { status: "failed", error: errorDetails });
+        }
+        return {
+            ...node,
+            metadata: {
+                ...node.metadata,
+                status: "error" as const,
+                errorDetails,
+                images: node.metadata.images?.map((image) => (image.status === "loading" ? { ...image, status: "error" as const, errorDetails } : image)),
+                texts: node.metadata.texts?.map((text) => (text.status === "loading" ? { ...text, status: "error" as const, errorDetails } : text)),
+            },
+        };
+    });
 }
 
 export function isGenerationCanceled(error: unknown) {

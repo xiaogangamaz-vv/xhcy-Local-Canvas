@@ -10,6 +10,7 @@ import { clampVideoSeconds } from "@/lib/media-size";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { modelOptionLabel, modelOptionName, normalizeModelOptionValue, selectableModelsByCapability, useConfigStore } from "@/stores/use-config-store";
+import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 
 // Execute site-level Agent tools in the browser, including canvas lists, workbench generation, prompt search, and asset operations.
@@ -51,8 +52,8 @@ export const SITE_TOOL_LABELS: Record<SiteToolName, string> = {
 
 type SiteToolInput = Record<string, unknown>;
 type SiteToolContext = { canvasSnapshot?: CanvasAgentSnapshot | null };
-type GenerationStatus = "idle" | "queued" | "running" | "succeeded" | "failed";
-type GenerationStatusItem = { id: string; source: "canvas" | "image" | "video"; status: GenerationStatus; kind?: string; title?: string; prompt?: string; projectId?: string; createdAt?: string; updatedAt?: string; successCount?: number; failCount?: number; error?: string };
+type GenerationStatus = "idle" | "queued" | "running" | "succeeded" | "failed" | "cancelled" | "submission_unknown";
+type GenerationStatusItem = { id: string; source: "canvas" | "image" | "video"; status: GenerationStatus; kind?: string; title?: string; prompt?: string; projectId?: string; createdAt?: string; updatedAt?: string; successCount?: number; failCount?: number; error?: string; nodeId?: string; clientOperationId?: string; retryOf?: string; attemptGroupId?: string; upstreamTaskId?: string; model?: string };
 
 export async function runSiteTool(name: SiteToolName, input: SiteToolInput, navigate: NavigateFunction, context: SiteToolContext = {}): Promise<unknown> {
     switch (name) {
@@ -85,11 +86,44 @@ function getGenerationStatus(input: SiteToolInput, canvasSnapshot?: CanvasAgentS
     const nodeIds = new Set(Array.isArray(input.nodeIds) ? input.nodeIds.filter((id): id is string => typeof id === "string") : []);
     const limit = Math.max(1, Math.min(100, Math.floor(Number(input.limit)) || 20));
     const tasks: GenerationStatusItem[] = [];
-    const includeCanvas = (scope === "all" || scope === "canvas") && (!taskId || nodeIds.size > 0);
-    const includeWorkbench = !nodeIds.size || Boolean(taskId);
 
+    // Primary source: the unified generation task store (canvas, workbench, and Agent runs).
+    const records = useGenerationTaskStore.getState().tasks;
+    const recordIds = new Set(records.map((record) => record.id));
+    const recordNodeIds = new Set(records.map((record) => record.nodeId).filter((id): id is string => Boolean(id)));
+    records.forEach((record) => {
+        if (scope === "canvas" && record.source !== "canvas" && record.source !== "agent") return;
+        if (scope === "image" && record.kind !== "image") return;
+        if (scope === "video" && record.kind !== "video") return;
+        if (taskId && record.id !== taskId && record.nodeId !== taskId) return;
+        if (nodeIds.size && (!record.nodeId || !nodeIds.has(record.nodeId))) return;
+        tasks.push({
+            id: record.id,
+            source: record.source === "image-workbench" ? "image" : record.source === "video-workbench" ? "video" : "canvas",
+            status: record.status,
+            kind: record.kind,
+            prompt: record.promptSummary,
+            projectId: record.projectId,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt,
+            successCount: record.successCount,
+            failCount: record.failCount,
+            error: record.error,
+            nodeId: record.nodeId,
+            clientOperationId: record.clientOperationId,
+            retryOf: record.retryOf,
+            attemptGroupId: record.attemptGroupId,
+            upstreamTaskId: record.upstreamTaskId,
+            model: record.model,
+        });
+    });
+
+    // Fallback merge: scan canvas nodes for generations that predate the task store (no bound record).
+    const includeCanvas = (scope === "all" || scope === "canvas") && (!taskId || nodeIds.size > 0);
     if (includeCanvas && canvasSnapshot) {
         canvasSnapshot.nodes.forEach((node) => {
+            if (recordNodeIds.has(node.id)) return;
+            if (node.metadata?.taskId && recordIds.has(node.metadata.taskId)) return;
             const status = normalizeCanvasGenerationStatus(node.metadata?.status);
             if (!status || (nodeIds.size && !nodeIds.has(node.id))) return;
             const metadata = node.metadata || {};
@@ -98,16 +132,8 @@ function getGenerationStatus(input: SiteToolInput, canvasSnapshot?: CanvasAgentS
         });
     }
 
-    if (includeWorkbench) {
-        useWorkbenchAgentStore.getState().tasks.forEach((task) => {
-            if ((scope === "image" || scope === "video") && task.kind !== scope) return;
-            if (scope === "canvas" || (taskId && task.id !== taskId)) return;
-            tasks.push({ ...task, source: task.kind, prompt: compactPrompt(task.prompt) });
-        });
-    }
-
     tasks.sort((a, b) => generationStatusOrder(a.status) - generationStatusOrder(b.status) || (b.updatedAt || "").localeCompare(a.updatedAt || ""));
-    const summary: Record<GenerationStatus, number> = { idle: 0, queued: 0, running: 0, succeeded: 0, failed: 0 };
+    const summary: Record<GenerationStatus, number> = { idle: 0, queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, submission_unknown: 0 };
     tasks.forEach((task) => (summary[task.status] += 1));
     return { total: tasks.length, summary, tasks: tasks.slice(0, limit) };
 }

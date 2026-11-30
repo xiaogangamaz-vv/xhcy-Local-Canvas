@@ -1,8 +1,12 @@
 import { create } from "zustand";
 
+import { useGenerationTaskStore, type GenerationTaskStatus } from "@/stores/use-generation-task-store";
+
 // The Agent panel dispatches commands through this store to set workbench prompts and optionally start generation.
 // The panel writes model, quality, size, count, and other options to use-config-store, which workbench pages read directly.
 // Prompt and run are sent here; pages identify new commands by nonce and call clear after consuming them.
+// Task records live in use-generation-task-store so the task center and generation_get_status share one source;
+// this store only keeps the command channel and forwards task updates to that store.
 
 export type WorkbenchCommand = {
     nonce: number;
@@ -11,13 +15,8 @@ export type WorkbenchCommand = {
     run: boolean;
 };
 
-export type WorkbenchGenerationTask = {
-    id: string;
-    kind: "image" | "video";
-    status: "queued" | "running" | "succeeded" | "failed";
-    prompt?: string;
-    createdAt: string;
-    updatedAt: string;
+export type WorkbenchTaskPatch = {
+    status?: Extract<GenerationTaskStatus, "queued" | "running" | "succeeded" | "failed">;
     successCount?: number;
     failCount?: number;
     error?: string;
@@ -26,10 +25,9 @@ export type WorkbenchGenerationTask = {
 type WorkbenchAgentStore = {
     imageCommand: WorkbenchCommand | null;
     videoCommand: WorkbenchCommand | null;
-    tasks: WorkbenchGenerationTask[];
     dispatchImage: (command: Omit<WorkbenchCommand, "nonce" | "taskId">) => string | undefined;
     dispatchVideo: (command: Omit<WorkbenchCommand, "nonce" | "taskId">) => string | undefined;
-    updateTask: (id: string, patch: Partial<Pick<WorkbenchGenerationTask, "status" | "successCount" | "failCount" | "error">>) => void;
+    updateTask: (id: string, patch: WorkbenchTaskPatch) => void;
     clearImageCommand: () => void;
     clearVideoCommand: () => void;
 };
@@ -40,25 +38,24 @@ const nextNonce = () => (nonce += 1);
 export const useWorkbenchAgentStore = create<WorkbenchAgentStore>((set) => ({
     imageCommand: null,
     videoCommand: null,
-    tasks: [],
     dispatchImage: (command) => {
         const commandNonce = nextNonce();
-        const task = command.run ? createTask("image", commandNonce, command.prompt) : undefined;
-        set((state) => ({ imageCommand: { ...command, nonce: commandNonce, taskId: task?.id }, tasks: task ? [task, ...state.tasks].slice(0, 30) : state.tasks }));
+        const task = command.run ? useGenerationTaskStore.getState().startTask({ source: "image-workbench", kind: "image", promptSummary: command.prompt, status: "queued" }) : undefined;
+        set({ imageCommand: { ...command, nonce: commandNonce, taskId: task?.id } });
         return task?.id;
     },
     dispatchVideo: (command) => {
         const commandNonce = nextNonce();
-        const task = command.run ? createTask("video", commandNonce, command.prompt) : undefined;
-        set((state) => ({ videoCommand: { ...command, nonce: commandNonce, taskId: task?.id }, tasks: task ? [task, ...state.tasks].slice(0, 30) : state.tasks }));
+        const task = command.run ? useGenerationTaskStore.getState().startTask({ source: "video-workbench", kind: "video", promptSummary: command.prompt, status: "queued" }) : undefined;
+        set({ videoCommand: { ...command, nonce: commandNonce, taskId: task?.id } });
         return task?.id;
     },
-    updateTask: (id, patch) => set((state) => ({ tasks: state.tasks.map((task) => (task.id === id ? { ...task, ...patch, updatedAt: new Date().toISOString() } : task)) })),
+    updateTask: (id, patch) => {
+        const taskStore = useGenerationTaskStore.getState();
+        const { status, ...rest } = patch;
+        if (status === "succeeded" || status === "failed") taskStore.finishTask(id, { status, ...rest });
+        else taskStore.upsertTask({ id, ...(status ? { status } : {}), ...rest });
+    },
     clearImageCommand: () => set({ imageCommand: null }),
     clearVideoCommand: () => set({ videoCommand: null }),
 }));
-
-function createTask(kind: "image" | "video", commandNonce: number, prompt?: string): WorkbenchGenerationTask {
-    const now = new Date().toISOString();
-    return { id: `${kind}-${commandNonce}`, kind, status: "queued", prompt, createdAt: now, updatedAt: now };
-}
