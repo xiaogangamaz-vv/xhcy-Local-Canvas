@@ -5,50 +5,50 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* 阿里巴巴普惠体 3.0（阿里官方全社会免费商用）：优先用本机已安装的字体，
-   其次加载 public/fonts/ 下自备的字体文件（放置方法见 public/fonts/README.md），
-   都没有时回退到系统黑体，保证离线可用。 */
+/* 思源黑体简体中文（Adobe Source Han Sans SC，SIL OFL 1.1 免费商用）：优先用本机已安装的字体，
+   其次加载 public/fonts/ 下自备的 woff2 字体文件（放置方法见 public/fonts/README.md），
+   都没有时按多层降级字体栈回退到系统黑体，保证离线可用。 */
 @font-face {
-    font-family: "Alibaba PuHuiTi 3.0";
+    font-family: "Source Han Sans SC";
     src:
-        local("Alibaba PuHuiTi 3.0"),
-        local("AlibabaPuHuiTi 3.0"),
-        local("Alibaba PuHuiTi"),
-        url("/fonts/AlibabaPuHuiTi-3.0-Regular.woff2") format("woff2"),
-        url("/fonts/AlibabaPuHuiTi-3.0-Regular.ttf") format("truetype");
+        local("Source Han Sans SC"),
+        local("SourceHanSansSC"),
+        url("/fonts/SourceHanSansSC-Regular.woff2") format("woff2");
     font-weight: 400;
     font-style: normal;
     font-display: swap;
 }
 
+/* 中粗 500：界面字阶里分组标题、chip 与开关用 500 字重，缺了它浏览器会拿 400/700 硬凑。 */
 @font-face {
-    font-family: "Alibaba PuHuiTi 3.0";
+    font-family: "Source Han Sans SC";
     src:
-        local("Alibaba PuHuiTi 3.0 Medium"),
-        local("AlibabaPuHuiTi 3.0 Medium"),
-        local("Alibaba PuHuiTi Medium"),
-        url("/fonts/AlibabaPuHuiTi-3.0-Medium.woff2") format("woff2"),
-        url("/fonts/AlibabaPuHuiTi-3.0-Medium.ttf") format("truetype");
+        local("Source Han Sans SC Medium"),
+        local("SourceHanSansSC-Medium"),
+        url("/fonts/SourceHanSansSC-Medium.woff2") format("woff2");
     font-weight: 500;
     font-style: normal;
     font-display: swap;
 }
 
 @font-face {
-    font-family: "Alibaba PuHuiTi 3.0";
+    font-family: "Source Han Sans SC";
     src:
-        local("Alibaba PuHuiTi 3.0 Bold"),
-        local("AlibabaPuHuiTi 3.0 Bold"),
-        local("Alibaba PuHuiTi Bold"),
-        url("/fonts/AlibabaPuHuiTi-3.0-Bold.woff2") format("woff2"),
-        url("/fonts/AlibabaPuHuiTi-3.0-Bold.ttf") format("truetype");
+        local("Source Han Sans SC Bold"),
+        local("SourceHanSansSC-Bold"),
+        url("/fonts/SourceHanSansSC-Bold.woff2") format("woff2");
     font-weight: 700;
     font-style: normal;
     font-display: swap;
 }
 
 :root {
-    --font-sans: "Alibaba PuHuiTi 3.0", "Alibaba PuHuiTi", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", ui-sans-serif, system-ui, sans-serif;
+    --font-sans: "Source Han Sans SC", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+/* 全局应用字体，与 --font-sans 同一条降级字体栈。 */
+body {
+    font-family: "Source Han Sans SC", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 @theme inline {
