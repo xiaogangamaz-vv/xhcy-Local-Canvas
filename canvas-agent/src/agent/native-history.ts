@@ -11,11 +11,11 @@ export type NativeToolCall = { id: string; type: "function"; function: { name: s
 /** 原生模式用户消息的多模态内容部分。 */
 export type NativeContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 
-/** 原生模式的对话消息（OpenAI 兼容形状）。 */
+/** 原生模式的对话消息（OpenAI 兼容形状）。assistant 的 failed 标记只用于落盘：表示这条是失败回合的占位条目（正文是写给模型与用户看的失败说明），组装模型上下文时必须经 toModelContextMessages 剔除标记，不把存储层字段发给上游。 */
 export type NativeMessage =
     | { role: "system"; content: string }
     | { role: "user"; content: string | NativeContentPart[] }
-    | { role: "assistant"; content: string | null; tool_calls?: NativeToolCall[] }
+    | { role: "assistant"; content: string | null; tool_calls?: NativeToolCall[]; failed?: boolean }
     | { role: "tool"; tool_call_id: string; content: string };
 
 /** 历史文件格式版本；与 Agent 通信协议版本独立管理，升级时先备份再迁移。v2 起会话记录带 model 与 summary 字段。 */
@@ -272,6 +272,23 @@ export function conversationTitle(messages: NativeMessage[]): string {
         if (title) return title;
     }
     return "未命名会话";
+}
+
+/**
+ * 把落盘历史转成可直接发给模型的消息：失败回合的占位 assistant 条目（带 failed 标记）替换为去掉标记的普通条目，
+ * 占位正文（失败说明）保留——既不把存储层字段发给上游，也维持 user/assistant 交替、不出现连续两条 user 消息；
+ * 占位正文为空时整条跳过。其余消息原样透传。
+ */
+export function toModelContextMessages(messages: NativeMessage[]): NativeMessage[] {
+    const context: NativeMessage[] = [];
+    for (const message of messages) {
+        if (message.role === "assistant" && message.failed) {
+            if (typeof message.content === "string" && message.content) context.push({ role: "assistant", content: message.content });
+            continue;
+        }
+        context.push(message);
+    }
+    return context;
 }
 
 /** 面板恢复展示用的一条消息：只保留用户/助手文本与工具调用摘要，原始工具结果不展示。 */

@@ -545,6 +545,15 @@ export function upsertAgentMessage(messages: AgentChatItem[], item: AgentChatIte
     return messages.map((message, itemIndex) => itemIndex === index ? next : message);
 }
 
+/**
+ * 写入回合失败说明：错误条在同一会话里共用一个 id（同回合重复上报靠它去重），
+ * 但必须始终落在消息流末尾、紧跟刚失败的回合——若按 upsert 原地更新，旧回合的错误条会停在原地，
+ * 新回合失败时末尾看不到任何说明。已有同 id 条目时先摘下再追加，仍只保留一条。
+ */
+export function appendAgentErrorMessage(messages: AgentChatItem[], item: AgentChatItem) {
+    return [...messages.filter((message) => message.id !== item.id), item];
+}
+
 export function mergeAgentMessages(snapshot: AgentChatItem[], current: AgentChatItem[], threadId: string, liveTurnKeys: ReadonlySet<string>) {
     let messages = [...snapshot];
     current.filter((item) => item.threadId === threadId).forEach((item) => {

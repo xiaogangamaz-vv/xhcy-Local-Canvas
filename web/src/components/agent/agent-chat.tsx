@@ -22,6 +22,8 @@ export type AgentNativeTurnActions = {
     onEdit: (toTurn: number) => void;
     onDelete: (toTurn: number) => void;
     onFork: (toTurn: number) => void;
+    /** 失败说明条旁的「重新发送」：按错误条记录的原回合用户消息重发；仅内置模式传入。 */
+    onResendError?: (item: AgentChatItem) => void;
 };
 
 export function AgentChatTimeline({
@@ -159,9 +161,22 @@ const AgentChatMessageRow = memo(function AgentChatMessageRow({ item, theme, tur
         <div className="group" style={item.streamId ? undefined : historyMessageStyle}>
             <AgentChatMessage item={agentMessageToChatMessage(item, endpoint, token)} theme={theme} />
             {turnActions && turnIndex !== undefined ? <AgentNativeTurnActionRow actions={turnActions} toTurn={turnIndex} isLastUser={Boolean(isLastUser)} theme={theme} /> : null}
+            {item.role === "error" && item.resendClientMessageId && turnActions?.onResendError ? <AgentErrorResendRow actions={turnActions} item={item} theme={theme} /> : null}
         </div>
     );
 });
+
+// 失败说明条下方的「重新发送」：常显（不随 hover），扁平无底色小按钮，与回合操作行同款式。
+function AgentErrorResendRow({ actions, item, theme }: { actions: AgentNativeTurnActions; item: AgentChatItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+    const { t } = useTranslation();
+    return (
+        <div className="flex gap-0.5 pt-1">
+            <Button type="text" size="small" className="!h-6 !px-1.5 !text-[11px]" style={{ color: theme.node.muted }} disabled={actions.disabled} icon={<RotateCcw className="size-3" />} onClick={() => actions.onResendError?.(item)}>
+                {t("agent.turnActions.resend")}
+            </Button>
+        </div>
+    );
+}
 
 // 用户消息下方的轮次操作行：扁平无底色小按钮，hover 该条消息时才显示，不撑大布局。
 function AgentNativeTurnActionRow({ actions, toTurn, isLastUser, theme }: { actions: AgentNativeTurnActions; toTurn: number; isLastUser: boolean; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {

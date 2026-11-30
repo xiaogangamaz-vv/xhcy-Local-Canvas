@@ -35,6 +35,7 @@ import {
     activityKind,
     activityPlaceholder,
     agentAttachmentToChatAttachment,
+    appendAgentErrorMessage,
     agentErrorView,
     attachmentPayloadBytes,
     compactText,
@@ -646,11 +647,15 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 showAgentError(data.message, data, !data.replayed);
             });
         });
-        source.addEventListener("agent_done", () => {
+        source.addEventListener("agent_done", (event) => {
             if (!isCurrentConnection()) return;
             // 与 /agent/claude/turn 同款契约：非 Codex 运行时以 agent_done 作为回合结束信号。
             if (useAgentStore.getState().runtime !== "native") return;
-            setAgentState({ sending: false, waiting: false, activity: rt("completed") });
+            // agent_error 走异步事件队列、agent_done 却是同步到达：失败回合（code 非 0）必须落失败态，
+            // 否则这里的「完成」会盖掉 showAgentError 的失败状态，用户只看到回合无声结束。
+            const code = parseEventData<{ code?: unknown }>(event)?.code;
+            const failed = typeof code === "number" && code !== 0;
+            setAgentState({ sending: false, waiting: false, activity: rt(failed ? "processingFailed" : "completed") });
             void loadNativeConversations();
         });
         source.onerror = () => {
@@ -995,6 +1000,33 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         } catch (error) {
             addEventLog(t("agent.turnActions.failed"), error instanceof Error ? error.message : String(error));
         }
+    };
+
+    // 失败说明旁的「重新发送」：失败回合可能尚未存进服务端历史（回退接口会报会话不存在），
+    // 因此不走回退，直接按原用户消息的原文、附件与画布引用重发一轮；附件只带消息里仍留有 dataUrl 的部分。
+    const resendFailedNativeTurn = (errorItem: AgentChatItem) => {
+        const state = useAgentStore.getState();
+        if (state.runtime !== "native" || state.sending || state.waiting) return;
+        const userItem = (errorItem.resendClientMessageId ? state.messages.find((item) => item.clientMessageId === errorItem.resendClientMessageId) : undefined)
+            || [...state.messages].reverse().find((item) => item.role === "user");
+        if (!userItem) return;
+        const files: AgentAttachment[] = (userItem.attachments || []).flatMap((attachment) => {
+            const dataUrl = (attachment as AgentAttachment).dataUrl;
+            if (typeof dataUrl !== "string" || !dataUrl) return [];
+            return [{
+                id: attachment.id || attachment.name,
+                name: attachment.name,
+                type: attachment.type || dataUrl.slice("data:".length, dataUrl.indexOf(";")) || "",
+                size: attachment.size || 0,
+                width: attachment.width || 0,
+                height: attachment.height || 0,
+                url: attachment.url || dataUrl,
+                dataUrl,
+            }];
+        });
+        const references: CanvasResourceReference[] = (userItem.canvasReferences || []).map((reference) => ({ ...reference, id: reference.nodeId, active: true }));
+        const requestPrompt = withCreationModePrefix(promptWithCanvasReferences(promptWithAttachments(userItem.text, files), references), creationMode);
+        void sendNativePrompt(requestPrompt, userItem.text, files, references);
     };
 
     // 编辑：确认后回退会话，把该轮原文填回输入框（不自动发送）。
@@ -1567,8 +1599,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         const state = useAgentStore.getState();
         const current = state.messages.find((message) => message.id === item.id);
         if (current && !normalizeText(value)) return;
-        upsertActivityMessage(item);
-        setAgentState({ activity: rt("processingFailed"), pendingApprovals: [] });
+        // 记录失败回合的用户消息 id，供错误条旁的「重新发送」定位原回合（取流里最后一条带 clientMessageId 的用户消息）。
+        const failedUserMessage = [...state.messages].reverse().find((message) => message.role === "user" && message.clientMessageId);
+        const nextItem = failedUserMessage ? { ...item, resendClientMessageId: failedUserMessage.clientMessageId } : item;
+        // 不用 upsert 原地更新：错误条共用一个 id，原地更新会让它停在旧回合的位置，新回合失败时末尾看不到说明。
+        setAgentState({ messages: appendAgentErrorMessage(state.messages, nextItem), activity: rt("processingFailed"), pendingApprovals: [] });
         if (log) addEventLog(rt("processingFailed"), error.text, value);
     };
 
@@ -1792,7 +1827,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         <span className="min-w-0 truncate" style={{ color: theme.node.muted }}>{activity}</span>
                         <span className="ml-auto shrink-0" style={{ color: theme.node.muted }}>{t(runtime === "native" ? "agent.runtimeSelect.native" : "agent.runtimeSelect.codex")}</span>
                     </div>
-                    <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationIdRef.current ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn } : undefined} />
+                    <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationIdRef.current ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn, onResendError: resendFailedNativeTurn } : undefined} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}
                     <ComposerChipRow

@@ -7,7 +7,7 @@ import { toolDescriptions, toolInputSchemas, toolNames } from "../canvas/schemas
 import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
 import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
-import { getDefaultNativeHistoryStore, sanitizeHistoryTail, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
+import { getDefaultNativeHistoryStore, sanitizeHistoryTail, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
 import type { AgentEmit } from "./types.js";
 
 /** 原生模式使用的 OpenAI 兼容模型配置；apiKey 只进请求头，不写日志、不落盘。 */
@@ -236,6 +236,8 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         budget.requests += 1;
         if (budget.requests > caps.requests) throw new TurnBudgetError(`本轮模型请求已达上限 ${caps.requests} 次，已停止本轮，避免无限循环消耗额度`);
     };
+    /** 本轮消息数组与轮次起点：回合失败收尾落盘时要引用，故在 try 外捕获（messages 在 try 内构建并原地增长）。 */
+    let turnCapture: { messages: NativeMessage[]; turnStart: number } | null = null;
     try {
         // 先校验 Key：请求头只接受 ASCII，Key 里混了中文/空格（如把占位文字粘成 Key）时 fetch 会抛看不懂的 ByteString 错误，这里提前给出可读原因，也不浪费重试。
         const trimmedApiKey = deps.modelConfig.apiKey.trim();
@@ -276,7 +278,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         if (summaryText) {
             messages.push({ role: "system", content: `以下是本会话早期对话的结构化摘要（原文已压缩；摘要中的编号、节点与任务标识必须逐字沿用，不要臆造摘要之外的早期细节）：\n\n${summaryText}` });
         }
-        messages.push(...history);
+        messages.push(...toModelContextMessages(history));
         const turnStart = messages.length;
         // 附件预落画布：已登记的上传图先由系统一次性落成画布节点（直接调工具，不走审批与预算计数），
         // 模型直接引用节点即可，不必再猜附件 id；引用图（已是画布节点）只追加一行说明。预落失败不中断回合。
@@ -308,6 +310,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             }
         }
         messages.push({ role: "user", content: buildUserContent(effectivePrompt, options.attachments, emit) });
+        turnCapture = { messages, turnStart };
         emit("agent_log", { text: `正在请求模型服务：${chatCompletionsUrl(deps.modelConfig)}（模型 ${deps.modelConfig.model}）` });
         const turnKey = crypto.randomUUID();
         /** 本轮失败熔断状态（只在本轮内有效）：同指纹失败计数、已确认不存在的附件 id、附件缺失失败次数。 */
@@ -390,6 +393,19 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         emit("agent_error", { message: `已达到单轮最大工具调用轮数（${MAX_ROUNDS} 轮），本次任务已停止` });
         emit("agent_done", { agent: "native", code: 1 });
     } catch (error) {
+        // 失败收尾落盘：把本轮已走完的部分（清理未完成工具往返的残尾后）加一条失败占位存回会话。
+        // 否则在首个工具步完成前就失败的回合（典型是上游鉴权/网络错误）从不落盘，会话在历史里根本不存在，
+        // 面板的重新生成/编辑/删除都先走 rewind，必然报「会话不存在或回退目标无效」，失败回合也无从恢复。
+        // 还没构建到本轮消息时（Key 校验、压缩预算等前置失败）退化为只存原始用户消息 + 占位，同样保证会话存在。
+        if (conversationId) {
+            try {
+                const note = controller.signal.aborted ? "（上一轮已被用户停止，未完成）" : `（上一轮请求失败：${errorMessage(error).slice(0, 200)}，未完成）`;
+                const partial: NativeMessage[] = turnCapture ? sanitizeHistoryTail([...history, ...turnCapture.messages.slice(turnCapture.turnStart)]) : [...history, { role: "user", content: prompt }];
+                historyStore.set(conversationId, [...partial, { role: "assistant", content: note, failed: true }], { model: deps.modelConfig.model });
+            } catch {
+                /* 落盘失败不掩盖原始错误，照常走下面的报错通道。 */
+            }
+        }
         if (controller.signal.aborted) {
             emit("agent_error", { message: "已被用户停止" });
         } else {
