@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { NativeHistoryStore } from "./native-history.js";
-import { interruptNativeTurn, normalizeChatBaseUrl, resolveNativeApproval, runNativeTurn } from "./native.js";
+import { interruptNativeTurn, listUpstreamModels, normalizeChatBaseUrl, resolveNativeApproval, runNativeTurn } from "./native.js";
 
 /** 测试专用的成本账本目录，避免测试数据写进真实配置目录。 */
 const testCostDir = fs.mkdtempSync(path.join(os.tmpdir(), "native-cost-"));
@@ -540,6 +540,30 @@ test("runNativeTurn trims surrounding whitespace from the apiKey", async () => {
         });
         assert.equal(seen.length, 1);
         assert.equal(seen[0].authorization, "Bearer test-key");
+    } finally {
+        server.close();
+    }
+});
+
+test("listUpstreamModels returns sorted model ids and reports upstream errors readably", async () => {
+    const server: Server = createServer((req, res) => {
+        if (req.headers.authorization === "Bearer good-key") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ data: [{ id: "b-model" }, { id: "a-model" }, {}] }));
+            return;
+        }
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "Invalid token" } }));
+    });
+    const baseUrl = await new Promise<string>((resolve) => {
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            resolve(`http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`);
+        });
+    });
+    try {
+        assert.deepEqual(await listUpstreamModels(baseUrl, "good-key"), ["a-model", "b-model"]);
+        await assert.rejects(() => listUpstreamModels(baseUrl, "bad-key"), /HTTP 401（Invalid token）/);
     } finally {
         server.close();
     }

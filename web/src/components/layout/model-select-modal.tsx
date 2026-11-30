@@ -3,7 +3,9 @@ import { RefreshCw, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { fetchAgentModelList } from "@/services/api/canvas-agent";
 import { fetchChannelModels } from "@/services/api/image";
+import { useAgentStore } from "@/stores/use-agent-store";
 import type { ModelChannel } from "@/stores/use-config-store";
 
 // Channel model selector: fetch upstream models or add them manually, then include checked models in the channel list.
@@ -67,7 +69,17 @@ export function ModelSelectModal({ open, channel, selectedNames, onConfirm, onCl
         }
         setLoading(true);
         try {
-            const models = await fetchChannelModels(channel);
+            let models: string[];
+            try {
+                models = await fetchChannelModels(channel);
+            } catch (directError) {
+                // 浏览器直连常被模型服务的跨域/Cloudflare 挡住：本地 Agent 已连接时改走 Agent 代拉，两边都失败才报直连的错误。
+                const agent = useAgentStore.getState();
+                const endpoint = agent.url.trim().replace(/\/$/, "");
+                const agentToken = agent.token.trim();
+                if (!endpoint || !agentToken || channel.apiFormat === "gemini") throw directError;
+                models = await fetchAgentModelList(endpoint, agentToken, channel.baseUrl, channel.apiKey);
+            }
             setFetched(models);
             setActiveTab("new");
             message.success(t("config.modelSelect.fetched", { count: models.length }));

@@ -5,7 +5,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 
 import { runClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
-import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, resolveNativeApproval, runNativeTurn } from "../agent/native.js";
+import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval, runNativeTurn } from "../agent/native.js";
 import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
@@ -442,6 +442,15 @@ export function startHttpServer() {
         void runNativeTurn(prompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, skillName, attachments, contextLimit });
         res.json({ ok: true });
     });
+    /** 面板拉取渠道模型列表的代拉通道：浏览器直连模型服务常被跨域/Cloudflare 挡住，本地 Agent 不受跨域限制，用渠道自己的 Key 代拉一次。 */
+    app.post("/agent/models/list", route(async (req, res) => {
+        const baseUrl = String(req.body?.baseUrl || "").trim();
+        const apiKey = String(req.body?.apiKey || "").trim();
+        if (!baseUrl || !apiKey) return res.status(400).json({ ok: false, error: "缺少渠道地址或 API Key" });
+        if (/[^\x21-\x7E]/.test(apiKey)) return res.status(400).json({ ok: false, error: "API Key 格式不对：里面混了中文或空格等非法字符，请到渠道设置里换成模型站点生成的真实 Key" });
+        const models = await listUpstreamModels(baseUrl, apiKey);
+        res.json({ ok: true, models });
+    }));
     app.post("/agent/native/interrupt", (req, res) => {
         const ok = interruptNativeTurn(String(req.body?.conversationId || "").trim() || undefined);
         res.status(ok ? 200 : 409).json({ ok, ...(ok ? {} : { error: "当前没有可停止的任务" }) });

@@ -619,6 +619,38 @@ function chatCompletionsUrl(config: NativeModelConfig) {
     return `${normalizeChatBaseUrl(config.baseUrl)}/chat/completions`;
 }
 
+/** 拉取模型列表的超时（毫秒）：浏览器直连会被跨域/Cloudflare 挡住时改由本地 Agent 代拉，15 秒无结果即报错，不无限等。 */
+const MODELS_FETCH_TIMEOUT_MS = 15_000;
+
+/**
+ * 用给定 Key 向 {baseUrl}/models 拉取该 Key 可见的全部模型 ID（排序后返回）。
+ * 供面板在浏览器直连失败时经本地 Agent 代拉；上游非 2xx 或返回非 JSON 时抛带状态码的可读错误。
+ */
+export async function listUpstreamModels(baseUrl: string, apiKey: string): Promise<string[]> {
+    let response: Response;
+    try {
+        response = await fetch(`${normalizeChatBaseUrl(baseUrl)}/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(MODELS_FETCH_TIMEOUT_MS) });
+    } catch (error) {
+        throw new Error(`拉取模型列表失败：连接模型服务出错（${errorMessage(error)}）`);
+    }
+    const raw = await response.text().catch(() => "");
+    if (!response.ok) {
+        let detail = "";
+        try {
+            const parsed = JSON.parse(raw) as { error?: { message?: string }; message?: string };
+            detail = parsed.error?.message || parsed.message || "";
+        } catch { /* 非 JSON 错误体只报状态码 */ }
+        throw new Error(`拉取模型列表失败：模型服务返回 HTTP ${response.status}${detail ? `（${detail}）` : ""}，请确认 Key 有效且渠道地址正确`);
+    }
+    let data: Array<{ id?: string }> = [];
+    try {
+        data = (JSON.parse(raw) as { data?: Array<{ id?: string }> }).data || [];
+    } catch {
+        throw new Error("拉取模型列表失败：模型服务返回的不是 JSON（多半是渠道地址不对或被站点拦截页顶替）");
+    }
+    return data.map((model) => model.id).filter((id): id is string => Boolean(id)).sort((a, b) => a.localeCompare(b));
+}
+
 /** 向 {baseUrl}/chat/completions 发送一次请求并解析回复；上游长时间无响应时中断并给出可读原因，不再无限等待。 */
 async function postChatCompletion(config: NativeModelConfig, messages: NativeMessage[], stream: boolean, onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs = UPSTREAM_IDLE_TIMEOUT_MS) {
     const idle = createIdleAbort(signal, idleTimeoutMs);

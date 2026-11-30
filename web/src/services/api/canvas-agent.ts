@@ -85,6 +85,12 @@ export async function interruptNativeTurn(endpoint: string, token: string, conve
     await fetchAgentJson(endpoint, token, "/agent/native/interrupt", jsonPost({ conversationId }));
 }
 
+/** 经本地 Agent 代拉渠道模型列表：浏览器直连模型服务被跨域/Cloudflare 挡住时的回退通道，返回该 Key 可见的全部模型 ID。 */
+export async function fetchAgentModelList(endpoint: string, token: string, baseUrl: string, apiKey: string) {
+    const data = await fetchAgentJson<{ ok?: boolean; models?: string[] }>(endpoint, token, "/agent/models/list", jsonPost({ baseUrl, apiKey }));
+    return data.models || [];
+}
+
 export type AgentCostBucket = { turns: number; modelCalls: number; promptTokens: number | null; completionTokens: number | null; toolCalls: number; generationCalls: number };
 export type AgentCostsResponse = { ok?: boolean; today?: AgentCostBucket; total?: AgentCostBucket };
 
