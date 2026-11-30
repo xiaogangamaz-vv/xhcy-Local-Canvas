@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { summarizeCanvasAgentOps } from "@/lib/canvas/canvas-agent-ops";
-import { useAgentStore, type AgentChatItem, type AgentPendingApproval, type AgentPendingToolCall, type AgentTokenUsage } from "@/stores/use-agent-store";
+import { useAgentStore, type AgentChatItem, type AgentPendingApproval, type AgentPendingToolCall, type AgentRuntime, type AgentTokenUsage } from "@/stores/use-agent-store";
 import { AgentApprovalCard, AgentChatMessage, AgentCommandGroup, AgentPendingToolCard, AgentToolCard, AgentWorkingMessage } from "./agent-chat-message";
 import { AgentEmptyState } from "./agent-empty-state";
 import { agentMessageToChatMessage, currentPlanMessage, isPlanMessage, latestPlanMessage, toolCallDetail, toolName, workingActivity } from "./agent-event-formatters";
@@ -26,6 +26,7 @@ export type AgentNativeTurnActions = {
 
 export function AgentChatTimeline({
     theme,
+    runtime,
     pendingTool,
     pendingApprovals,
     sending,
@@ -39,6 +40,7 @@ export function AgentChatTimeline({
     onOpenSkills,
 }: {
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    runtime: AgentRuntime;
     pendingTool: AgentPendingToolCall | null;
     pendingApprovals: AgentPendingApproval[];
     sending: boolean;
@@ -74,9 +76,11 @@ export function AgentChatTimeline({
     const followMessagesRef = useRef(true);
     const [showScrollToBottom, setShowScrollToBottom] = useState(false);
     const streaming = messages.some((message) => message.streamId);
-    const showBootstrap = Boolean(bootstrapStatus && !messages.some((message) => message.role === "user" || message.role === "assistant"));
+    const runtimeName = runtime === "native" ? t("agent.runtimeSelect.native") : "Codex";
+    // 内置模式不依赖 Codex 会话初始化：bootstrap 状态只在 Codex 模式下展示，不能压住内置模式的空状态页。
+    const showBootstrap = runtime !== "native" && Boolean(bootstrapStatus && !messages.some((message) => message.role === "user" || message.role === "assistant"));
     const idle = timeline.length === 0 && !pendingTool && !pendingApprovals.length && !sending && !waiting && !showBootstrap;
-    const working = showBootstrap ? bootstrapStatus! : workingActivity(messages.at(-1));
+    const working = showBootstrap ? bootstrapStatus! : workingActivity(messages.at(-1), runtimeName);
     const updateScrollState = useCallback(() => {
         const list = listRef.current;
         if (!list) return;

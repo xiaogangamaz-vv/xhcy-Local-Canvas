@@ -861,20 +861,15 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const sendNativePrompt = async (requestPrompt: string, rawPrompt: string, files: AgentAttachment[], canvasReferences: CanvasResourceReference[]) => {
         const currentState = useAgentStore.getState();
         if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting) return;
-        const resolved = resolveModelRequestConfig(useConfigStore.getState().config, nativeModelValue || useConfigStore.getState().config.textModel);
+        let resolved = resolveModelRequestConfig(useConfigStore.getState().config, nativeModelValue || useConfigStore.getState().config.textModel);
         if (!resolved.baseUrl.trim() || !resolved.apiKey.trim() || !resolved.model) {
             addMessage({ role: "error", title: rt("nativeConfigMissing"), text: rt("nativeConfigMissingDescription") });
             useConfigStore.getState().openConfigDialog();
             return;
         }
         const text = rawPrompt.trim();
-        const messageId = createId();
-        const userText = text || rt(files.length ? "imagesSent" : "canvasReferencesSent", { count: files.length || canvasReferences.length });
-        const messageReferences: AgentCanvasReference[] = canvasReferences.map(({ nodeId, label, title, kind, previewUrl, text }) => ({ nodeId, label, title, kind, previewUrl, text }));
-        setAgentState({ prompt: "", attachments: [], canvasReferences: [], activity: rt("sending"), sending: true, waiting: true, activeTurnId: "" });
-        addMessage({ id: messageId, itemId: "synthetic:user", clientMessageId: messageId, threadId: currentState.activeThreadId, turnId: "", role: "user", text: userText, attachments: files, canvasReferences: messageReferences });
-        addEventLog(rt("sendTask"), `${resolved.model} · ${compactText(text) || rt("attachmentsOnly")}`);
-        // 附件直传：上传文件本身带 dataUrl；@提及的图片节点尽量解析出 dataUrl 一并发送，解析不到的仍靠 prompt 里的 nodeId 让 Agent 调工具查看。
+        // 附件先组装再清草稿：上传文件本身带 dataUrl、不带 nodeId；@提及的图片节点解析出 dataUrl 随附，
+        // 与图片引用同序对应（resolveCanvasReferenceImages 按引用顺序逐个解析），数量对得上才给附件带 nodeId，对不上不猜。
         let referenceImages: AgentAttachment[] = [];
         if (canvasReferences.some((item) => item.kind === "image")) {
             try {
@@ -883,9 +878,46 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 referenceImages = [];
             }
         }
-        const nativeAttachments = [...files, ...referenceImages.filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))]
-            .slice(0, MAX_ATTACHMENTS)
-            .map(({ name, type, dataUrl }) => ({ name, type, dataUrl }));
+        const imageReferences = canvasReferences.filter((item) => item.kind === "image");
+        const referenceAttachments = referenceImages.map(({ name, type, dataUrl }, index) => ({
+            name,
+            type,
+            dataUrl,
+            ...(referenceImages.length === imageReferences.length && imageReferences[index] ? { nodeId: imageReferences[index].nodeId } : {}),
+        }));
+        const nativeAttachments = [...files.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })), ...referenceAttachments.filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))].slice(0, MAX_ATTACHMENTS);
+        let turnContextLimit = nativeVision?.contextLimit;
+        // 视觉硬门控：判定来源（渠道人工标注 / models.dev 注册表）明确说当前模型不能看图、且本轮带图时，先弹窗拦下；
+        // 判定为「未确认」（启发式疑似或无任何信号）时不拦截。取消时直接返回——草稿与附件都还没清，原样保留。
+        if (nativeAttachments.length && nativeVision && !nativeVision.vision && (nativeVision.source === "channel" || nativeVision.source === "registry")) {
+            const target = firstVisionModelOption;
+            const decision = await new Promise<"switch" | "cancel">((resolveDecision) => {
+                modal.confirm({
+                    title: t("agent.visionGate.title"),
+                    content: t("agent.visionGate.description", { model: resolved.model }),
+                    okText: target ? t("agent.visionGate.switchAndSend", { model: target.name }) : t("agent.visionGate.understood"),
+                    cancelText: t("common.cancel"),
+                    ...(target ? {} : { cancelButtonProps: { style: { display: "none" } } }),
+                    onOk: () => resolveDecision(target ? "switch" : "cancel"),
+                    onCancel: () => resolveDecision("cancel"),
+                });
+            });
+            if (decision !== "switch" || !target) return;
+            setNativeModelValue(target.value);
+            resolved = resolveModelRequestConfig(useConfigStore.getState().config, target.value);
+            turnContextLimit = visionSupportSync(target.name, target.vision).contextLimit;
+            if (!resolved.baseUrl.trim() || !resolved.apiKey.trim() || !resolved.model) {
+                addMessage({ role: "error", title: rt("nativeConfigMissing"), text: rt("nativeConfigMissingDescription") });
+                useConfigStore.getState().openConfigDialog();
+                return;
+            }
+        }
+        const messageId = createId();
+        const userText = text || rt(files.length ? "imagesSent" : "canvasReferencesSent", { count: files.length || canvasReferences.length });
+        const messageReferences: AgentCanvasReference[] = canvasReferences.map(({ nodeId, label, title, kind, previewUrl, text }) => ({ nodeId, label, title, kind, previewUrl, text }));
+        setAgentState({ prompt: "", attachments: [], canvasReferences: [], activity: rt("sending"), sending: true, waiting: true, activeTurnId: "" });
+        addMessage({ id: messageId, itemId: "synthetic:user", clientMessageId: messageId, threadId: currentState.activeThreadId, turnId: "", role: "user", text: userText, attachments: files, canvasReferences: messageReferences });
+        addEventLog(rt("sendTask"), `${resolved.model} · ${compactText(text) || rt("attachmentsOnly")}`);
         // 只有引用的图片真的随附时才保留“图片已随附”的提示句；否则去掉，避免 Agent 误以为能直接看到图片。
         let nativePrompt = requestPrompt;
         if (!referenceImages.length) nativePrompt = nativePrompt.replace("\n其中图片素材的实际内容已作为本轮图片附件提供，可直接查看；nodeId 用于后续画布操作。", "");
@@ -901,9 +933,10 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 apiKey: resolved.apiKey,
                 model: resolved.model,
                 conversationId: nativeConversationIdRef.current,
+                clientId: clientIdRef.current,
                 ...(nativeAttachments.length ? { attachments: nativeAttachments } : {}),
                 ...(skillName ? { skillName } : {}),
-                ...(nativeVision?.contextLimit ? { contextLimit: nativeVision.contextLimit } : {}),
+                ...(turnContextLimit ? { contextLimit: turnContextLimit } : {}),
             });
         } catch (error) {
             const errorText = error instanceof Error ? error.message : rt("sendFailed");
@@ -1758,7 +1791,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         <span className="min-w-0 truncate" style={{ color: theme.node.muted }}>{activity}</span>
                         <span className="ml-auto shrink-0" style={{ color: theme.node.muted }}>{t(runtime === "native" ? "agent.runtimeSelect.native" : "agent.runtimeSelect.codex")}</span>
                     </div>
-                    <AgentChatTimeline theme={theme} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationIdRef.current ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn } : undefined} />
+                    <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationIdRef.current ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn } : undefined} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}
                     <CreationModeBar

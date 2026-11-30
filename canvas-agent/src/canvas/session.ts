@@ -25,6 +25,9 @@ export type ConversationState = {
 type McpInventoryItem = { name: string; authStatus?: string };
 export const AGENT_PROTOCOL_VERSION = 6;
 
+/** Codex 对话初始化看门狗时限：开始初始化后超过此时限仍未就绪，按失败收尾，避免面板无限等待（数值已在变更说明中告知用户）。 */
+export const CONVERSATION_PREPARE_TIMEOUT_MS = 60_000;
+
 const SITE_TOOLS = new Set<ToolName>([
     "site_navigate",
     "canvas_list_projects",
@@ -56,6 +59,7 @@ export class CanvasSession {
     private conversationState: ConversationState;
     private conversationInventoryComplete = false;
     private preparedConversationThreadId = "";
+    private conversationPrepareTimer: ReturnType<typeof setTimeout> | null = null;
 
     constructor(activeThreadId = "") {
         this.conversationState = {
@@ -105,7 +109,8 @@ export class CanvasSession {
     beginConversation(options: { threadId?: string; conversationId?: string; sourceClientId?: string } = {}) {
         this.conversationInventoryComplete = false;
         this.preparedConversationThreadId = "";
-        return this.updateConversation({
+        this.clearConversationPrepareTimer();
+        const snapshot = this.updateConversation({
             conversationId: options.conversationId || options.threadId || crypto.randomUUID(),
             threadId: options.threadId || "",
             status: "preparing",
@@ -113,6 +118,24 @@ export class CanvasSession {
             sourceClientId: options.sourceClientId,
             error: undefined,
         });
+        // 看门狗：初始化迟迟不就绪（Codex 未登录、MCP 卡住等）时按失败收尾，不让面板无限转圈。
+        const conversationId = snapshot.conversationId;
+        const timer = setTimeout(() => {
+            this.conversationPrepareTimer = null;
+            if (this.conversationState.status === "preparing" && this.conversationState.conversationId === conversationId) {
+                this.failConversationPreparation("Codex 对话初始化超时（60 秒未就绪），已停止等待；可重试，或改用内置 Agent 对话");
+            }
+        }, CONVERSATION_PREPARE_TIMEOUT_MS);
+        timer.unref?.();
+        this.conversationPrepareTimer = timer;
+        return snapshot;
+    }
+
+    /** 清除对话初始化看门狗定时器（状态离开 preparing 或重新开始初始化时调用）。 */
+    private clearConversationPrepareTimer() {
+        if (!this.conversationPrepareTimer) return;
+        clearTimeout(this.conversationPrepareTimer);
+        this.conversationPrepareTimer = null;
     }
 
     /** 记录预热阶段单个 MCP 服务的启动状态。 */
@@ -191,6 +214,11 @@ export class CanvasSession {
     /** 判断网页客户端是否仍连接到当前 Agent。 */
     hasClient(clientId: string) {
         return this.clients.has(clientId);
+    }
+
+    /** 返回当前已连接的全部网页 clientId（调用方需要「恰好只有一个网页」这类判断时使用）。 */
+    connectedClientIds() {
+        return [...this.clients.keys()];
     }
 
     /** 读取指定网页上报的画布，避免提炼时受最近焦点或其他标签页影响。 */
@@ -300,6 +328,7 @@ export class CanvasSession {
 
     private updateConversation(patch: Partial<Omit<ConversationState, "revision">>) {
         this.conversationState = { ...this.conversationState, ...patch, revision: this.conversationState.revision + 1 };
+        if (this.conversationState.status !== "preparing") this.clearConversationPrepareTimer();
         const snapshot = this.conversationStateSnapshot;
         this.emitAll("conversation_changed", snapshot);
         return snapshot;
@@ -469,7 +498,22 @@ export class CanvasSession {
     private async createAttachmentNodes(input: { attachmentIds: string[]; x?: number; y?: number; gap?: number; direction?: "row" | "column" }) {
         const clientId = this.targetClientId;
         if (!this.clients.has(clientId)) throw new Error("当前没有已连接画布");
-        const attachments = input.attachmentIds.map((id) => this.getTurnAttachment(clientId, id));
+        // 逐个解析：命中的正常落图，未命中的收集起来随结果回给模型，不再让一个坏 id 拖垮整批。
+        const attachments: TurnAttachment[] = [];
+        const missingAttachmentIds: string[] = [];
+        for (const id of input.attachmentIds) {
+            try {
+                attachments.push(this.getTurnAttachment(clientId, id));
+            } catch (error) {
+                // 附件属于别的标签页是硬错误（调用方串了），不按「找不到」吞掉。
+                if (error instanceof Error && error.message.includes("不属于当前 turn")) throw error;
+                missingAttachmentIds.push(id);
+            }
+        }
+        if (!attachments.length) {
+            const availableIds = [...this.turnAttachments.keys()];
+            throw new Error(`找不到本轮图片附件：${missingAttachmentIds.join("、")}。本轮可用附件 id：${availableIds.length ? availableIds.join("、") : "（无）"}`);
+        }
         const x = Number(input.x ?? nextCanvasX(this.canvasState));
         const y = Number(input.y ?? 0);
         const gap = Number(input.gap ?? 40);
@@ -489,7 +533,7 @@ export class CanvasSession {
             return node;
         });
         await this.requestCanvasTool("canvas_create_attachment_nodes", { nodes });
-        return { nodes: nodes.map(({ id, attachmentId, title }) => ({ id, attachmentId, title })) };
+        return { nodes: nodes.map(({ id, attachmentId, title }) => ({ id, attachmentId, title })), missingAttachmentIds };
     }
 
     /** 向目标网页发送工具请求并等待调用结果。 */

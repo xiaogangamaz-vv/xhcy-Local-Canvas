@@ -72,8 +72,8 @@ export async function interruptCodexTurn(endpoint: string, token: string, thread
     await fetchAgentJson(endpoint, token, "/agent/codex/interrupt", jsonPost({ threadId }));
 }
 
-export type AgentNativeAttachment = { name: string; type: string; dataUrl: string };
-export type AgentNativeTurnInput = { prompt: string; baseUrl: string; apiKey: string; model: string; conversationId?: string; attachments?: AgentNativeAttachment[]; skillName?: string; contextLimit?: number };
+export type AgentNativeAttachment = { name: string; type: string; dataUrl: string; nodeId?: string };
+export type AgentNativeTurnInput = { prompt: string; baseUrl: string; apiKey: string; model: string; conversationId?: string; clientId?: string; attachments?: AgentNativeAttachment[]; skillName?: string; contextLimit?: number };
 
 /** 内置 Agent 回合：只提交 prompt 与站点模型配置，结果事件走现有 /events 通道（与 /agent/claude/turn 同款契约）。 */
 export async function postNativeTurn(endpoint: string, token: string, input: AgentNativeTurnInput) {

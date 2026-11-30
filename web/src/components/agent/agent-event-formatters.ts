@@ -421,14 +421,16 @@ export function routeName(path: string) {
     return path;
 }
 
-export function workingActivity(item?: AgentChatItem) {
+export function workingActivity(item?: AgentChatItem, runtimeName = "Codex") {
     const status = String(objectField(item?.detail, "status") || "");
     const output = stringText(objectField(item?.detail, "output"));
     const key = `${item?.id || "waiting"}-${status}-${item?.text || ""}-${output.length}`;
     if (item?.role !== "tool") return { key, text: tr("thinking") };
     if (["inProgress", "in_progress", "running", "pending"].includes(status)) return { key, text: tr("operationRunning", { operation: item.title || tr("toolOperation") }) };
-    if (item.title === toolName("canvas_get_state")) return { key, text: tr("organizingCanvas") };
-    return { key, text: tr("operationCompleted", { operation: item.title || tr("toolOperation") }) };
+    // 与工具卡片同一套失败标记（detail.status 归一化后为 failed）：失败不能说「已完成」，只中性地说正在核对结果。
+    if (["failed", "error"].includes(status.toLowerCase())) return { key, text: tr("operationFailedNeutral", { operation: item.title || tr("toolOperation"), runtime: runtimeName }) };
+    if (item.title === toolName("canvas_get_state")) return { key, text: tr("organizingCanvas", { runtime: runtimeName }) };
+    return { key, text: tr("operationCompleted", { operation: item.title || tr("toolOperation"), runtime: runtimeName }) };
 }
 
 export function currentPlanMessage(messages: AgentChatItem[]) {

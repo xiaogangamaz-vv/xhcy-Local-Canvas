@@ -628,3 +628,43 @@ test("canvas_get_state layers distant nodes without metadata and counts them", a
     const far = await session.callTool("canvas_get_node", { nodeId: "far" }) as { metadata?: { content?: string } };
     assert.equal(far.metadata?.content, "远处内容");
 });
+
+test("附件落图逐个解析：部分命中正常建节点并回未命中清单", async (t) => {
+    const session = new CanvasSession();
+    const first = connect(session, "first");
+    t.after(() => first.close());
+    assert.deepEqual(session.connectedClientIds(), ["first"]);
+    const dataUrl = "data:image/png;base64,aW1hZ2U=";
+    session.setTurnAttachments("first", [
+        { id: "attachment-1", name: "商品.png", type: "image/png", dataUrl },
+        { id: "attachment-2", name: "参考.png", type: "image/png", dataUrl },
+    ]);
+    session.bindClient("first");
+
+    const result = session.callTool("canvas_create_attachment_nodes", { attachmentIds: ["attachment-1", "ghost-9"], x: 0, y: 0 });
+    const call = first.event("tool_call");
+    const input = field(call, "input") as Record<string, unknown>;
+    const nodes = input.nodes as Array<Record<string, unknown>>;
+    assert.equal(nodes.length, 1);
+    assert.equal(nodes[0].attachmentId, "attachment-1");
+    session.resolveResult("first", { requestId: String(field(call, "requestId")), result: { ok: true } });
+
+    const created = (await result) as { nodes: Array<{ attachmentId: string }>; missingAttachmentIds: string[] };
+    assert.equal(created.nodes.length, 1);
+    assert.deepEqual(created.missingAttachmentIds, ["ghost-9"]);
+});
+
+test("附件落图全部未命中：报错列出未命中 id 与本轮可用 id", async (t) => {
+    const session = new CanvasSession();
+    const first = connect(session, "first");
+    t.after(() => first.close());
+    const dataUrl = "data:image/png;base64,aW1hZ2U=";
+    session.setTurnAttachments("first", [{ id: "attachment-1", name: "商品.png", type: "image/png", dataUrl }]);
+    session.bindClient("first");
+
+    await assert.rejects(
+        session.callTool("canvas_create_attachment_nodes", { attachmentIds: ["ghost-1", "ghost-2"] }),
+        /找不到本轮图片附件：ghost-1、ghost-2。本轮可用附件 id：attachment-1/,
+    );
+    assert.equal(first.event("tool_call"), undefined);
+});

@@ -42,6 +42,11 @@ export type NativeTurnOptions = {
     attachments?: NativeAttachment[];
     /** 当前模型的上下文长度（token，面板从 models.dev 注册表解析后传入）；缺省时用 DEFAULT_CONTEXT_LIMIT 估算压缩触发点。 */
     contextLimit?: number;
+    /**
+     * 本轮已在 Agent 侧登记的附件引用（由 HTTP 层从附件注册表生成，与面板附件按顺序对应）。
+     * nodeId 有值表示这张图已是画布节点（引用图）；无值表示用户新上传的图，回合开始时由系统预先落成画布节点。
+     */
+    attachmentRefs?: Array<{ id: string; name: string; nodeId?: string }>;
 };
 
 /** 单轮预算上限：模型请求（含重试与压缩调用）/ 工具步数 / 生成次数；防止单轮无限循环烧额度（数值已在变更说明中告知用户）。 */
@@ -156,6 +161,45 @@ async function loadSkillPack(workspacePath: string | undefined, skillName: strin
     return { body, references };
 }
 
+/** 稳定序列化：对象键递归排序后 JSON 化，同一份参数不论键序都得到同一字符串（失败熔断指纹用）。 */
+function stableStringify(value: unknown): string {
+    if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+    if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(",")}]`;
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableStringify(item)}`).join(",")}}`;
+}
+
+/** 工具调用指纹：工具名 + 稳定序列化参数；同指纹失败计数是回合内熔断的依据。 */
+function toolCallFingerprint(name: string, input: unknown) {
+    return `${name}\n${stableStringify(input)}`;
+}
+
+/** 从工具错误里提取「找不到本轮图片附件」的 id 列表（新版报错会一次列出多个未命中 id）；不是这类错误时返回空数组。 */
+function matchMissingAttachmentIds(error: string) {
+    const match = error.match(/找不到本轮图片附件：([^\s。]+)/);
+    if (!match) return [];
+    return match[1].split(/[、,，]/).map((id) => id.trim()).filter(Boolean);
+}
+
+/** 已确认不存在的附件 id 提示：落图调用请求的 id 全部已确认不存在时，重复执行不可能成功，直接把这段话回给模型。 */
+const DEAD_ATTACHMENT_NOTE = "（系统提示：该附件 id 在本轮不存在，重复调用不会成功；请改用上文列出的可用附件 id 或已落画布的节点。）";
+
+/**
+ * 附件缺失短路判断：canvas_create_attachment_nodes 请求的 id 全部已确认不存在时返回提示文案（不真正执行、不算失败），否则返回空串。
+ */
+function attachmentShortCircuitNote(call: NativeToolCall, deadAttachmentIds: Set<string>) {
+    if (call.function.name !== "canvas_create_attachment_nodes" || !deadAttachmentIds.size) return "";
+    let input: unknown = {};
+    try {
+        input = JSON.parse(call.function.arguments || "{}");
+    } catch {
+        input = {};
+    }
+    const rawIds = input && typeof input === "object" && Array.isArray((input as { attachmentIds?: unknown }).attachmentIds) ? (input as { attachmentIds: unknown[] }).attachmentIds : [];
+    const ids = rawIds.map((id) => String(id)).filter(Boolean);
+    return ids.length && ids.every((id) => deadAttachmentIds.has(id)) ? DEAD_ATTACHMENT_NOTE : "";
+}
+
 /** 把本轮附件转成用户消息内容：图片转 image_url 部分，非图片忽略并记日志。 */
 function buildUserContent(prompt: string, attachments: NativeAttachment[] | undefined, emit: AgentEmit): string | NativeContentPart[] {
     const images: NativeContentPart[] = [];
@@ -234,9 +278,42 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         }
         messages.push(...history);
         const turnStart = messages.length;
-        messages.push({ role: "user", content: buildUserContent(prompt, options.attachments, emit) });
+        // 附件预落画布：已登记的上传图先由系统一次性落成画布节点（直接调工具，不走审批与预算计数），
+        // 模型直接引用节点即可，不必再猜附件 id；引用图（已是画布节点）只追加一行说明。预落失败不中断回合。
+        let effectivePrompt = prompt;
+        const attachmentRefs = options.attachmentRefs ?? [];
+        const referencedRefs = attachmentRefs.filter((ref) => ref.nodeId);
+        if (referencedRefs.length) {
+            effectivePrompt += `\n\n（系统）本轮引用的画布图片：${referencedRefs.map((ref) => `${ref.name} → 节点 ${ref.nodeId}`).join("；")}，可直接引用。`;
+        }
+        const uploadRefs = attachmentRefs.filter((ref) => !ref.nodeId);
+        if (uploadRefs.length) {
+            try {
+                const placed = (await deps.callTool("canvas_create_attachment_nodes", { attachmentIds: uploadRefs.map((ref) => ref.id) })) as { nodes?: Array<{ id?: unknown; attachmentId?: unknown; title?: unknown }>; missingAttachmentIds?: unknown } | null;
+                const placedNodes = Array.isArray(placed?.nodes) ? placed.nodes : [];
+                const placedByAttachment = new Map(placedNodes.filter((node) => node.attachmentId && node.id).map((node) => [String(node.attachmentId), node]));
+                const placedDescriptions = uploadRefs.filter((ref) => placedByAttachment.has(ref.id)).map((ref) => `${String(placedByAttachment.get(ref.id)?.title || ref.name)} → 节点 ${String(placedByAttachment.get(ref.id)?.id)}`);
+                if (placedDescriptions.length) {
+                    effectivePrompt += `\n\n（系统）本轮上传的图片已放上画布：${placedDescriptions.join("；")}。生成或编辑时直接引用这些节点作为参考图，不要再调用 canvas_create_attachment_nodes 重复落图。`;
+                }
+                const missingIds = Array.isArray(placed?.missingAttachmentIds) ? placed.missingAttachmentIds.map((id) => String(id)) : uploadRefs.filter((ref) => !placedByAttachment.has(ref.id)).map((ref) => ref.id);
+                if (missingIds.length) {
+                    emit("agent_log", { text: `有 ${missingIds.length} 张上传图片未能预先放上画布（附件 id：${missingIds.join("、")}），本轮继续` });
+                    effectivePrompt += `\n\n（系统）有 ${missingIds.length} 张上传图片未能放上画布（附件 id：${missingIds.join("、")}），需要时可调用 canvas_create_attachment_nodes 重试，若仍失败请向用户说明。`;
+                }
+                if (!placedDescriptions.length && !missingIds.length) throw new Error("落图工具未返回任何节点");
+            } catch (error) {
+                emit("agent_log", { text: `附件预落画布未成功（${errorMessage(error)}），本轮继续` });
+                effectivePrompt += `\n\n（系统）附件预落画布未成功（${errorMessage(error)}），附件 id 仍见上文清单，需要时可调用 canvas_create_attachment_nodes，若仍失败请向用户说明。`;
+            }
+        }
+        messages.push({ role: "user", content: buildUserContent(effectivePrompt, options.attachments, emit) });
         emit("agent_log", { text: `正在请求模型服务：${chatCompletionsUrl(deps.modelConfig)}（模型 ${deps.modelConfig.model}）` });
         const turnKey = crypto.randomUUID();
+        /** 本轮失败熔断状态（只在本轮内有效）：同指纹失败计数、已确认不存在的附件 id、附件缺失失败次数。 */
+        const toolFailureCounts = new Map<string, number>();
+        const deadAttachmentIds = new Set<string>();
+        let attachmentMissFailures = 0;
         for (let round = 0; round < MAX_ROUNDS; round++) {
             if (controller.signal.aborted) throw new Error("已被用户停止");
             const itemId = `${turnKey}-message-${round}`;
@@ -272,10 +349,42 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 return;
             }
             for (const call of reply.toolCalls) {
-                messages.push({ role: "tool", tool_call_id: call.id, content: await runNativeToolCall(call, emit, deps, { conversationId, signal: controller.signal, budget: { caps, counters: budget } }) });
+                let stopMessage = "";
+                const shortCircuitNote = attachmentShortCircuitNote(call, deadAttachmentIds);
+                if (shortCircuitNote) {
+                    // 请求的附件 id 全部已确认不存在：不真正执行、不算失败，直接把提示回给模型换路。
+                    let shortCircuitInput: unknown = {};
+                    try {
+                        shortCircuitInput = JSON.parse(call.function.arguments || "{}");
+                    } catch {
+                        shortCircuitInput = {};
+                    }
+                    emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: call.function.name, arguments: shortCircuitInput } });
+                    emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: call.function.name, arguments: shortCircuitInput, result: shortCircuitNote } });
+                    messages.push({ role: "tool", tool_call_id: call.id, content: shortCircuitNote });
+                } else {
+                    const outcome = await runNativeToolCall(call, emit, deps, { conversationId, signal: controller.signal, budget: { caps, counters: budget } });
+                    let content = outcome.content;
+                    if (outcome.error) {
+                        const missingIds = matchMissingAttachmentIds(outcome.error);
+                        if (missingIds.length) {
+                            missingIds.forEach((id) => deadAttachmentIds.add(id));
+                            attachmentMissFailures += 1;
+                            content += `\n${DEAD_ATTACHMENT_NOTE}`;
+                            if (attachmentMissFailures >= 3) stopMessage = "附件多次调用失败（图片附件可能已失效），已停止本轮，请重新上传图片后再试。";
+                        }
+                        if (!stopMessage) {
+                            const failures = (toolFailureCounts.get(outcome.fingerprint) || 0) + 1;
+                            toolFailureCounts.set(outcome.fingerprint, failures);
+                            if (failures >= 2) stopMessage = `同一操作已用相同参数失败两次（${call.function.name}），已停止本轮，避免无意义重试。已完成的部分保留，可调整后重新发送。`;
+                        }
+                    }
+                    messages.push({ role: "tool", tool_call_id: call.id, content });
+                }
                 // 逐步落盘：每个工具步完成就回存一次，进程崩溃/被杀时已完成步骤（尤其已付费的生成）不丢、也不会被重复提交。
                 if (conversationId) historyStore.set(conversationId, [...history, ...messages.slice(turnStart)], { model: deps.modelConfig.model });
                 if (controller.signal.aborted) throw new Error("已被用户停止");
+                if (stopMessage) throw new Error(stopMessage);
             }
         }
         emit("agent_error", { message: `已达到单轮最大工具调用轮数（${MAX_ROUNDS} 轮），本次任务已停止` });
@@ -446,8 +555,11 @@ function requestNativeApproval(call: NativeToolCall, input: unknown, emit: Agent
     });
 }
 
+/** 一次工具调用的结果：回填给模型的内容、失败时的原始错误（供回合熔断判定）、调用指纹。 */
+type NativeToolOutcome = { content: string; error?: string; fingerprint: string };
+
 /** 执行一次工具调用，广播工具活动事件，并返回回填给模型的结果文本。生成类工具先过付费确认关卡。 */
-async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: NativeDeps, gate: { conversationId?: string; signal?: AbortSignal; budget?: { caps: TurnBudgetCaps; counters: { toolSteps: number; generations: number } } } = {}) {
+async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: NativeDeps, gate: { conversationId?: string; signal?: AbortSignal; budget?: { caps: TurnBudgetCaps; counters: { toolSteps: number; generations: number } } } = {}): Promise<NativeToolOutcome> {
     const name = call.function.name;
     let input: unknown = {};
     try {
@@ -455,12 +567,13 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
     } catch {
         input = {};
     }
+    const fingerprint = toolCallFingerprint(name, input);
     // 预算熔断（先检后增）：步数/生成次数超限不真执行，把说明作为工具结果回给模型收尾，成果不丢；生成次数在付费确认之前先查，避免为注定跳过的生成打扰用户。
     if (gate.budget) {
-        const skipWithNote = (note: string) => {
+        const skipWithNote = (note: string): NativeToolOutcome => {
             emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input } });
             emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, result: note } });
-            return note;
+            return { content: note, fingerprint };
         };
         if (gate.budget.counters.toolSteps >= gate.budget.caps.toolSteps) return skipWithNote(`本轮工具步数已达上限 ${gate.budget.caps.toolSteps}，已跳过本次调用。请基于已有结果向用户收尾汇报，不要再调用工具。`);
         gate.budget.counters.toolSteps += 1;
@@ -478,7 +591,7 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
             const skipped = "用户未确认本次生成，已跳过。请勿重试这次生成，向用户说明情况并等待下一步指示。";
             emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input } });
             emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, result: skipped } });
-            return skipped;
+            return { content: skipped, fingerprint };
         }
     }
     if (gate.budget && GENERATION_TOOL_NAMES.has(name)) gate.budget.counters.generations += 1;
@@ -486,11 +599,11 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
     try {
         const result = await deps.callTool(name, input);
         emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, result } });
-        return typeof result === "string" ? result : JSON.stringify(result ?? null);
+        return { content: typeof result === "string" ? result : JSON.stringify(result ?? null), fingerprint };
     } catch (error) {
         const message = errorMessage(error);
         emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, error: { message } } });
-        return `工具调用失败：${message}`;
+        return { content: `工具调用失败：${message}`, error: message, fingerprint };
     }
 }
 

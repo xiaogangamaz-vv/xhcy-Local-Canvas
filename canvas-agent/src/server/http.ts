@@ -439,7 +439,41 @@ export function startHttpServer() {
         const skillName = String(req.body?.skillName || "").trim() || undefined;
         const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : undefined;
         const contextLimit = Number(req.body?.contextLimit) > 0 ? Number(req.body.contextLimit) : undefined;
-        void runNativeTurn(prompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, skillName, attachments, contextLimit });
+        // 附件注册表补接（与 Codex 路径一致）：先把本轮附件登记到发起网页名下，工具才能按 id 落图。
+        // client 解析顺序：body 带来的 clientId 且仍连接 → 用它；否则恰好只有一个已连接网页时用那个；都定不下来就不登记（图仍作为多模态内容发给模型）。
+        const bodyAttachments = (attachments ?? []) as Array<Record<string, unknown>>;
+        let registeredClientId = "";
+        let attachmentRefs: Array<{ id: string; name: string; nodeId?: string }> = [];
+        if (bodyAttachments.length) {
+            const requestedClientId = String(req.body?.clientId || "");
+            if (requestedClientId && session.hasClient(requestedClientId)) registeredClientId = requestedClientId;
+            else {
+                const connected = session.connectedClientIds();
+                if (connected.length === 1) registeredClientId = connected[0];
+            }
+            if (registeredClientId) {
+                session.bindClient(registeredClientId);
+                const refs = session.setTurnAttachments(registeredClientId, bodyAttachments as AgentAttachment[]);
+                // refs 与附件里的图片子集保序对应（setTurnAttachments 只跳过非图片），按这个子集对齐 nodeId。
+                const imageAttachments = bodyAttachments.filter((item) => typeof item.dataUrl === "string" && item.dataUrl.startsWith("data:image/"));
+                attachmentRefs = refs.map((ref, index) => {
+                    const nodeId = imageAttachments[index]?.nodeId;
+                    return { id: ref.id, name: ref.name, ...(typeof nodeId === "string" && nodeId ? { nodeId } : {}) };
+                });
+            } else {
+                logger.warn("Native turn attachments were not registered: no resolvable client", { attachmentCount: bodyAttachments.length });
+            }
+        }
+        const effectivePrompt = attachmentRefs.length ? withAttachmentContext(prompt, attachmentRefs) : prompt;
+        const turnPromise = runNativeTurn(effectivePrompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) });
+        if (registeredClientId) {
+            void turnPromise.finally(() => {
+                session.clearTurnAttachments(registeredClientId);
+                session.releaseClient(registeredClientId);
+            });
+        } else {
+            void turnPromise;
+        }
         res.json({ ok: true });
     });
     /** 面板拉取渠道模型列表的代拉通道：浏览器直连模型服务常被跨域/Cloudflare 挡住，本地 Agent 不受跨域限制，用渠道自己的 Key 代拉一次。 */
