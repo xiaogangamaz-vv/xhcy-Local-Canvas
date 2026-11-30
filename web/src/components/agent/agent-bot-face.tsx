@@ -41,25 +41,26 @@ export function AgentBotFace({ size = 56, expression = "idle", theme }: { size?:
     }, [follow]);
 
     const ink = theme.node.text;
-    const strokeProps = { stroke: ink, strokeLinecap: "round" as const, fill: "none" };
+    const faceInk = theme.toolbar.panel;
+    const strokeProps = { stroke: faceInk, strokeLinecap: "round" as const, fill: "none" };
     let eyes: ReactNode;
     let mouth: ReactNode;
     if (expression === "typing") {
         eyes = (
             <>
-                <rect x="24" y="24" width="3" height="13" rx="1.5" fill={ink} />
-                <rect x="37" y="24" width="3" height="13" rx="1.5" fill={ink} />
+                <rect x="24" y="24" width="3" height="13" rx="1.5" fill={faceInk} />
+                <rect x="37" y="24" width="3" height="13" rx="1.5" fill={faceInk} />
             </>
         );
         mouth = <path d="M26.5 41.5 Q32 46 37.5 41.5" strokeWidth="2.6" {...strokeProps} />;
     } else if (expression === "thinking") {
         eyes = (
             <>
-                <rect x="22.5" y="24" width="6" height="5" rx="2.5" fill={ink} />
-                <rect x="35.5" y="24" width="6" height="5" rx="2.5" fill={ink} />
+                <rect x="22.5" y="24" width="6" height="5" rx="2.5" fill={faceInk} />
+                <rect x="35.5" y="24" width="6" height="5" rx="2.5" fill={faceInk} />
             </>
         );
-        mouth = <circle cx="32" cy="43.5" r="1.7" fill={ink} />;
+        mouth = <circle cx="32" cy="43.5" r="1.7" fill={faceInk} />;
     } else if (expression === "happy") {
         eyes = (
             <>
@@ -87,8 +88,8 @@ export function AgentBotFace({ size = 56, expression = "idle", theme }: { size?:
     } else {
         eyes = (
             <>
-                <rect x="22.5" y="26" width="6" height="10" rx="3" fill={ink} />
-                <rect x="35.5" y="26" width="6" height="10" rx="3" fill={ink} />
+                <rect x="22.5" y="26" width="6" height="10" rx="3" fill={faceInk} />
+                <rect x="35.5" y="26" width="6" height="10" rx="3" fill={faceInk} />
             </>
         );
         mouth = <path d="M26.5 41.5 Q32 46 37.5 41.5" strokeWidth="2.6" {...strokeProps} />;
@@ -98,13 +99,13 @@ export function AgentBotFace({ size = 56, expression = "idle", theme }: { size?:
         <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" className="shrink-0">
             <style>{FACE_CSS}</style>
             <g className={expression === "error" ? "abf-shake" : expression === "sleep" ? "abf-breathe" : undefined}>
-                <rect x="7" y="7" width="50" height="50" rx="16" fill={theme.toolbar.panel} stroke={theme.node.stroke} strokeWidth="1.5" />
+                <rect x="7" y="7" width="50" height="50" rx="16" fill={ink} stroke={ink} strokeWidth="1.5" />
                 <g style={{ transform: `translate(${look.x}px, ${look.y}px)` }}>
                     <g className={expression === "idle" ? "abf-blink" : expression === "typing" ? "abf-bob" : undefined}>{eyes}</g>
                     {mouth}
                 </g>
                 {expression === "sleep" ? (
-                    <text x="46" y="18" fontSize="11" fontWeight="600" fill={theme.node.faint} className="abf-z">
+                    <text x="46" y="18" fontSize="11" fontWeight="600" fill={faceInk} opacity="0.65" className="abf-z">
                         Z
                     </text>
                 ) : null}
