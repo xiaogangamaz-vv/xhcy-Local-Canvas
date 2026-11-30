@@ -1794,49 +1794,22 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationIdRef.current ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn } : undefined} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}
-                    <CreationModeBar
+                    <ComposerChipRow
                         theme={theme}
-                        value={creationMode}
-                        onChange={(mode) => {
+                        creationMode={creationMode}
+                        onCreationModeChange={(mode) => {
                             localStorage.setItem("canvas-agent-creation-mode", mode);
                             setAgentState({ creationMode: mode });
                         }}
+                        onStartWorkflow={startWorkflow}
                     />
-                    <WorkflowEntryBar theme={theme} onStart={startWorkflow} />
-                    {runtime === "native" ? (
-                        <div className="px-3 pb-1.5">
-                            <div className="flex items-center gap-2">
-                                <select
-                                    aria-label={t("agent.nativeModel.label")}
-                                    value={effectiveNativeModelValue}
-                                    onChange={(event) => setNativeModelValue(event.target.value)}
-                                    className="min-w-0 flex-1 rounded-md border px-2 py-1 text-xs outline-none"
-                                    style={{ background: "transparent", color: theme.node.text, borderColor: theme.node.stroke }}
-                                >
-                                    {nativeTextModelOptions.some((option) => option.value === effectiveNativeModelValue) ? null : <option value={effectiveNativeModelValue}>{effectiveNativeModelName}</option>}
-                                    {nativeTextModelOptions.map((option) => (
-                                        <option key={option.value} value={option.value}>
-                                            {option.name}
-                                            {visionSupportSync(option.name, option.vision).vision ? t("agent.nativeModel.visionSuffix") : ""}
-                                            {aiConfig.channels.length > 1 ? ` · ${option.channelName}` : ""}
-                                        </option>
-                                    ))}
-                                </select>
-                                {nativeVision ? (
-                                    <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
-                                        {nativeVision.vision ? (nativeVision.source === "heuristic" ? t("agent.nativeModel.visionHeuristic") : t("agent.nativeModel.visionYes")) : t("agent.nativeModel.visionNo")}
-                                    </span>
-                                ) : null}
-                            </div>
-                            {nativeVision && !nativeVision.vision && (attachments.length > 0 || canvasReferences.length > 0) ? (
-                                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]" style={{ color: theme.node.muted }}>
-                                    <span>{t("agent.nativeModel.noVisionWarning", { model: effectiveNativeModelName })}</span>
-                                    {firstVisionModelOption ? (
-                                        <button type="button" className="underline" style={{ color: theme.node.text }} onClick={() => setNativeModelValue(firstVisionModelOption.value)}>
-                                            {t("agent.nativeModel.switchTo", { model: firstVisionModelOption.name })}
-                                        </button>
-                                    ) : null}
-                                </div>
+                    {runtime === "native" && nativeVision && !nativeVision.vision && (attachments.length > 0 || canvasReferences.length > 0) ? (
+                        <div className="flex flex-wrap items-center gap-2 px-3 pb-1.5 text-[11px]" style={{ color: theme.node.muted }}>
+                            <span>{t("agent.nativeModel.noVisionWarning", { model: effectiveNativeModelName })}</span>
+                            {firstVisionModelOption ? (
+                                <button type="button" className="underline" style={{ color: theme.node.text }} onClick={() => setNativeModelValue(firstVisionModelOption.value)}>
+                                    {t("agent.nativeModel.switchTo", { model: firstVisionModelOption.name })}
+                                </button>
                             ) : null}
                         </div>
                     ) : null}
@@ -1881,7 +1854,36 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                             setAgentState({ reasoningEffort });
                         }}
                         left={
-                            attachments.length ? (
+                            runtime === "native" ? (
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                    <select
+                                        aria-label={t("agent.nativeModel.label")}
+                                        value={effectiveNativeModelValue}
+                                        onChange={(event) => setNativeModelValue(event.target.value)}
+                                        className="h-7 min-w-0 w-44 max-w-[36vw] rounded-full border px-2 text-xs outline-none"
+                                        style={{ background: "transparent", color: theme.node.text, borderColor: theme.node.stroke }}
+                                    >
+                                        {nativeTextModelOptions.some((option) => option.value === effectiveNativeModelValue) ? null : <option value={effectiveNativeModelValue}>{effectiveNativeModelName}</option>}
+                                        {nativeTextModelOptions.map((option) => (
+                                            <option key={option.value} value={option.value}>
+                                                {option.name}
+                                                {visionSupportSync(option.name, option.vision).vision ? t("agent.nativeModel.visionSuffix") : ""}
+                                                {aiConfig.channels.length > 1 ? ` · ${option.channelName}` : ""}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {nativeVision ? (
+                                        <span className="hidden shrink-0 text-[11px] @min-[520px]:inline" style={{ color: theme.node.muted }}>
+                                            {nativeVision.vision ? (nativeVision.source === "heuristic" ? t("agent.nativeModel.visionHeuristic") : t("agent.nativeModel.visionYes")) : t("agent.nativeModel.visionNo")}
+                                        </span>
+                                    ) : null}
+                                    {attachments.length ? (
+                                        <span className="hidden text-[11px] @min-[660px]:inline" style={{ color: theme.node.muted }}>
+                                            {formatBytes(attachmentPayloadBytes(attachments))} / 30MB
+                                        </span>
+                                    ) : null}
+                                </span>
+                            ) : attachments.length ? (
                                 <span className="hidden text-[11px] @min-[660px]:inline" style={{ color: theme.node.muted }}>
                                     {formatBytes(attachmentPayloadBytes(attachments))} / 30MB
                                 </span>
@@ -1897,52 +1899,54 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     return embedded ? content : null;
 }
 
-function WorkflowEntryBar({ theme, onStart }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onStart: (workflow: (typeof AGENT_WORKFLOWS)[number]) => void }) {
+/**
+ * 输入框上方只留一行 chip：创作模式在前、一句话工作流在后，中间一条细分隔线。
+ * 不换行、横向可滚动——定稿预览就是一行，早期分成两组带标签各占一行（窄面板下
+ * 模式组还要折成两行）把输入区上方堆得太挤。分组标签随之去掉，chip 本身自带文字。
+ */
+function ComposerChipRow({
+    theme,
+    creationMode,
+    onCreationModeChange,
+    onStartWorkflow,
+}: {
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    creationMode: AgentCreationMode;
+    onCreationModeChange: (mode: AgentCreationMode) => void;
+    onStartWorkflow: (workflow: (typeof AGENT_WORKFLOWS)[number]) => void;
+}) {
     const { t } = useTranslation();
-    const icons: Record<string, typeof ShoppingBag> = { ecommerce: ShoppingBag, storyboard: Clapperboard };
+    const workflowIcons: Record<string, typeof ShoppingBag> = { ecommerce: ShoppingBag, storyboard: Clapperboard };
     return (
-        <div className="flex flex-wrap items-center gap-1 px-3 pt-1.5">
-            <span className="mr-0.5 text-[11px]" style={{ color: theme.node.muted }}>
-                {t("agent.workflows.label")}
-            </span>
-            {AGENT_WORKFLOWS.map((workflow) => {
-                const Icon = icons[workflow.id] || Sparkles;
-                return (
-                    <button
-                        key={workflow.id}
-                        type="button"
-                        className="flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs leading-none transition hover:bg-black/5 dark:hover:bg-white/10"
-                        style={{ borderColor: theme.node.stroke, color: theme.node.muted }}
-                        onClick={() => onStart(workflow)}
-                    >
-                        <Icon className="size-3" />
-                        {t(workflow.labelKey)}
-                    </button>
-                );
-            })}
-        </div>
-    );
-}
-
-function CreationModeBar({ theme, value, onChange }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes]; value: AgentCreationMode; onChange: (mode: AgentCreationMode) => void }) {
-    const { t } = useTranslation();
-    return (
-        <div className="flex flex-wrap items-center gap-1 px-3 pt-2">
-            <span className="mr-0.5 text-[11px]" style={{ color: theme.node.muted }}>
-                {t("agent.modes.label")}
-            </span>
+        <div className="flex items-center gap-1 overflow-x-auto px-3 pb-0.5 pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {AGENT_CREATION_MODES.map((mode) => {
-                const selected = mode.value === value;
+                const selected = mode.value === creationMode;
                 return (
                     <button
                         key={mode.value}
                         type="button"
                         aria-pressed={selected}
-                        className={`h-7 rounded-full border px-2.5 text-xs leading-none transition hover:bg-black/5 dark:hover:bg-white/10 ${selected ? "font-medium" : ""}`}
+                        className={`h-7 shrink-0 rounded-full border px-2.5 text-xs leading-none transition hover:bg-black/5 dark:hover:bg-white/10 ${selected ? "font-medium" : ""}`}
                         style={{ borderColor: selected ? theme.node.text : theme.node.stroke, color: selected ? theme.node.text : theme.node.muted }}
-                        onClick={() => onChange(mode.value)}
+                        onClick={() => onCreationModeChange(mode.value)}
                     >
                         {t(mode.labelKey)}
+                    </button>
+                );
+            })}
+            <span className="mx-1 h-4 w-px shrink-0" style={{ background: theme.node.stroke }} />
+            {AGENT_WORKFLOWS.map((workflow) => {
+                const Icon = workflowIcons[workflow.id] || Sparkles;
+                return (
+                    <button
+                        key={workflow.id}
+                        type="button"
+                        className="flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs leading-none transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ borderColor: theme.node.stroke, color: theme.node.muted }}
+                        onClick={() => onStartWorkflow(workflow)}
+                    >
+                        <Icon className="size-3" />
+                        {t(workflow.labelKey)}
                     </button>
                 );
             })}

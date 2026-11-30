@@ -65,12 +65,12 @@ export function AgentEmptyState({
             <div className="mt-5 text-center text-[22px] font-bold leading-8" style={{ color: theme.node.text }}>
                 {t("agent.empty.title")}
             </div>
-            <div className="mt-7 w-full divide-y">
+            <div className="mt-8 w-full divide-y">
                 {rows.map((row) => (
                     <button
                         key={row.label}
                         type="button"
-                        className="flex w-full items-center justify-between py-[11px] text-left text-[14px] font-normal transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                        className="flex w-full items-center justify-between py-4 text-left text-[14px] font-normal transition-colors hover:bg-black/5 dark:hover:bg-white/5"
                         style={{ color: theme.node.text, borderColor: theme.node.stroke }}
                         onClick={row.onClick}
                     >
