@@ -228,6 +228,8 @@ export default {
     },
     canvas: {
         defaultTitle: "星火画布 {{count}}",
+        oneSentence: { placeholder: "一句话开始创作：例如「帮我把产品图做成电商主图」", start: "开始创作" },
+        jiangnanTemplate: { title: "江南古镇场景", description: "一键新建项目，Agent 按 scene-building 技能搭一座江南古镇：先定氛围，再建结构、生成主全景与各分区。" },
         storyboardPanel: {
             title: "分镜进度",
             collapse: "收起",
@@ -368,7 +370,7 @@ export default {
         board: { title: "故事板", expand: "展开故事板", collapse: "收起", locate: "定位到分镜表节点", empty: "还没有镜头", summary: "共 {{total}} 镜 · 已出图 {{images}} · 已成片 {{videos}}", totalDuration: "总时长 {{seconds}} 秒", duration: "{{seconds}} 秒", noProduct: "未生成", productMissing: "产物节点已删除", summaryMissing: "{{count}} 个镜头的产物节点已被删除" },
     },
     subjects: {
-        title: "主体库", expand: "主体库", add: "新建主体", empty: "还没有主体，新建一个角色、场景或道具，跨项目都能复用。", loading: "正在加载主体库…", corrupt: "主体库数据已损坏（版本不识别或结构异常），为保护原数据，本面板只读。", untitled: "未命名主体", name: "名称", namePlaceholder: "给主体起个名字", kindLabel: "类型", kind: { character: "角色", scene: "场景", prop: "道具", other: "其他" }, appearance: "外观", appearancePlaceholder: "发型、五官、体型等外观要点", outfit: "服装", outfitPlaceholder: "常穿服装与配饰", personality: "性格", personalityPlaceholder: "性格与气质要点", tags: "标签", tagsPlaceholder: "逗号分隔，如：主角,现代", lockImages: "锁定图组", lockImagesEmpty: "还没有锁定图，从资产库挑几张参考图", addFromAssets: "从资产添加", noImageAssets: "资产库里还没有图片资产", rolePlaceholder: "视图，如 正面/背面/面部特写", removeImage: "移除", save: "保存", cancel: "取消", edit: "编辑", confirmDelete: "确认删除？", use: "用于生成", lockCount: "{{count}} 张锁定图", applied: "已把「{{name}}」的 {{count}} 张锁定图加入画布",
+        title: "主体库", expand: "主体库", add: "新建主体", createFromTheme: "从主题新建场景…", empty: "还没有主体，新建一个角色、场景或道具，跨项目都能复用。", loading: "正在加载主体库…", corrupt: "主体库数据已损坏（版本不识别或结构异常），为保护原数据，本面板只读。", untitled: "未命名主体", name: "名称", namePlaceholder: "给主体起个名字", kindLabel: "类型", kind: { character: "角色", scene: "场景", prop: "道具", other: "其他" }, appearance: "外观", appearancePlaceholder: "发型、五官、体型等外观要点", outfit: "服装", outfitPlaceholder: "常穿服装与配饰", personality: "性格", personalityPlaceholder: "性格与气质要点", tags: "标签", tagsPlaceholder: "逗号分隔，如：主角,现代", lockImages: "锁定图组", lockImagesEmpty: "还没有锁定图，从资产库挑几张参考图", addFromAssets: "从资产添加", noImageAssets: "资产库里还没有图片资产", rolePlaceholder: "视图，如 正面/背面/面部特写", removeImage: "移除", save: "保存", cancel: "取消", edit: "编辑", confirmDelete: "确认删除？", use: "用于生成", lockCount: "{{count}} 张锁定图", applied: "已把「{{name}}」的 {{count}} 张锁定图加入画布",
     },
     director: {
         title: "导演选择器", expand: "导演选择器", empty: "还没有勾选风格，点一个预设卡片开始混搭。", remove: "移除", promptPreview: "提示词后缀预览", palette: "生效色板", aspectHint: "画幅建议 {{ratio}}（来自 {{name}}）", overridden: "维度覆盖：{{dimension}} 由「{{from}}」改为「{{to}}」", suggestionNote: "画幅为建议值，不会自动修改生成参数", dimension: { palette: "色板", composition: "构图", camera: "机位", lighting: "光影", rhythm: "节奏" },

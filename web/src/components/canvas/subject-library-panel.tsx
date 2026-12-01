@@ -5,12 +5,15 @@ import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
     createSubject,
+    createSubjectFromTheme,
+    loadAvailableSceneThemes,
     loadSubjectLibrary,
     removeSubject,
     saveSubjectLibrary,
     subjectReferenceList,
     updateSubject,
     SUBJECT_KINDS,
+    type SceneThemeLike,
     type Subject,
     type SubjectKind,
     type SubjectLockImage,
@@ -63,6 +66,8 @@ export function SubjectLibraryPanel({ onUseSubject, style }: SubjectLibraryPanel
     const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
     const [picking, setPicking] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+    const [sceneThemes, setSceneThemes] = useState<SceneThemeLike[]>([]);
+    const [themeError, setThemeError] = useState<string | null>(null);
 
     useEffect(() => {
         let cancelled = false;
@@ -71,6 +76,20 @@ export function SubjectLibraryPanel({ onUseSubject, style }: SubjectLibraryPanel
             setSubjects(loaded.subjects);
             setCorrupt(loaded.corrupt);
         });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        void loadAvailableSceneThemes()
+            .then((themes) => {
+                if (!cancelled) setSceneThemes(themes);
+            })
+            .catch(() => {
+                // 场景主题契约模块未就绪时「从主题新建场景」入口不显示，不影响主体库其余功能。
+            });
         return () => {
             cancelled = true;
         };
@@ -86,6 +105,23 @@ export function SubjectLibraryPanel({ onUseSubject, style }: SubjectLibraryPanel
         if (corrupt) return;
         setSubjects(next);
         void saveSubjectLibrary(next);
+    };
+
+    const createFromTheme = (themeId: string) => {
+        if (!themeId || corrupt) return;
+        setThemeError(null);
+        void (async () => {
+            try {
+                const created = await createSubjectFromTheme(themeId);
+                const loaded = await loadSubjectLibrary();
+                setSubjects(loaded.subjects);
+                setCorrupt(loaded.corrupt);
+                // 选中新建条目：直接打开它的编辑表单，便于补锁定图、核对主题档案。
+                setEditing({ id: created.id, draft: draftOf(created) });
+            } catch (error) {
+                setThemeError(error instanceof Error ? error.message : String(error));
+            }
+        })();
     };
 
     const saveDraft = () => {
@@ -159,6 +195,25 @@ export function SubjectLibraryPanel({ onUseSubject, style }: SubjectLibraryPanel
                 {corrupt ? (
                     <p className="rounded-md px-2 py-1.5 text-[11px] leading-relaxed" style={{ color: "#ef4444" }}>
                         {t("subjects.corrupt")}
+                    </p>
+                ) : null}
+
+                {/* 「从主题新建场景」入口（M1）：文案走 subjects.createFromTheme。 */}
+                {!corrupt && !editing && subjects !== null && sceneThemes.length ? (
+                    <div className="pt-1">
+                        <select className={inputClass} style={inputStyle} value="" aria-label={t("subjects.createFromTheme")} onChange={(event) => createFromTheme(event.target.value)}>
+                            <option value="">{t("subjects.createFromTheme")}</option>
+                            {sceneThemes.map((theme) => (
+                                <option key={theme.id} value={theme.id}>
+                                    {theme.name}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                ) : null}
+                {themeError ? (
+                    <p className="rounded-md px-2 py-1.5 text-[11px] leading-relaxed" style={{ color: "#ef4444" }}>
+                        {themeError}
                     </p>
                 ) : null}
 

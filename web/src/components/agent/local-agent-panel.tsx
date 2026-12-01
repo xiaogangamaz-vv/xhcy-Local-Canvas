@@ -69,6 +69,7 @@ import {
     type AgentEventPayload,
 } from "./agent-event-formatters";
 import { emptyAgentMessageQueue, enqueueQueuedMessage, markQueuedMessageFailed, planQueueDrain, removeQueuedMessage, takeQueuedMessage, type AgentQueueContext } from "./agent-message-queue";
+import { peekPendingAgentMessage, setPendingAgentMessage, takePendingAgentMessage } from "@/lib/canvas/pending-agent-message";
 import { findProvider, isGenericRuntime, isThreadlessAgent, providerLabel, readProviderConversationId, writeProviderConversationId } from "./agent-runtimes";
 import { AgentHistoryView, AgentNativeHistoryView } from "./agent-history-view";
 import { AgentLogView } from "./agent-log-view";
@@ -1589,6 +1590,52 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     useEffect(() => {
         drainQueueRef.current = () => void drainQueue();
     });
+
+    // —— 一句话入口接入点（one-sentence entry）：首页建项目时按 projectId 暂存了一条待发消息，
+    // 项目打开后由这里消费。消费语义：先 peek 确认当前可发送（已连接、线程空闲、输入框无草稿）才 take，
+    // 忙时不取、留待空闲后重试，避免取走后丢失；take 后文本进输入框并走现有 sendPrompt 通道只发一次，
+    // 存储已清除，刷新页面不会重发。若 take 后、发送前状态又变忙或出现草稿，则回存待发消息、下轮再试。
+    const pendingEntryHandledRef = useRef("");
+    const pendingEntryEmptyRef = useRef("");
+    const pendingEntryInFlightRef = useRef(false);
+    const pendingEntryAutoSendRef = useRef<string | null>(null);
+    useEffect(() => {
+        const projectId = canvasContextRef.current?.snapshot.projectId || "";
+        if (!projectId || pendingEntryHandledRef.current === projectId || pendingEntryInFlightRef.current) return;
+        const state = useAgentStore.getState();
+        const idle = state.connected && !state.sending && !state.waiting && !state.loadingThreads && (state.runtime !== "codex" || ["ready", "warning"].includes(state.conversation.status));
+        if (!idle || state.prompt.trim() || state.attachments.length || state.canvasReferences.length) return;
+        if (pendingEntryEmptyRef.current === projectId) return;
+        pendingEntryInFlightRef.current = true;
+        void (async () => {
+            try {
+                const peeked = await peekPendingAgentMessage(projectId);
+                if (!peeked) {
+                    pendingEntryEmptyRef.current = projectId;
+                    return;
+                }
+                const taken = await takePendingAgentMessage(projectId);
+                if (!taken) return;
+                const latest = useAgentStore.getState();
+                if (latest.sending || latest.waiting || latest.prompt.trim() || latest.attachments.length || latest.canvasReferences.length) {
+                    await setPendingAgentMessage(projectId, taken);
+                    return;
+                }
+                pendingEntryHandledRef.current = projectId;
+                pendingEntryAutoSendRef.current = taken;
+                setAgentState({ prompt: taken });
+            } finally {
+                pendingEntryInFlightRef.current = false;
+            }
+        })();
+    });
+    // 待发消息已进输入框：等这次渲染的 prompt 与它一致时，走现有 sendPrompt 通道发出去（只发一次）。
+    useEffect(() => {
+        if (pendingEntryAutoSendRef.current && prompt === pendingEntryAutoSendRef.current) {
+            pendingEntryAutoSendRef.current = null;
+            void sendPrompt();
+        }
+    }, [prompt]);
 
     // 「继续发送」：解除暂停后立刻尝试接续（上下文仍不对齐时 drain 会再次拦下并标 contextChanged）。
     const resumeQueue = () => {

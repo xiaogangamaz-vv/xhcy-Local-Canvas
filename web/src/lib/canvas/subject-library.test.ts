@@ -3,13 +3,17 @@ import { describe, expect, test } from "bun:test";
 
 import {
     createSubject,
+    createSubjectFromTheme,
     findSubject,
+    loadAvailableSceneThemes,
     loadSubjectLibrary,
     parseSubjectLibrary,
     removeSubject,
     serializeSubjectLibrary,
     subjectReferenceList,
     updateSubject,
+    type CreateSubjectFromThemeDeps,
+    type SceneThemeLike,
     type Subject,
 } from "./subject-library";
 
@@ -126,5 +130,104 @@ describe("loadSubjectLibrary", () => {
     test("absent storage reads as an empty, non-corrupt library", async () => {
         // bun test 环境无 window，localForageStorage.getItem 返回 null，即「无存档」分支。
         expect(await loadSubjectLibrary()).toEqual({ subjects: [], corrupt: false });
+    });
+});
+
+describe("createSubjectFromTheme", () => {
+    const JIANGNAN: SceneThemeLike = { id: "jiangnan-ancient-town", name: "江南古镇" };
+
+    // 内存版契约 + 存储注入：主题解析与落库都走 deps，不依赖 scene-themes.ts 与真实存储。
+    const themeDeps = (initial: Subject[] = [], fixed?: { id: string }) => {
+        let stored = initial;
+        let saves = 0;
+        const deps: CreateSubjectFromThemeDeps = {
+            getSceneTheme: (id) => (id === JIANGNAN.id ? JIANGNAN : undefined),
+            listSceneThemes: () => [JIANGNAN],
+            buildSceneSubjectDraft: (theme) => ({
+                name: theme.name,
+                kind: "scene",
+                profile: { appearance: "粉墙黛瓦，临水而建", outfit: "", personality: "" },
+                tags: ["江南", "古镇"],
+            }),
+            loadLibrary: async () => ({ subjects: stored, corrupt: false }),
+            saveLibrary: async (subjects) => {
+                saves += 1;
+                stored = subjects;
+            },
+            id: fixed?.id,
+            now: NOW,
+        };
+        return { deps, stored: () => stored, saves: () => saves };
+    };
+
+    test("creates a scene subject from the draft, stamps themeId, and persists it", async () => {
+        const fake = themeDeps([], { id: "from-theme-1" });
+        const created = await createSubjectFromTheme(JIANGNAN.id, fake.deps);
+        expect(created.kind).toBe("scene");
+        expect(created.themeId).toBe(JIANGNAN.id);
+        expect(created.name).toBe("江南古镇");
+        expect(created.profile.appearance).toContain("粉墙黛瓦");
+        expect(created.tags).toEqual(["江南", "古镇"]);
+        expect(fake.saves()).toBe(1);
+        // 落库后能 list 出，且序列化往返后 themeId 还在。
+        const listed = parseSubjectLibrary(serializeSubjectLibrary(fake.stored()));
+        expect(listed?.map((subject) => subject.id)).toEqual(["from-theme-1"]);
+        expect(listed?.[0].themeId).toBe(JIANGNAN.id);
+    });
+
+    test("unknown theme id throws and writes nothing", async () => {
+        const fake = themeDeps();
+        let thrown: unknown = null;
+        try {
+            await createSubjectFromTheme("no-such-theme", fake.deps);
+        } catch (error) {
+            thrown = error;
+        }
+        expect(thrown).toBeInstanceOf(Error);
+        expect((thrown as Error).message).toContain("no-such-theme");
+        expect(fake.saves()).toBe(0);
+        expect(fake.stored()).toEqual([]);
+    });
+
+    test("refuses to write when the stored library is corrupt", async () => {
+        const fake = themeDeps();
+        fake.deps.loadLibrary = async () => ({ subjects: [], corrupt: true });
+        let thrown: unknown = null;
+        try {
+            await createSubjectFromTheme(JIANGNAN.id, fake.deps);
+        } catch (error) {
+            thrown = error;
+        }
+        expect(thrown).toBeInstanceOf(Error);
+        expect(fake.saves()).toBe(0);
+    });
+
+    test("same theme twice creates two subjects (createSubject has no name dedupe)", async () => {
+        const fake = themeDeps();
+        const first = await createSubjectFromTheme(JIANGNAN.id, fake.deps);
+        const second = await createSubjectFromTheme(JIANGNAN.id, fake.deps);
+        expect(first.id).not.toBe(second.id);
+        expect(fake.stored().map((subject) => subject.name)).toEqual(["江南古镇", "江南古镇"]);
+        expect(fake.stored().every((subject) => subject.themeId === JIANGNAN.id)).toBe(true);
+    });
+
+    test("loadAvailableSceneThemes uses the injected lister", async () => {
+        const fake = themeDeps();
+        expect(await loadAvailableSceneThemes(fake.deps)).toEqual([JIANGNAN]);
+    });
+
+    test("legacy payloads without themeId still parse; themeId reads as undefined", () => {
+        const legacy = JSON.stringify({
+            version: 1,
+            subjects: [{ id: "s", name: "旧场景", kind: "scene", createdAt: NOW, updatedAt: NOW, profile: { appearance: "a", outfit: "", personality: "" }, lockImages: [], tags: [] }],
+        });
+        const parsed = parseSubjectLibrary(legacy);
+        expect(parsed).toHaveLength(1);
+        expect(parsed?.[0].themeId).toBeUndefined();
+    });
+
+    test("a non-string themeId in storage is rejected as corrupt", () => {
+        const bad = JSON.stringify({ version: 1, subjects: [{ id: "s", name: "x", kind: "scene", themeId: 42, createdAt: NOW, updatedAt: NOW }] });
+        expect(parseSubjectLibrary(bad)).toBeNull();
     });
 });

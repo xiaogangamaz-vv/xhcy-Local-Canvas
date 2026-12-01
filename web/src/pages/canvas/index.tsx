@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, App, Button } from "antd";
-import { Download, FileUp, Plus } from "lucide-react";
+import { Alert, App, Button, Input } from "antd";
+import { Download, FileUp, Landmark, Plus, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { readZip } from "@/lib/zip";
@@ -14,6 +14,10 @@ import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { hasAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
+import { setPendingAgentMessage } from "@/lib/canvas/pending-agent-message";
+
+/** 江南古镇模板的固定待发消息：项目打开后由 Agent 面板作为首条消息发出（scene-building 技能由 M1 批次 3 提供）。 */
+const JIANGNAN_TOWN_TEMPLATE_MESSAGE = "请用 scene-building 技能为我搭建一个江南古镇场景：先确认氛围，再建结构、生成主全景和各分区。";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
@@ -38,6 +42,20 @@ export default function CanvasPage() {
         navigate(`/canvas/${id}${agentQuery}${agentHash}`, { replace: Boolean(agentHash) });
     };
     const createAndEnter = () => enterProject(createProject(t("canvas.defaultTitle", { count: projects.length + 1 })));
+    // 一句话入口：建新项目 → 把这句话存为该项目的待发消息 → 进项目页，面板打开后自动作为首条消息发出。
+    const [sentence, setSentence] = useState("");
+    const startFromSentence = async () => {
+        const text = sentence.trim();
+        if (!text) return;
+        const id = createProject(t("canvas.defaultTitle", { count: projects.length + 1 }));
+        await setPendingAgentMessage(id, text);
+        enterProject(id);
+    };
+    const startFromJiangnanTemplate = async () => {
+        const id = createProject(t("canvas.defaultTitle", { count: projects.length + 1 }));
+        await setPendingAgentMessage(id, JIANGNAN_TOWN_TEMPLATE_MESSAGE);
+        enterProject(id);
+    };
     const importCanvas = async (file?: File) => {
         if (!file) return;
         try {
@@ -130,6 +148,36 @@ export default function CanvasPage() {
                 </header>
 
                 {saveError ? <Alert type="error" showIcon message={`保存失败：本地存储空间不足或不可用，最近的修改可能未保存（${saveError}）`} /> : null}
+
+                {hydrated ? (
+                    <section className="flex flex-col gap-4">
+                        {/* 一句话入口（M1）：文案走 canvas.oneSentence.* / canvas.jiangnanTemplate.* */}
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Input
+                                className="min-w-64 flex-1"
+                                value={sentence}
+                                onChange={(event) => setSentence(event.target.value)}
+                                onPressEnter={() => void startFromSentence()}
+                                placeholder={t("canvas.oneSentence.placeholder")}
+                                prefix={<Sparkles className="size-4 text-stone-400" />}
+                            />
+                            <Button type="primary" disabled={!sentence.trim()} onClick={() => void startFromSentence()}>
+                                {t("canvas.oneSentence.start")}
+                            </Button>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => void startFromJiangnanTemplate()}
+                            className="flex items-center gap-4 border border-stone-200 px-5 py-4 text-left transition-colors hover:bg-stone-100 dark:border-stone-800 dark:hover:bg-stone-900"
+                        >
+                            <Landmark className="size-8 shrink-0 text-stone-400" />
+                            <span>
+                                <span className="block font-medium">{t("canvas.jiangnanTemplate.title")}</span>
+                                <span className="mt-1 block text-sm text-stone-500">{t("canvas.jiangnanTemplate.description")}</span>
+                            </span>
+                        </button>
+                    </section>
+                ) : null}
 
                 {!hydrated ? (
                     <section className="flex min-h-[360px] items-center justify-center border-y border-stone-200 text-sm text-stone-500 dark:border-stone-800">{t("canvas.loading")}</section>

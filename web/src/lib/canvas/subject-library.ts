@@ -10,6 +10,8 @@ import { nanoid } from "nanoid";
 
 import { localForageStorage } from "@/lib/localforage-storage";
 
+import { buildSceneSubjectDraft, getSceneTheme, listSceneThemes, type SceneTheme } from "./scene-themes";
+
 export const SUBJECT_LIBRARY_STORAGE_KEY = "xhcy-canvas:subject_library";
 export const SUBJECT_LIBRARY_VERSION = 1;
 
@@ -38,6 +40,13 @@ export type Subject = {
     id: string;
     name: string;
     kind: SubjectKind;
+    /**
+     * 场景主题来源标记（scene-themes 的主题 id），仅「从主题新建场景」写入，手工新建的主体无此字段。
+     * 兼容性判断：这是可选字段，version 1 的存量数据没有该字段、缺失即 undefined，不构成版本
+     * 不兼容，故信封 version 保持 1、不做迁移；只有字段存在但类型损坏（非字符串）时才按整份
+     * 拒绝纪律处理（见 parseSubject）。
+     */
+    themeId?: string;
     profile: SubjectProfile;
     lockImages: SubjectLockImage[];
     tags: string[];
@@ -48,6 +57,7 @@ export type Subject = {
 export type NewSubject = {
     name: string;
     kind?: SubjectKind;
+    themeId?: string;
     profile?: Partial<SubjectProfile>;
     lockImages?: SubjectLockImage[];
     tags?: string[];
@@ -99,6 +109,7 @@ export function createSubject(input: NewSubject, options?: { id?: string; now?: 
         id: options?.id ?? nanoid(),
         name: input.name,
         kind: input.kind && SUBJECT_KINDS.includes(input.kind) ? input.kind : "character",
+        themeId: typeof input.themeId === "string" && input.themeId ? input.themeId : undefined,
         profile: emptyProfile(input.profile),
         lockImages: cleanLockImages(referenced) ?? [],
         tags: cleanTags(input.tags ?? []),
@@ -167,6 +178,8 @@ function parseSubject(value: unknown): Subject | null {
     if (typeof raw.name !== "string") return null;
     if (!SUBJECT_KINDS.includes(raw.kind as SubjectKind)) return null;
     if (typeof raw.createdAt !== "string" || typeof raw.updatedAt !== "string") return null;
+    // themeId 可选：缺失（version 1 存量数据）正常放行；存在但非字符串视为损坏，整份拒绝。
+    if (raw.themeId !== undefined && typeof raw.themeId !== "string") return null;
     const profileRaw = (raw.profile && typeof raw.profile === "object" && !Array.isArray(raw.profile) ? raw.profile : {}) as Record<string, unknown>;
     for (const field of ["appearance", "outfit", "personality"] as const) {
         if (profileRaw[field] !== undefined && typeof profileRaw[field] !== "string") return null;
@@ -177,6 +190,7 @@ function parseSubject(value: unknown): Subject | null {
         id: raw.id,
         name: raw.name,
         kind: raw.kind as SubjectKind,
+        themeId: typeof raw.themeId === "string" && raw.themeId ? raw.themeId : undefined,
         profile: emptyProfile(profileRaw as Partial<SubjectProfile>),
         lockImages,
         tags: cleanTags(raw.tags ?? []),
@@ -223,4 +237,70 @@ export async function loadSubjectLibrary(): Promise<SubjectLibraryLoad> {
 
 export async function saveSubjectLibrary(subjects: Subject[]): Promise<void> {
     await localForageStorage.setItem(SUBJECT_LIBRARY_STORAGE_KEY, serializeSubjectLibrary(subjects));
+}
+
+/**
+ * 场景主题（scene-themes 契约）：主题包提供场景的拆解知识与风格模板，
+ * buildSceneSubjectDraft(theme) 给出可直接落库的主体草稿。本模块只消费契约的三个函数，
+ * 主题对象除 id/name 外整包透传给 buildSceneSubjectDraft，故这里只镜像这两个字段。
+ */
+export type SceneThemeLike = {
+    id: string;
+    name: string;
+    [key: string]: unknown;
+};
+
+type SceneThemesContract = {
+    getSceneTheme: (id: string) => SceneThemeLike | undefined;
+    listSceneThemes: () => SceneThemeLike[];
+    buildSceneSubjectDraft: (theme: SceneThemeLike) => NewSubject;
+};
+
+export type CreateSubjectFromThemeDeps = {
+    getSceneTheme?: SceneThemesContract["getSceneTheme"];
+    listSceneThemes?: SceneThemesContract["listSceneThemes"];
+    buildSceneSubjectDraft?: SceneThemesContract["buildSceneSubjectDraft"];
+    loadLibrary?: () => Promise<SubjectLibraryLoad>;
+    saveLibrary?: (subjects: Subject[]) => Promise<void>;
+    /** 测试注入：固定新主体的 id 与时间戳；缺省走 createSubject 默认（nanoid / 当前时间）。 */
+    id?: string;
+    now?: string;
+};
+
+// 契约模块 ./scene-themes 已落地（M1 集成时由变量说明符动态 import 改为顶部静态 import）。
+async function loadSceneThemesContract(): Promise<SceneThemesContract> {
+    return {
+        getSceneTheme: (id) => getSceneTheme(id),
+        listSceneThemes: () => listSceneThemes(),
+        buildSceneSubjectDraft: (theme) => buildSceneSubjectDraft(theme as unknown as SceneTheme),
+    };
+}
+
+/** 列出可用场景主题（面板的「从主题新建场景」入口用）；契约模块未就绪时调用方应捕获异常并隐藏入口。 */
+export async function loadAvailableSceneThemes(deps?: CreateSubjectFromThemeDeps): Promise<SceneThemeLike[]> {
+    if (deps?.listSceneThemes) return deps.listSceneThemes();
+    return (await loadSceneThemesContract()).listSceneThemes();
+}
+
+/**
+ * 从场景主题新建主体并落库：查主题 → 取草稿 → 走 createSubject 同一写路径（同一校验、
+ * 同一落盘）插到库首并保存，返回新建主体。同名主体已存在时的语义与 createSubject 一致：
+ * 不做同名去重，每次调用都新建一份（新 id），是否保留副本由用户在面板里删改。
+ * 主题不存在、或存储已损坏（按全库纪律拒写，绝不覆盖原文）时抛错，不写任何数据。
+ */
+export async function createSubjectFromTheme(themeId: string, deps: CreateSubjectFromThemeDeps = {}): Promise<Subject> {
+    let getSceneTheme = deps.getSceneTheme;
+    let buildDraft = deps.buildSceneSubjectDraft;
+    if (!getSceneTheme || !buildDraft) {
+        const contract = await loadSceneThemesContract();
+        getSceneTheme ??= contract.getSceneTheme;
+        buildDraft ??= contract.buildSceneSubjectDraft;
+    }
+    const theme = getSceneTheme(themeId);
+    if (!theme) throw new Error(`场景主题不存在：${themeId}`);
+    const loaded = await (deps.loadLibrary ?? loadSubjectLibrary)();
+    if (loaded.corrupt) throw new Error("主体库存储已损坏，拒绝从主题新建主体");
+    const subject = createSubject({ ...buildDraft(theme), themeId }, { id: deps.id, now: deps.now });
+    await (deps.saveLibrary ?? saveSubjectLibrary)([subject, ...loaded.subjects]);
+    return subject;
 }
