@@ -1,0 +1,131 @@
+// @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
+import { describe, expect, test } from "bun:test";
+
+import { buildStoryboardBoard, buildStoryboardBoards } from "./storyboard-view-model";
+import type { StoryboardMirror, StoryboardShotMirror } from "./storyboard-mirror";
+import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+
+const shot = (partial: Partial<StoryboardShotMirror> & { no: number }): StoryboardShotMirror => ({ state: "draft", ...partial });
+const mirror = (shots: StoryboardShotMirror[]): StoryboardMirror => ({ version: 1, step: 3, confirmedSteps: [], shots });
+
+function node(partial: Partial<CanvasNodeData> & { id: string }): CanvasNodeData {
+    return { type: CanvasNodeType.Text, title: partial.id, position: { x: 0, y: 0 }, width: 320, height: 200, metadata: {}, ...partial } as CanvasNodeData;
+}
+
+function imageNode(id: string, metadata: CanvasNodeData["metadata"]): CanvasNodeData {
+    return node({ id, type: CanvasNodeType.Image, metadata });
+}
+
+function videoNode(id: string, metadata: CanvasNodeData["metadata"]): CanvasNodeData {
+    return node({ id, type: CanvasNodeType.Video, metadata });
+}
+
+describe("buildStoryboardBoard", () => {
+    test("empty and null mirrors produce no cards and a zeroed summary", () => {
+        for (const input of [mirror([]), null, undefined]) {
+            const { cards, summary } = buildStoryboardBoard(input, []);
+            expect(cards).toEqual([]);
+            expect(summary.totalShots).toBe(0);
+            expect(summary.totalDurationSec).toBe(0);
+            expect(summary.stateCounts).toEqual({ draft: 0, ready: 0, generating: 0, image_done: 0, video_done: 0, failed: 0 });
+        }
+    });
+
+    test("cards keep mirror order, not shot-number order", () => {
+        const { cards } = buildStoryboardBoard(mirror([shot({ no: 3, title: "三" }), shot({ no: 1, title: "一" })]), []);
+        expect(cards.map((card) => card.no)).toEqual([3, 1]);
+    });
+
+    test("video product wins the thumbnail and the focus target", () => {
+        const nodes = [
+            imageNode("img1", { images: [{ id: "i1", status: "success", content: "data:image/png;base64,x", storageKey: "img:key", naturalWidth: 16, naturalHeight: 9, bytes: 1, mimeType: "image/png" }], primaryImageId: "i1" }),
+            videoNode("vid1", { content: "blob:video", storageKey: "vid:key" }),
+        ];
+        const { cards, summary } = buildStoryboardBoard(mirror([shot({ no: 1, id: "s1", state: "video_done", duration: 8, shotSize: "近景", imageNodeId: "img1", videoNodeId: "vid1" })]), nodes);
+        expect(cards[0].key).toBe("s1");
+        expect(cards[0].hasImage).toBe(true);
+        expect(cards[0].hasVideo).toBe(true);
+        expect(cards[0].thumbnail).toEqual({ kind: "video", nodeId: "vid1", storageKey: "vid:key", contentUrl: "blob:video" });
+        expect(cards[0].focusNodeId).toBe("vid1");
+        expect(cards[0].durationSec).toBe(8);
+        expect(summary.withImage).toBe(1);
+        expect(summary.withVideo).toBe(1);
+    });
+
+    test("image thumbnail resolves the primary image, with node fields as fallback", () => {
+        const nodes = [
+            imageNode("img1", {
+                images: [
+                    { id: "i1", status: "success", content: "data:old", storageKey: "k-old", naturalWidth: 1, naturalHeight: 1, bytes: 1, mimeType: "image/png" },
+                    { id: "i2", status: "success", content: "data:primary", storageKey: "k-primary", naturalWidth: 1, naturalHeight: 1, bytes: 1, mimeType: "image/png" },
+                ],
+                primaryImageId: "i2",
+            }),
+            imageNode("img2", { content: "data:plain", storageKey: "k-plain" }),
+        ];
+        const { cards } = buildStoryboardBoard(mirror([shot({ no: 1, imageNodeId: "img1" }), shot({ no: 2, imageNodeId: "img2" })]), nodes);
+        expect(cards[0].thumbnail).toEqual({ kind: "image", nodeId: "img1", storageKey: "k-primary", contentUrl: "data:primary" });
+        expect(cards[0].focusNodeId).toBe("img1");
+        expect(cards[1].thumbnail).toEqual({ kind: "image", nodeId: "img2", storageKey: "k-plain", contentUrl: "data:plain" });
+    });
+
+    test("deleted product nodes are marked missing, never counted as present", () => {
+        const { cards, summary } = buildStoryboardBoard(mirror([shot({ no: 1, imageNodeId: "gone", videoNodeId: "also-gone" }), shot({ no: 2, imageNodeId: "gone" })]), []);
+        expect(cards[0].hasImage).toBe(false);
+        expect(cards[0].imageMissing).toBe(true);
+        expect(cards[0].videoMissing).toBe(true);
+        expect(cards[0].thumbnail).toBeUndefined();
+        expect(cards[0].focusNodeId).toBeUndefined();
+        // 同一镜头图/视频都缺失只计 1，两个镜头共计 2。
+        expect(summary.missingProductShots).toBe(2);
+        expect(summary.withImage).toBe(0);
+    });
+
+    test("existing product node without media yet still counts as present, thumbnail absent", () => {
+        const nodes = [imageNode("img1", { status: "loading" })];
+        const { cards } = buildStoryboardBoard(mirror([shot({ no: 1, state: "generating", imageNodeId: "img1" })]), nodes);
+        expect(cards[0].hasImage).toBe(true);
+        expect(cards[0].imageMissing).toBe(false);
+        expect(cards[0].thumbnail).toBeUndefined();
+        expect(cards[0].focusNodeId).toBe("img1");
+    });
+
+    test("summary counts every state and sums only present durations", () => {
+        const shots = [
+            shot({ no: 1, state: "draft", duration: 5 }),
+            shot({ no: 2, state: "ready" }),
+            shot({ no: 3, state: "generating", duration: 10 }),
+            shot({ no: 4, state: "image_done" }),
+            shot({ no: 5, state: "video_done", duration: 15 }),
+            shot({ no: 6, state: "failed" }),
+            shot({ no: 7, state: "failed" }),
+        ];
+        const { summary } = buildStoryboardBoard(mirror(shots), []);
+        expect(summary.totalShots).toBe(7);
+        expect(summary.stateCounts).toEqual({ draft: 1, ready: 1, generating: 1, image_done: 1, video_done: 1, failed: 2 });
+        expect(summary.totalDurationSec).toBe(30);
+        expect(summary.durationShots).toBe(3);
+    });
+});
+
+describe("buildStoryboardBoards", () => {
+    test("builds one model per mirror node and ignores other nodes", () => {
+        const boardNode = node({
+            id: "board1",
+            title: "分镜表",
+            metadata: { storyboard: mirror([shot({ no: 1, title: "开场", state: "ready", duration: 6 })]) },
+        });
+        const boards = buildStoryboardBoards([node({ id: "plain" }), boardNode]);
+        expect(boards).toHaveLength(1);
+        expect(boards[0].nodeId).toBe("board1");
+        expect(boards[0].title).toBe("分镜表");
+        expect(boards[0].step).toBe(3);
+        expect(boards[0].cards[0].title).toBe("开场");
+        expect(boards[0].summary.totalDurationSec).toBe(6);
+    });
+
+    test("no mirror nodes yields an empty list", () => {
+        expect(buildStoryboardBoards([node({ id: "a" }), node({ id: "b", metadata: { storyboard: { version: 2 } } as never })])).toEqual([]);
+        expect(buildStoryboardBoards([])).toEqual([]);
+    });
+});

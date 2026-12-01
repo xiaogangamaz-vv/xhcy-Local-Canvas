@@ -115,8 +115,17 @@ export const useAssetStore = create<AssetStore>()(
             cleanupImages: (extra) => {
                 window.setTimeout(async () => {
                     const { useCanvasStore } = await import("@/stores/canvas/use-canvas-store");
-                    await cleanupUnusedImages({ assets: get().assets, projects: useCanvasStore.getState().projects, extra });
-                    await cleanupUnusedMedia({ assets: get().assets, projects: useCanvasStore.getState().projects, extra });
+                    // 回收站里的项目随时可能恢复，它们引用的媒体必须纳入保留集，否则删项目后清孤儿图会把回收站项目的图清掉。
+                    let trashEntries: unknown = null;
+                    try {
+                        const { listProjectTrash } = await import("@/lib/canvas/project-versions");
+                        trashEntries = (await listProjectTrash()).entries;
+                    } catch {
+                        trashEntries = null;
+                    }
+                    const usedData = { assets: get().assets, projects: useCanvasStore.getState().projects, extra: [extra, trashEntries] };
+                    await cleanupUnusedImages(usedData);
+                    await cleanupUnusedMedia(usedData);
                 }, 0);
             },
         }),

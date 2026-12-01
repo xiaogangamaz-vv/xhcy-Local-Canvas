@@ -1,7 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
+
+import i18n from "@/i18n";
+import { DirectorPicker } from "./director-picker";
+import type { DirectorBuildResult } from "@/lib/canvas/director-presets";
 
 import { ModelPicker } from "@/components/model-picker";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -61,6 +65,21 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         else onPromptChange(node.id, value);
     };
 
+    // 导演选择器：拼装出的风格后缀以「替换上一段后缀」的方式进提示词，用户改选时不叠加、不重复。
+    const directorSuffixRef = useRef("");
+    useEffect(() => {
+        directorSuffixRef.current = "";
+    }, [node.id]);
+    const applyDirectorResult = (result: DirectorBuildResult) => {
+        const suffix = (i18n.language?.startsWith("en") ? result.promptEn : result.promptZh) || "";
+        const previous = directorSuffixRef.current;
+        if (suffix === previous) return;
+        directorSuffixRef.current = suffix;
+        let base = prompt;
+        if (previous && base.endsWith(previous)) base = base.slice(0, base.length - previous.length).replace(/\s+$/, "");
+        updatePrompt(suffix ? (base ? `${base}\n${suffix}` : suffix) : base);
+    };
+
     const submit = () => {
         const text = prompt.trim();
         if (!text || isRunning) return;
@@ -90,6 +109,12 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 style={{ background: "transparent", color: theme.node.text }}
                 placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
             />
+
+            {mode === "image" || mode === "video" ? (
+                <div className="mt-2">
+                    <DirectorPicker onChange={applyDirectorResult} style={{ position: "relative", top: "auto", right: "auto", zIndex: "auto" }} />
+                </div>
+            ) : null}
 
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">

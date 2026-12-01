@@ -2,6 +2,8 @@ import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 import { getNodeSpec, isRegisteredNodeType } from "@/lib/canvas/node-registry";
+import { readNodeStoryboardMirror } from "@/lib/canvas/storyboard-mirror";
+import { postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/canvas/storyboard-postprocess";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type ViewportTransform } from "@/types/canvas";
 
 export type CanvasAgentOp =
@@ -86,6 +88,30 @@ export function summarizeCanvasAgentOps(ops?: CanvasAgentOp[]) {
         .join("，");
 }
 
+/**
+ * 分镜镜像写路径后处理：Agent 经 ops 写 metadata.storyboard 时先过确定性后处理层——
+ * 景别/时长归一，改稿时按内容指纹/镜号继承旧镜头的稳定 id 与产物引用（见 storyboard-postprocess）。
+ * 形状不对齐（不是完整镜像草稿）时原样透传，读路径的校验兜底；后处理本身抛错也不拦 op。
+ */
+function postprocessStoryboardMetadata(currentNode: CanvasNodeData | undefined, metadata: CanvasNodeMetadata | undefined): CanvasNodeMetadata | undefined {
+    const draft: unknown = metadata?.storyboard;
+    if (!metadata || !draft || typeof draft !== "object" || Array.isArray(draft)) return metadata;
+    const candidate = draft as { version?: unknown; step?: unknown; confirmedSteps?: unknown; shots?: unknown };
+    if (candidate.version !== 1 || typeof candidate.step !== "number" || !Array.isArray(candidate.confirmedSteps) || !Array.isArray(candidate.shots)) return metadata;
+    try {
+        const prev = currentNode ? readNodeStoryboardMirror(currentNode) : null;
+        const { mirror } = postprocessStoryboardMirror(prev, {
+            version: 1,
+            step: candidate.step,
+            confirmedSteps: candidate.confirmedSteps as number[],
+            shots: candidate.shots as StoryboardShotDraft[],
+        });
+        return { ...metadata, storyboard: mirror };
+    } catch {
+        return metadata;
+    }
+}
+
 export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasAgentOp[]) {
     let nodes = snapshot.nodes;
     let connections = snapshot.connections;
@@ -132,7 +158,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 position: op.position || { x: op.x ?? index * 36, y: op.y ?? index * 36 },
                 width: op.width || spec.width,
                 height: op.height || spec.height,
-                metadata: { ...spec.metadata, ...op.metadata },
+                metadata: { ...spec.metadata, ...postprocessStoryboardMetadata(undefined, op.metadata) },
             };
             nodes = [...nodes, node];
             selectedNodeIds = [node.id];
@@ -152,7 +178,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 fail(index, op.type, `节点已锁定，无法修改：${op.id}`);
                 return;
             }
-            nodes = nodes.map((node) => (node.id === op.id ? { ...node, ...op.patch, metadata: { ...node.metadata, ...op.patch?.metadata, ...op.metadata } } : node));
+            nodes = nodes.map((node) => (node.id === op.id ? { ...node, ...op.patch, metadata: { ...node.metadata, ...postprocessStoryboardMetadata(node, op.patch?.metadata), ...postprocessStoryboardMetadata(node, op.metadata) } } : node));
             receipt.applied += 1;
             receipt.updatedNodeIds.push(op.id);
         }
@@ -255,7 +281,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 position: op.position || { x: op.x ?? gapStart + Math.max(0, (to.position.x - gapStart - width) / 2), y: op.y ?? (from.position.y + to.position.y) / 2 },
                 width,
                 height,
-                metadata: { ...spec.metadata, ...op.metadata },
+                metadata: { ...spec.metadata, ...postprocessStoryboardMetadata(undefined, op.metadata) },
             };
             nodes = [...nodes, node];
             const removed = connections[connIndex];

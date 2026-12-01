@@ -42,6 +42,13 @@ import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { GenerationTaskPanel } from "@/components/canvas/generation-task-panel";
 import { StoryboardStagePanel } from "@/components/canvas/storyboard-stage-panel";
+import { StoryboardBoard } from "@/components/canvas/storyboard-board";
+import { SubjectLibraryPanel } from "@/components/canvas/subject-library-panel";
+import { ProjectHistoryPanel } from "@/components/canvas/project-history-panel";
+import { addProjectToTrash, createProjectSnapshot, type ProjectSnapshotEntry, type ProjectTrashEntry } from "@/lib/canvas/project-versions";
+import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
+import { buildErasePrompt, runErase, runOutpaint, runRemoveBackground, type ImageToolSource } from "@/lib/canvas/image-tools";
+import type { Subject, SubjectReference } from "@/lib/canvas/subject-library";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
@@ -245,6 +252,8 @@ function InfiniteCanvasPage() {
     const [pluginManagerOpen, setPluginManagerOpen] = useState(false);
     const [cropNodeId, setCropNodeId] = useState<string | null>(null);
     const [maskEditNodeId, setMaskEditNodeId] = useState<string | null>(null);
+    const [maskEditPurpose, setMaskEditPurpose] = useState<"edit" | "erase">("edit");
+    const [outpaintNodeId, setOutpaintNodeId] = useState<string | null>(null);
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
     const [upscaleNodeId, setUpscaleNodeId] = useState<string | null>(null);
     const [superResolveNodeId, setSuperResolveNodeId] = useState<string | null>(null);
@@ -344,6 +353,8 @@ function InfiniteCanvasPage() {
             };
             setHistoryState({ canUndo: false, canRedo: false });
             setProjectLoaded(true);
+            // 打开项目时自动存档一份版本快照（与最新快照内容一致时库内自动去重，不占额；失败不拦打开，面板里会显形）。
+            void createProjectSnapshot(project, { kind: "auto" }).catch(() => undefined);
         };
         void restore();
     }, [hydrated, navigate, openProject, projectId]);
@@ -609,6 +620,7 @@ function InfiniteCanvasPage() {
     const maskEditNode = maskEditNodeId ? nodeById.get(maskEditNodeId) || null : null;
     const splitNode = splitNodeId ? nodeById.get(splitNodeId) || null : null;
     const upscaleNode = upscaleNodeId ? nodeById.get(upscaleNodeId) || null : null;
+    const outpaintNode = outpaintNodeId ? nodeById.get(outpaintNodeId) || null : null;
     const superResolveNode = superResolveNodeId ? nodeById.get(superResolveNodeId) || null : null;
     const angleNode = angleNodeId ? nodeById.get(angleNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
@@ -1066,11 +1078,21 @@ function InfiniteCanvasPage() {
         navigate(`/canvas/${id}`);
     }, [createProject, navigate, t]);
 
-    const deleteCurrentProject = useCallback(() => {
+    const deleteCurrentProject = useCallback(async () => {
+        // 删除先进回收站（30 天内可恢复）；写回收站失败时中断删除，不先删后写丢数据。
+        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+        if (project) {
+            try {
+                await addProjectToTrash(project);
+            } catch (error) {
+                message.error(t("history.error.operationFailed", { message: error instanceof Error ? error.message : String(error) }));
+                return;
+            }
+        }
         deleteProjects([projectId]);
         cleanupAssetImages();
         navigate("/canvas");
-    }, [cleanupAssetImages, deleteProjects, navigate, projectId]);
+    }, [cleanupAssetImages, deleteProjects, message, navigate, projectId, t]);
 
     const exportCurrentProject = useCallback(async () => {
         const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
@@ -2043,6 +2065,248 @@ function InfiniteCanvasPage() {
         [effectiveConfig, finishGenerationRequest, openConfigDialog, startGenerationRequest, t],
     );
 
+    const imageToolSource = useCallback(
+        (node: CanvasNodeData): ImageToolSource => ({
+            dataUrl: node.metadata?.content || "",
+            name: `${node.title || node.id}.png`,
+            type: node.metadata?.mimeType || "image/png",
+            storageKey: node.metadata?.storageKey,
+        }),
+        [],
+    );
+
+    // 图像工具（去背景/扩图）共用骨架：建 loading 子节点 → 跑工具 → 回填或标错，与多角度生成的口径一致。
+    const runImageToolOnNode = useCallback(
+        async (node: CanvasNodeData, title: string, run: (config: ReturnType<typeof buildGenerationConfig>, signal: AbortSignal) => Promise<string>) => {
+            if (!node.metadata?.content) return;
+            const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image"), count: "1" };
+            if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+                openConfigDialog(true);
+                return;
+            }
+            const childId = nanoid();
+            const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+            setRunningNodeId(childId);
+            setNodes((prev) => [
+                ...prev,
+                {
+                    id: childId,
+                    type: CanvasNodeType.Image,
+                    title,
+                    position: { x: node.position.x + node.width + 96, y: node.position.y },
+                    width: imageConfig.width,
+                    height: imageConfig.height,
+                    metadata: { status: NODE_STATUS_LOADING },
+                },
+            ]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+            setSelectedNodeIds(new Set([childId]));
+            setDialogNodeId(childId);
+            const controller = startGenerationRequest(childId, node.id, childId);
+            try {
+                const dataUrl = await run(generationConfig, controller.signal);
+                const uploaded = await uploadImage(dataUrl, { signal: controller.signal });
+                const size = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, ...imageMetadata(uploaded) } } : item)));
+            } catch (error) {
+                if (isGenerationCanceled(error)) return;
+                const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                message.error(errorDetails);
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+            } finally {
+                finishGenerationRequest(childId, controller);
+                setRunningNodeId(null);
+            }
+        },
+        [effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
+    );
+
+    const removeBackgroundImageNode = useCallback(
+        async (node: CanvasNodeData) => {
+            let routeMode: string | undefined;
+            await runImageToolOnNode(node, t("canvas.imageTools.removeBackground"), async (config, signal) => {
+                const result = await runRemoveBackground(config, imageToolSource(node), { signal });
+                routeMode = result.route.mode;
+                return result.dataUrl;
+            });
+            // 平台/Gemini 渠道出不了透明底：如实提示这是白底图，不冒充抠图。
+            if (routeMode === "prompt-only") message.warning(t("canvas.imageTools.whiteBackgroundNotice"));
+        },
+        [imageToolSource, message, runImageToolOnNode, t],
+    );
+
+    const outpaintImageNode = useCallback(
+        async (node: CanvasNodeData, targetRatio: string) => {
+            setOutpaintNodeId(null);
+            await runImageToolOnNode(node, t("canvas.imageTools.outpaint"), (config, signal) => runOutpaint(config, imageToolSource(node), { targetRatio, signal }).then((result) => result.dataUrl));
+        },
+        [imageToolSource, runImageToolOnNode, t],
+    );
+
+    // 擦除：与局部编辑同一套节点骨架（标注图节点 + 结果节点），生成调用换成 image-tools 的 runErase（原图+标注图+擦除提示词）。
+    const eraseImageNode = useCallback(
+        async (node: CanvasNodeData, payload: CanvasImageMaskEditPayload) => {
+            if (!node.metadata?.content) return;
+            const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image"), count: "1", size: node.metadata?.size || "auto" };
+            if (payload.generate && !isAiConfigReady(generationConfig, generationConfig.model)) {
+                openConfigDialog(true);
+                return;
+            }
+            const target = payload.prompt.trim() || undefined;
+            const prompt = buildErasePrompt(target);
+            setMaskEditNodeId(null);
+            const maskImage = await uploadImage(payload.maskDataUrl);
+            const maskNodeId = nanoid();
+            const childId = nanoid();
+            const source = { id: node.id, name: `${node.title || node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey };
+            const maskSource = { id: maskNodeId, name: "mask.png", type: maskImage.mimeType || "image/png", dataUrl: maskImage.url, storageKey: maskImage.storageKey };
+            const references = [source, maskSource];
+            const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, references);
+            const childMetadata = payload.generate ? { prompt, status: NODE_STATUS_LOADING, ...generationMetadata } : { prompt };
+            setNodes((prev) => [
+                ...prev,
+                {
+                    id: maskNodeId,
+                    type: CanvasNodeType.Image,
+                    title: t("canvas.projectPage.maskNodeTitle"),
+                    position: { x: node.position.x, y: node.position.y + node.height + 96 },
+                    width: node.width,
+                    height: node.height,
+                    metadata: imageMetadata(maskImage),
+                },
+                {
+                    id: childId,
+                    type: CanvasNodeType.Image,
+                    title: target?.slice(0, 32) || t("canvas.imageTools.erase"),
+                    position: { x: node.position.x + node.width + 96, y: node.position.y },
+                    width: node.width,
+                    height: node.height,
+                    metadata: childMetadata,
+                },
+            ]);
+            setConnections((prev) => [
+                ...prev,
+                { id: nanoid(), fromNodeId: node.id, toNodeId: childId },
+                { id: nanoid(), fromNodeId: maskNodeId, toNodeId: childId },
+            ]);
+            setSelectedNodeIds(new Set([childId]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(childId);
+            if (!payload.generate) return;
+            setRunningNodeId(childId);
+            const controller = startGenerationRequest(childId, node.id, childId);
+            try {
+                const dataUrl = await runErase(generationConfig, imageToolSource(node), payload.maskDataUrl, { target, signal: controller.signal });
+                const uploaded = await uploadImage(dataUrl, { signal: controller.signal });
+                const size = fitNodeSize(uploaded.width, uploaded.height, node.width, node.height);
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, ...imageMetadata(uploaded), prompt, ...generationMetadata } } : item)));
+            } catch (error) {
+                if (isGenerationCanceled(error)) return;
+                const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.maskFailed");
+                message.error(errorDetails);
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+            } finally {
+                finishGenerationRequest(childId, controller);
+                setRunningNodeId(null);
+            }
+        },
+        [effectiveConfig, finishGenerationRequest, imageToolSource, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
+    );
+
+    // 主体库「用于生成」：把主体设定落成一个文本节点、锁定图逐张落成图片节点，排在当前视口中心附近。
+    const applySubjectToCanvas = useCallback(
+        (subject: Subject, references: SubjectReference[]) => {
+            const usable = references.filter((reference) => reference.url || reference.storageKey);
+            if (!usable.length) return;
+            const center = getCanvasCenter();
+            const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+            const profileText = [subject.profile.appearance, subject.profile.outfit, subject.profile.personality].filter((line) => line?.trim()).join("\n");
+            const created: CanvasNodeData[] = [];
+            if (profileText) {
+                created.push({
+                    id: nanoid(),
+                    type: CanvasNodeType.Text,
+                    title: subject.name,
+                    position: { x: center.x - imageConfig.width - 56, y: center.y - 120 },
+                    width: 320,
+                    height: 240,
+                    metadata: { content: `${subject.name}\n${profileText}` },
+                });
+            }
+            usable.forEach((reference, index) => {
+                created.push({
+                    id: nanoid(),
+                    type: CanvasNodeType.Image,
+                    title: reference.label,
+                    position: { x: center.x + index * (imageConfig.width + 24), y: center.y - 120 },
+                    width: imageConfig.width,
+                    height: imageConfig.height,
+                    metadata: { content: reference.url, storageKey: reference.storageKey, mimeType: "image/png" },
+                });
+            });
+            setNodes((prev) => [...prev, ...created]);
+            setSelectedNodeIds(new Set(created.map((item) => item.id)));
+            message.success(t("subjects.applied", { name: subject.name, count: usable.length }));
+        },
+        [getCanvasCenter, message, t],
+    );
+
+    // 把一份完整项目数据应用到当前画布（快照恢复用，与打开项目时的 restore 同口径）。
+    const applyProjectDataToCanvas = useCallback(async (data: CanvasProject) => {
+        const cleanProject = sanitizeProjectData(data).project;
+        const restoredNodes = await hydrateCanvasImages(resetInterruptedGeneration(cleanProject.nodes || []));
+        const restoredSessions = await hydrateAssistantImages(cleanProject.chatSessions || []);
+        setNodes(restoredNodes);
+        setConnections(cleanProject.connections || []);
+        setChatSessions(restoredSessions);
+        setActiveChatId(cleanProject.activeChatId || null);
+        setBackgroundMode(data.backgroundMode);
+        setShowImageInfo(data.showImageInfo || false);
+        setViewport(data.viewport);
+        historyRef.current = { past: [], future: [] };
+        if (historyCommitTimerRef.current) {
+            clearTimeout(historyCommitTimerRef.current);
+            historyCommitTimerRef.current = null;
+        }
+        lastHistoryRef.current = {
+            nodes: restoredNodes,
+            connections: cleanProject.connections || [],
+            chatSessions: restoredSessions,
+            activeChatId: cleanProject.activeChatId || null,
+            backgroundMode: data.backgroundMode,
+            showImageInfo: data.showImageInfo || false,
+        };
+        setHistoryState({ canUndo: false, canRedo: false });
+    }, []);
+
+    const handleRestoreSnapshot = useCallback(
+        async (entry: ProjectSnapshotEntry) => {
+            const state = useCanvasStore.getState();
+            const current = state.projects.find((item) => item.id === projectId);
+            if (current) {
+                // 恢复前先给当前状态存一份自动快照，让恢复本身可回退；存档失败不拦恢复。
+                try {
+                    await createProjectSnapshot(current, { kind: "auto", label: t("history.snapshot.beforeRestore") });
+                } catch {
+                    console.warn("snapshot before restore failed");
+                }
+            }
+            state.replaceProjects(
+                state.projects.map((item) => (item.id === projectId ? entry.data : item)),
+                state.deletedProjects,
+            );
+            await applyProjectDataToCanvas(entry.data);
+            message.success(t("history.snapshot.restoreDone"));
+        },
+        [applyProjectDataToCanvas, message, projectId, t],
+    );
+
+    const handleRestoreTrashProject = useCallback((entry: ProjectTrashEntry) => {
+        const state = useCanvasStore.getState();
+        if (state.projects.some((item) => item.id === entry.projectId)) return;
+        state.replaceProjects([...state.projects, entry.data], state.deletedProjects.filter((item) => item.id !== entry.projectId));
+    }, []);
+
     const handleFontSizeChange = useCallback((nodeId: string, fontSize: number) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, fontSize } } : node)));
     }, []);
@@ -2670,7 +2934,16 @@ function InfiniteCanvasPage() {
                     onUpload={(node) => handleUploadRequest(node.id)}
                     onDownload={downloadNodeImage}
                     onSaveAsset={(node) => void saveNodeAsset(node)}
-                    onMaskEdit={(node) => setMaskEditNodeId(node.id)}
+                    onMaskEdit={(node) => {
+                        setMaskEditPurpose("edit");
+                        setMaskEditNodeId(node.id);
+                    }}
+                    onRemoveBackground={(node) => void removeBackgroundImageNode(node)}
+                    onOutpaint={(node) => setOutpaintNodeId(node.id)}
+                    onErase={(node) => {
+                        setMaskEditPurpose("erase");
+                        setMaskEditNodeId(node.id);
+                    }}
                     onCrop={(node) => setCropNodeId(node.id)}
                     onSplit={(node) => setSplitNodeId(node.id)}
                     onUpscale={(node) => setUpscaleNodeId(node.id)}
@@ -2726,6 +2999,9 @@ function InfiniteCanvasPage() {
                 <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} />
                 <GenerationTaskPanel onFocusNode={focusNode} />
                 <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} style={{ top: 124 }} />
+                <StoryboardBoard nodes={nodes} onFocusNode={focusNode} style={{ top: 172 }} />
+                <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} style={{ top: 220 }} />
+                <ProjectHistoryPanel currentProject={currentProject ?? null} onRestoreSnapshot={(entry) => void handleRestoreSnapshot(entry)} onRestoreTrashProject={handleRestoreTrashProject} style={{ top: 268 }} />
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu
@@ -2776,7 +3052,7 @@ function InfiniteCanvasPage() {
                 {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => void cropImageNode(cropNode!, crop)} /> : null}
 
                 {maskEditNode?.metadata?.content ? (
-                    <CanvasNodeMaskEditDialog dataUrl={maskEditNode.metadata.content} open={Boolean(maskEditNode)} onClose={() => setMaskEditNodeId(null)} onConfirm={(payload) => void maskEditImageNode(maskEditNode!, payload)} />
+                    <CanvasNodeMaskEditDialog dataUrl={maskEditNode.metadata.content} open={Boolean(maskEditNode)} onClose={() => setMaskEditNodeId(null)} onConfirm={(payload) => void (maskEditPurpose === "erase" ? eraseImageNode(maskEditNode!, payload) : maskEditImageNode(maskEditNode!, payload))} />
                 ) : null}
 
                 {splitNode?.metadata?.content ? <CanvasNodeSplitDialog dataUrl={splitNode.metadata.content} open={Boolean(splitNode)} onClose={() => setSplitNodeId(null)} onConfirm={(params) => void splitImageNode(splitNode!, params)} /> : null}
@@ -2790,6 +3066,17 @@ function InfiniteCanvasPage() {
                 </Modal>
 
                 {angleNode?.metadata?.content ? <CanvasNodeAngleDialog dataUrl={angleNode.metadata.content} open={Boolean(angleNode)} onClose={() => setAngleNodeId(null)} onConfirm={(params) => void generateAngleNode(angleNode!, params)} /> : null}
+
+                <Modal title={t("canvas.imageTools.outpaintDialogTitle")} open={Boolean(outpaintNode?.metadata?.content)} centered footer={null} onCancel={() => setOutpaintNodeId(null)}>
+                    <p className="pb-3 pt-2 text-sm text-stone-500">{t("canvas.imageTools.outpaintHint")}</p>
+                    <div className="flex flex-wrap gap-2 pb-2">
+                        {["16:9", "4:3", "1:1", "3:4", "9:16"].map((ratio) => (
+                            <Button key={ratio} onClick={() => outpaintNode && void outpaintImageNode(outpaintNode, ratio)}>
+                                {ratio}
+                            </Button>
+                        ))}
+                    </div>
+                </Modal>
 
                 <Modal
                     title={t("canvas.projectPage.imageDetails")}

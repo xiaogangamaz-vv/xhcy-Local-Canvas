@@ -1,0 +1,226 @@
+/**
+ * 主体库（D1）：在资产体系之上加的角色/主体维度，独立于单个画布项目存储，跨项目复用。
+ * 主体只引用资产/存储键，不复制图片字节：锁定图组里存的是图片资产的 id 与 storageKey，
+ * 字节仍归资产库与媒体存储管。落盘格式带 version 字段，损坏或未知版本整份拒绝（返回 corrupt 标记），
+ * 不静默裁剪、不覆盖原文——与 storyboard-mirror 的存储纪律一致。
+ * 借 ComfyReel library 的 Subject 组织（独立列表 + kind/tags/多视图图组），字段按我们的资产口径收敛。
+ */
+
+import { nanoid } from "nanoid";
+
+import { localForageStorage } from "@/lib/localforage-storage";
+
+export const SUBJECT_LIBRARY_STORAGE_KEY = "xhcy-canvas:subject_library";
+export const SUBJECT_LIBRARY_VERSION = 1;
+
+export type SubjectKind = "character" | "scene" | "prop" | "other";
+export const SUBJECT_KINDS: readonly SubjectKind[] = ["character", "scene", "prop", "other"];
+
+/** 一张锁定图：只存引用（资产 id / 媒体存储键）与可选的展示地址快照，不存图片字节。 */
+export type SubjectLockImage = {
+    assetId?: string;
+    storageKey?: string;
+    /** 展示用地址快照（资产的 dataUrl/url）；消费方应优先按 storageKey 重新解析，缺省也可。 */
+    url?: string;
+    /** 视图角色（自由文本，如 正面 / 背面 / 面部特写 / 三视图）。 */
+    role?: string;
+    note?: string;
+};
+
+/** 设定文本：外观 / 服装 / 性格要点，分开存便于拼提示词时按需取用。 */
+export type SubjectProfile = {
+    appearance: string;
+    outfit: string;
+    personality: string;
+};
+
+export type Subject = {
+    id: string;
+    name: string;
+    kind: SubjectKind;
+    profile: SubjectProfile;
+    lockImages: SubjectLockImage[];
+    tags: string[];
+    createdAt: string;
+    updatedAt: string;
+};
+
+export type NewSubject = {
+    name: string;
+    kind?: SubjectKind;
+    profile?: Partial<SubjectProfile>;
+    lockImages?: SubjectLockImage[];
+    tags?: string[];
+};
+
+/** 拼给生成侧的参考图引用清单条目：引用原样带出，label 是给人看的标签。 */
+export type SubjectReference = {
+    assetId?: string;
+    storageKey?: string;
+    url?: string;
+    role: string;
+    label: string;
+};
+
+const emptyProfile = (profile?: Partial<SubjectProfile>): SubjectProfile => ({
+    appearance: profile?.appearance ?? "",
+    outfit: profile?.outfit ?? "",
+    personality: profile?.personality ?? "",
+});
+
+const cleanTags = (tags: unknown): string[] =>
+    Array.isArray(tags) ? [...new Set(tags.filter((tag): tag is string => typeof tag === "string" && !!tag.trim()).map((tag) => tag.trim()))] : [];
+
+const cleanLockImages = (images: unknown): SubjectLockImage[] | null => {
+    if (!Array.isArray(images)) return null;
+    const cleaned: SubjectLockImage[] = [];
+    for (const item of images) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+        const image = item as Record<string, unknown>;
+        const assetId = typeof image.assetId === "string" && image.assetId ? image.assetId : undefined;
+        const storageKey = typeof image.storageKey === "string" && image.storageKey ? image.storageKey : undefined;
+        if (!assetId && !storageKey) return null;
+        cleaned.push({
+            assetId,
+            storageKey,
+            url: typeof image.url === "string" && image.url ? image.url : undefined,
+            role: typeof image.role === "string" && image.role ? image.role : undefined,
+            note: typeof image.note === "string" && image.note ? image.note : undefined,
+        });
+    }
+    return cleaned;
+};
+
+export function createSubject(input: NewSubject, options?: { id?: string; now?: string }): Subject {
+    const now = options?.now ?? new Date().toISOString();
+    // 写路径宽容：无任何引用的锁定图条目直接丢弃（落盘解析路径则整份拒绝，见 parseSubjectLibrary）。
+    const referenced = (input.lockImages ?? []).filter((image) => image && (image.assetId || image.storageKey));
+    return {
+        id: options?.id ?? nanoid(),
+        name: input.name,
+        kind: input.kind && SUBJECT_KINDS.includes(input.kind) ? input.kind : "character",
+        profile: emptyProfile(input.profile),
+        lockImages: cleanLockImages(referenced) ?? [],
+        tags: cleanTags(input.tags ?? []),
+        createdAt: now,
+        updatedAt: now,
+    };
+}
+
+/** 不可变更新：命中才换新数组并刷新 updatedAt；未命中原样返回入参（同引用，调用方据此跳过落盘）。 */
+export function updateSubject(subjects: Subject[], id: string, patch: Partial<Omit<Subject, "id" | "createdAt">>, now?: string): Subject[] {
+    if (!subjects.some((subject) => subject.id === id)) return subjects;
+    return subjects.map((subject) =>
+        subject.id === id
+            ? {
+                  ...subject,
+                  ...patch,
+                  profile: patch.profile ? emptyProfile(patch.profile) : subject.profile,
+                  lockImages: patch.lockImages ? (cleanLockImages(patch.lockImages) ?? subject.lockImages) : subject.lockImages,
+                  tags: patch.tags ? cleanTags(patch.tags) : subject.tags,
+                  id: subject.id,
+                  createdAt: subject.createdAt,
+                  updatedAt: now ?? new Date().toISOString(),
+              }
+            : subject,
+    );
+}
+
+export function removeSubject(subjects: Subject[], id: string): Subject[] {
+    return subjects.some((subject) => subject.id === id) ? subjects.filter((subject) => subject.id !== id) : subjects;
+}
+
+export function findSubject(subjects: Subject[], id: string): Subject | undefined {
+    return subjects.find((subject) => subject.id === id);
+}
+
+/**
+ * 从主体拼参考图引用清单：按 assetId/storageKey 去重（同一张图多视图条目只算不同 role 时才都保留——
+ * 去重键含 role，避免正面/背面共用一张三视图时被误杀），保持锁定图组原序。
+ */
+export function subjectReferenceList(subject: Subject): SubjectReference[] {
+    const seen = new Set<string>();
+    const references: SubjectReference[] = [];
+    for (const image of subject.lockImages) {
+        const key = `${image.assetId ?? image.storageKey ?? ""}|${image.role ?? ""}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        references.push({
+            assetId: image.assetId,
+            storageKey: image.storageKey,
+            url: image.url,
+            role: image.role ?? "",
+            label: image.role || `${subject.name} 参考图 ${references.length + 1}`,
+        });
+    }
+    return references;
+}
+
+export function serializeSubjectLibrary(subjects: Subject[]): string {
+    return JSON.stringify({ version: SUBJECT_LIBRARY_VERSION, subjects });
+}
+
+function parseSubject(value: unknown): Subject | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const raw = value as Record<string, unknown>;
+    if (typeof raw.id !== "string" || !raw.id) return null;
+    if (typeof raw.name !== "string") return null;
+    if (!SUBJECT_KINDS.includes(raw.kind as SubjectKind)) return null;
+    if (typeof raw.createdAt !== "string" || typeof raw.updatedAt !== "string") return null;
+    const profileRaw = (raw.profile && typeof raw.profile === "object" && !Array.isArray(raw.profile) ? raw.profile : {}) as Record<string, unknown>;
+    for (const field of ["appearance", "outfit", "personality"] as const) {
+        if (profileRaw[field] !== undefined && typeof profileRaw[field] !== "string") return null;
+    }
+    const lockImages = cleanLockImages(raw.lockImages ?? []);
+    if (!lockImages) return null;
+    return {
+        id: raw.id,
+        name: raw.name,
+        kind: raw.kind as SubjectKind,
+        profile: emptyProfile(profileRaw as Partial<SubjectProfile>),
+        lockImages,
+        tags: cleanTags(raw.tags ?? []),
+        createdAt: raw.createdAt,
+        updatedAt: raw.updatedAt,
+    };
+}
+
+/** 解析落盘内容：接受字符串或已解析对象；版本不对、结构损坏任一条不过 → 整份返回 null（拒绝，不部分接受）。 */
+export function parseSubjectLibrary(raw: unknown): Subject[] | null {
+    let value: unknown = raw;
+    if (typeof raw === "string") {
+        try {
+            value = JSON.parse(raw);
+        } catch {
+            return null;
+        }
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const file = value as Record<string, unknown>;
+    if (file.version !== SUBJECT_LIBRARY_VERSION) return null;
+    if (!Array.isArray(file.subjects)) return null;
+    const subjects: Subject[] = [];
+    for (const item of file.subjects) {
+        const subject = parseSubject(item);
+        if (!subject) return null;
+        subjects.push(subject);
+    }
+    return subjects;
+}
+
+export type SubjectLibraryLoad = {
+    subjects: Subject[];
+    /** true = 存储里有内容但解析不过（损坏/未知版本）；此时调用方应只读展示、禁止落盘覆盖原文。 */
+    corrupt: boolean;
+};
+
+export async function loadSubjectLibrary(): Promise<SubjectLibraryLoad> {
+    const raw = await localForageStorage.getItem(SUBJECT_LIBRARY_STORAGE_KEY);
+    if (!raw) return { subjects: [], corrupt: false };
+    const subjects = parseSubjectLibrary(raw);
+    return subjects ? { subjects, corrupt: false } : { subjects: [], corrupt: true };
+}
+
+export async function saveSubjectLibrary(subjects: Subject[]): Promise<void> {
+    await localForageStorage.setItem(SUBJECT_LIBRARY_STORAGE_KEY, serializeSubjectLibrary(subjects));
+}

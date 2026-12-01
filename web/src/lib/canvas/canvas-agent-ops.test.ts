@@ -57,3 +57,66 @@ describe("applyCanvasAgentOps receipt and new ops", () => {
         expect(result.receipt?.failed[1]?.error).toContain("自身");
     });
 });
+
+describe("storyboard mirror writes pass through the deterministic post-processing layer", () => {
+    test("add_node normalizes shot sizes/durations and assigns stable shot ids", () => {
+        const result = applyCanvasAgentOps(snapshot([]), [
+            {
+                type: "add_node",
+                id: "sb",
+                metadata: {
+                    storyboard: {
+                        version: 1,
+                        step: 2,
+                        confirmedSteps: [],
+                        shots: [{ no: 1, title: "开场", state: "draft", shotSize: "MS", duration: 30 }],
+                    },
+                } as never,
+            },
+        ]);
+        expect(result.receipt?.failed).toEqual([]);
+        const shots = result.nodes[0].metadata?.storyboard?.shots ?? [];
+        expect(shots[0]?.shotSize).toBe("中景");
+        expect(shots[0]?.duration).toBe(15);
+        expect(typeof shots[0]?.id).toBe("string");
+        expect(shots[0]?.id?.startsWith("s-")).toBe(true);
+    });
+
+    test("update_node inherits ids and generated products by content when a middle shot is deleted", () => {
+        const existing = node("sb", 0, 0);
+        existing.metadata = {
+            storyboard: {
+                version: 1,
+                step: 3,
+                confirmedSteps: [1],
+                shots: [
+                    { no: 1, title: "开场", state: "ready", id: "s-keep1", imageNodeId: "img-1" },
+                    { no: 2, title: "冲突", state: "ready", id: "s-drop", imageNodeId: "img-2" },
+                    { no: 3, title: "收尾", state: "ready", id: "s-keep3", videoNodeId: "vid-3" },
+                ],
+            } as never,
+        };
+        const result = applyCanvasAgentOps(snapshot([existing]), [
+            {
+                type: "update_node",
+                id: "sb",
+                metadata: {
+                    storyboard: {
+                        version: 1,
+                        step: 3,
+                        confirmedSteps: [1],
+                        shots: [
+                            { no: 1, title: "开场", state: "ready" },
+                            { no: 2, title: "收尾", state: "ready" },
+                        ],
+                    },
+                } as never,
+            },
+        ]);
+        expect(result.receipt?.failed).toEqual([]);
+        const shots = result.nodes[0].metadata?.storyboard?.shots ?? [];
+        expect(shots.map((shot) => shot.id)).toEqual(["s-keep1", "s-keep3"]);
+        expect(shots[0]?.imageNodeId).toBe("img-1");
+        expect(shots[1]?.videoNodeId).toBe("vid-3");
+    });
+});

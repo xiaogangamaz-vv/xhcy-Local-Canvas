@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { Brush, Camera, Copy, FileText, Grid2x2, Lock, LockOpen, Maximize2, Scissors, Sparkles, Upload, ZoomIn } from "lucide-react";
+import { Brush, Camera, Copy, Eraser, Expand, FileText, Grid2x2, Lock, LockOpen, Maximize2, Scissors, Sparkles, Upload, ZoomIn } from "lucide-react";
 
 import type { CanvasNodeData } from "@/types/canvas";
 import i18n from "@/i18n";
 
-export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view";
+export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view" | "removeBackground" | "outpaint" | "erase";
 export type ImageQuickToolId = "info" | "delete" | "saveAsset" | "download" | ImageNodeActionToolId;
 
 export type ImageToolHandlers = {
@@ -19,6 +19,9 @@ export type ImageToolHandlers = {
     onViewImage: (node: CanvasNodeData) => void;
     onCopyPrompt: (node: CanvasNodeData) => void;
     onReversePrompt: (node: CanvasNodeData) => void;
+    onRemoveBackground: (node: CanvasNodeData) => void;
+    onOutpaint: (node: CanvasNodeData) => void;
+    onErase: (node: CanvasNodeData) => void;
 };
 
 export type ImageToolDefinition = {
@@ -129,6 +132,30 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
         title: () => i18n.t("canvas.imageTools.viewTitle"),
         icon: () => <Maximize2 className="size-4" />,
         run: (node, handlers) => handlers.onViewImage(node),
+    },
+    {
+        id: "removeBackground",
+        defaultVisible: true,
+        label: () => i18n.t("canvas.imageTools.removeBackground"),
+        title: () => i18n.t("canvas.imageTools.removeBackgroundTitle"),
+        icon: () => <Sparkles className="size-4" />,
+        run: (node, handlers) => handlers.onRemoveBackground(node),
+    },
+    {
+        id: "outpaint",
+        defaultVisible: false,
+        label: () => i18n.t("canvas.imageTools.outpaint"),
+        title: () => i18n.t("canvas.imageTools.outpaintTitle"),
+        icon: () => <Expand className="size-4" />,
+        run: (node, handlers) => handlers.onOutpaint(node),
+    },
+    {
+        id: "erase",
+        defaultVisible: false,
+        label: () => i18n.t("canvas.imageTools.erase"),
+        title: () => i18n.t("canvas.imageTools.eraseTitle"),
+        icon: () => <Eraser className="size-4" />,
+        run: (node, handlers) => handlers.onErase(node),
     },
 ];
 
