@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { App, Button, Image, Modal, Popover } from "antd";
+import { App, Button, Image, Input, Modal, Popover } from "antd";
 import { Brain, CheckCircle2, ChevronDown, ChevronRight, Circle, CircleAlert, Copy, ExternalLink, FilePenLine, FileText, FolderOpen, ListChecks, LoaderCircle, Search, ShieldAlert, TerminalSquare, User, Wrench, XCircle } from "lucide-react";
 import { Streamdown, type LinkSafetyModalProps } from "streamdown";
 import { useTranslation } from "react-i18next";
@@ -7,8 +7,9 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { useAgentStore, type AgentCanvasReference, type AgentPendingApproval, type AgentSkillReference } from "@/stores/use-agent-store";
+import { useAgentStore, type AgentCanvasReference, type AgentPendingApproval, type AgentPendingAsk, type AgentSkillReference } from "@/stores/use-agent-store";
 import { resolveAgentMessageAssetUrl, revealAgentLocalFile } from "@/services/api/canvas-agent";
+import { askDraftValid, askQuestions, buildAskAnswerBody, createAskDraft, toggleAskSelection, type AskDrafts } from "./agent-ask";
 import { AgentBotFace } from "./agent-bot-face";
 import { AgentCanvasReferencePreview, canvasReferenceIcon, canvasReferenceKindLabel } from "./agent-canvas-reference-preview";
 import { agentInlineTokenClass, agentInlineTokenIconClass, agentInlineTokenMediaClass, agentReferenceMarker, parseAgentInlineTokens } from "./agent-chat-inline-tokens";
@@ -244,6 +245,65 @@ export function AgentApprovalCard({ approval, theme, onDecision }: { approval: A
                 <Button danger type="text" className="!h-8" disabled={Boolean(approval.deciding)} loading={approval.deciding === "decline"} onClick={() => onDecision("decline")}>{t("agent.message.decline")}</Button>
                 <Button type="text" className="!h-8" disabled={Boolean(approval.deciding)} loading={approval.deciding === "accept"} onClick={() => onDecision("accept")}>{t("agent.message.allowOnce")}</Button>
                 <Button type="text" className="!h-8" disabled={Boolean(approval.deciding)} loading={approval.deciding === "acceptForSession"} style={{ color: theme.node.text }} onClick={() => onDecision("acceptForSession")}>{t("agent.message.allowSession")}</Button>
+            </div>
+        </div>
+    );
+}
+
+/**
+ * ask_user 提问卡：Agent 在回合中发来的结构化问题。选项点选按每题的 maxSelections 约束（1 为单选），
+ * allowOther 的题带自由文本框；提交经面板回调走应答端点，服务端判不合法时卡片保留、错误原文提示。
+ */
+export function AgentAskCard({ ask, theme, submitting, onSubmit, onCancel }: { ask: AgentPendingAsk; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; submitting?: boolean; onSubmit: (body: Record<string, unknown>) => void; onCancel: () => void }) {
+    const { t } = useTranslation();
+    const [drafts, setDrafts] = useState<AskDrafts>(() => createAskDraft(ask.spec));
+    const questions = askQuestions(ask.spec);
+    const multi = Boolean(ask.spec.questions?.length);
+    const valid = askDraftValid(ask.spec, drafts);
+    const patchDraft = (questionId: string, patch: Partial<{ selected: string[]; otherText: string }>) => setDrafts((current) => {
+        const base = current[questionId] || { selected: [], otherText: "" };
+        return { ...current, [questionId]: { ...base, ...patch } };
+    });
+    return (
+        <div className="min-w-0 rounded-xl border px-3 py-3" style={{ borderColor: theme.node.stroke, background: "transparent", color: theme.node.text }}>
+            <div className="flex items-start gap-2.5">
+                <ListChecks className="mt-0.5 size-4 shrink-0" style={{ color: theme.node.muted }} />
+                <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-medium">{t("agent.message.askTitle")}</div>
+                    {multi && ask.spec.prompt ? <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>{ask.spec.prompt}</div> : null}
+                </div>
+            </div>
+            {questions.map((question) => {
+                const draft = drafts[question.id] || { selected: [], otherText: "" };
+                return (
+                    <div key={question.id} className="mt-3">
+                        <div className="text-[13px] leading-5">{question.prompt}</div>
+                        {question.maxSelections > 1 ? <div className="mt-0.5 text-[11px]" style={{ color: theme.node.muted }}>{t("agent.message.askMultiHint", { count: question.maxSelections })}</div> : null}
+                        {question.options.length ? (
+                            <div className="mt-2 space-y-1.5">
+                                {question.options.map((option) => {
+                                    const selected = draft.selected.includes(option.id);
+                                    return (
+                                        <button key={option.id} type="button" disabled={submitting} onClick={() => patchDraft(question.id, toggleAskSelection(draft, option.id, question.maxSelections))} className="flex w-full min-w-0 items-start gap-2 rounded-lg border px-2.5 py-2 text-left" style={{ borderColor: selected ? theme.node.text : theme.node.stroke, background: selected ? theme.toolbar.panel : "transparent", color: theme.node.text }}>
+                                            {selected ? <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" /> : <Circle className="mt-0.5 size-3.5 shrink-0" style={{ color: theme.node.muted }} />}
+                                            <span className="min-w-0">
+                                                <span className="block text-[13px] leading-5">{option.label}</span>
+                                                {option.description ? <span className="block text-[11px] leading-4" style={{ color: theme.node.muted }}>{option.description}</span> : null}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        ) : null}
+                        {question.allowOther ? (
+                            <Input value={draft.otherText} disabled={submitting} onChange={(event) => patchDraft(question.id, { otherText: event.target.value })} placeholder={t("agent.message.askOtherPlaceholder")} className="mt-2" style={{ borderColor: theme.node.stroke, background: "transparent", color: theme.node.text }} />
+                        ) : null}
+                    </div>
+                );
+            })}
+            <div className="mt-3 flex flex-wrap justify-end gap-1.5 border-t pt-3" style={{ borderColor: theme.node.stroke }}>
+                <Button type="text" className="!h-8" disabled={submitting} onClick={onCancel}>{t("agent.message.askSkip")}</Button>
+                <Button type="text" className="!h-8" disabled={!valid || submitting} loading={submitting} style={{ color: theme.node.text }} onClick={() => onSubmit(buildAskAnswerBody(ask.spec, drafts))}>{t("agent.message.askSubmit")}</Button>
             </div>
         </div>
     );

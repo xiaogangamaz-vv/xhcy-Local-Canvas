@@ -6,8 +6,8 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { summarizeCanvasAgentOps } from "@/lib/canvas/canvas-agent-ops";
-import { useAgentStore, type AgentChatItem, type AgentPendingApproval, type AgentPendingToolCall, type AgentRuntime, type AgentTokenUsage } from "@/stores/use-agent-store";
-import { AgentApprovalCard, AgentChatMessage, AgentCommandGroup, AgentPendingToolCard, AgentToolCard, AgentWorkingMessage } from "./agent-chat-message";
+import { useAgentStore, type AgentChatItem, type AgentPendingApproval, type AgentPendingAsk, type AgentPendingToolCall, type AgentRuntime, type AgentTokenUsage } from "@/stores/use-agent-store";
+import { AgentApprovalCard, AgentAskCard, AgentChatMessage, AgentCommandGroup, AgentPendingToolCard, AgentToolCard, AgentWorkingMessage } from "./agent-chat-message";
 import { AgentEmptyState } from "./agent-empty-state";
 import { agentMessageToChatMessage, currentPlanMessage, isPlanMessage, latestPlanMessage, toolCallDetail, toolName, workingActivity } from "./agent-event-formatters";
 import { AgentScrollToBottom } from "./agent-scroll-to-bottom";
@@ -31,11 +31,15 @@ export function AgentChatTimeline({
     runtime,
     pendingTool,
     pendingApprovals,
+    pendingAsks,
+    askSubmittingId,
     sending,
     waiting,
     onRejectTool,
     onApproveTool,
     onApprovalDecision,
+    onAskSubmit,
+    onAskCancel,
     onSuggestion,
     nativeTurnActions,
     onWorkflow,
@@ -45,11 +49,15 @@ export function AgentChatTimeline({
     runtime: AgentRuntime;
     pendingTool: AgentPendingToolCall | null;
     pendingApprovals: AgentPendingApproval[];
+    pendingAsks: AgentPendingAsk[];
+    askSubmittingId?: string;
     sending: boolean;
     waiting: boolean;
     onRejectTool: () => void;
     onApproveTool: () => void;
     onApprovalDecision: (approval: AgentPendingApproval, decision: "accept" | "acceptForSession" | "decline") => void;
+    onAskSubmit: (ask: AgentPendingAsk, body: Record<string, unknown>) => void;
+    onAskCancel: (ask: AgentPendingAsk) => void;
     onSuggestion: (prompt: string) => void;
     nativeTurnActions?: AgentNativeTurnActions;
     onWorkflow?: (id: "ecommerce" | "storyboard") => void;
@@ -81,7 +89,7 @@ export function AgentChatTimeline({
     const runtimeName = runtime === "native" ? t("agent.runtimeSelect.native") : runtime === "claude" ? t("agent.runtimeSelect.claude") : "Codex";
     // 内置 / Claude 模式不依赖 Codex 会话初始化：bootstrap 状态只在 Codex 模式下展示，不能压住其他模式的空状态页。
     const showBootstrap = runtime === "codex" && Boolean(bootstrapStatus && !messages.some((message) => message.role === "user" || message.role === "assistant"));
-    const idle = timeline.length === 0 && !pendingTool && !pendingApprovals.length && !sending && !waiting && !showBootstrap;
+    const idle = timeline.length === 0 && !pendingTool && !pendingApprovals.length && !pendingAsks.length && !sending && !waiting && !showBootstrap;
     const working = showBootstrap ? bootstrapStatus! : workingActivity(messages.at(-1), runtimeName);
     const updateScrollState = useCallback(() => {
         const list = listRef.current;
@@ -100,7 +108,7 @@ export function AgentChatTimeline({
     useEffect(() => {
         const frame = requestAnimationFrame(() => (followMessagesRef.current ? scrollToBottom("auto") : updateScrollState()));
         return () => cancelAnimationFrame(frame);
-    }, [messages, pendingApprovals, pendingTool, scrollToBottom, updateScrollState, waiting]);
+    }, [messages, pendingApprovals, pendingAsks, pendingTool, scrollToBottom, updateScrollState, waiting]);
     useEffect(() => {
         const content = contentRef.current;
         if (!content) return;
@@ -133,7 +141,8 @@ export function AgentChatTimeline({
                         />
                     ) : null}
                     {pendingApprovals.map((approval) => <AgentApprovalCard key={approval.requestId} approval={approval} theme={theme} onDecision={(decision) => onApprovalDecision(approval, decision)} />)}
-                    {(sending || waiting || showBootstrap) && !streaming && !pendingTool && !pendingApprovals.length ? <AgentWorkingMessage text={working.text} detail={"detail" in working && typeof working.detail === "string" ? working.detail : undefined} status={showBootstrap ? bootstrapStatus?.status : undefined} mcpStatuses={showBootstrap ? Object.entries(mcpStartupStatuses).map(([name, item]) => ({ name, ...item })) : []} activityKey={working.key} theme={theme} /> : null}
+                    {pendingAsks.map((ask) => <AgentAskCard key={ask.askId} ask={ask} theme={theme} submitting={askSubmittingId === ask.askId} onSubmit={(body) => onAskSubmit(ask, body)} onCancel={() => onAskCancel(ask)} />)}
+                    {(sending || waiting || showBootstrap) && !streaming && !pendingTool && !pendingApprovals.length && !pendingAsks.length ? <AgentWorkingMessage text={working.text} detail={"detail" in working && typeof working.detail === "string" ? working.detail : undefined} status={showBootstrap ? bootstrapStatus?.status : undefined} mcpStatuses={showBootstrap ? Object.entries(mcpStartupStatuses).map(([name, item]) => ({ name, ...item })) : []} activityKey={working.key} theme={theme} /> : null}
                 </div>
             </div>
             {showScrollToBottom ? (

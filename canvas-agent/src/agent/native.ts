@@ -9,6 +9,7 @@ import { findFinalizedTargets } from "../canvas/tools.js";
 import type { CanvasSnapshot } from "../canvas/types.js";
 import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
+import { cancelConversationAsks } from "./asks.js";
 import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
 import type { TurnResult, TurnUsage } from "./host.js";
 import { getDefaultNativeHistoryStore, sanitizeHistoryTail, stripHistoryImages, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
@@ -98,10 +99,15 @@ export function interruptNativeTurn(conversationId?: string) {
         const controller = activeNativeTurns.get(conversationId);
         if (!controller) return false;
         controller.abort();
+        // ask_user 的等待不在本回合的 AbortSignal 上：不先把提问按取消收尾，工具步会一直等到应答/超时才解开。
+        cancelConversationAsks(conversationId);
         return true;
     }
     if (!activeNativeTurns.size) return false;
-    for (const controller of activeNativeTurns.values()) controller.abort();
+    for (const [key, controller] of activeNativeTurns) {
+        controller.abort();
+        cancelConversationAsks(key);
+    }
     return true;
 }
 
@@ -489,6 +495,8 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 generationCalls: cost.generationCalls,
             }, deps.costLedgerDir);
         }
+        // 回合收尾：本会话名下未答的 ask_user 提问一律按取消收尾，避免提问卡在回合结束后还挂着、等待方悬空。
+        if (conversationId) cancelConversationAsks(conversationId);
         deps.setTurnContext?.(null);
         if (activeNativeTurns.get(registryKey) === controller) activeNativeTurns.delete(registryKey);
     }

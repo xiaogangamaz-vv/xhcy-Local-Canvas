@@ -784,7 +784,9 @@ export function canvasAgentMcpCommand() {
 
 /** 生成 Codex app-server 使用的 MCP 配置。 */
 function codexConfig(permissionMode: AgentPermissionMode) {
-    return { model_reasoning_summary: "auto", ...(permissionMode === "automatic" ? { approvals_reviewer: "auto_review" } : {}), mcp_servers: { "xhcy-canvas": { command: canvasAgentMcp.command, args: canvasAgentMcp.args, default_tools_approval_mode: "approve", startup_timeout_sec: 20, tool_timeout_sec: 90 } } };
+    // tool_timeout_sec=600：ask_user 最长要等用户应答 540 秒，工具超时必须大于它（与 ComfyReel 的 600 秒口径一致）；
+    // 其余画布工具在服务端另有 30 秒回执超时，不会真等到 600 秒。
+    return { model_reasoning_summary: "auto", ...(permissionMode === "automatic" ? { approvals_reviewer: "auto_review" } : {}), mcp_servers: { "xhcy-canvas": { command: canvasAgentMcp.command, args: canvasAgentMcp.args, default_tools_approval_mode: "approve", startup_timeout_sec: 20, tool_timeout_sec: 600 } } };
 }
 
 function threadSettings(permissionMode: AgentPermissionMode) {

@@ -5,26 +5,33 @@ import { GENERATION_TOOL_NAMES } from "../agent/cost-ledger.js";
 import { toolNames } from "./schemas.js";
 import { EXTERNAL_GENERATION_REFUSAL, externalGenerationRefusal, isGenerationTool, toolCatalog, toolsForProfile } from "./tool-catalog.js";
 
-test("tool catalog covers exactly the 36 schema tools", () => {
-    assert.equal(toolNames.length, 36);
+test("tool catalog covers exactly the 37 schema tools", () => {
+    assert.equal(toolNames.length, 37);
     assert.deepEqual(new Set(Object.keys(toolCatalog)), new Set(toolNames));
 });
 
-test("only the attachment registry and site navigation are internal", () => {
+test("only the attachment registry, site navigation and ask_user are internal", () => {
     const internal = toolNames.filter((name) => toolCatalog[name].visibility === "internal");
-    assert.deepEqual(new Set(internal), new Set(["canvas_create_attachment_nodes", "site_navigate"]));
+    assert.deepEqual(new Set(internal), new Set(["canvas_create_attachment_nodes", "site_navigate", "ask_user"]));
 });
 
 test("toolsForProfile hides internal tools from the external profile only", () => {
     const internal = toolsForProfile("internal");
-    assert.equal(internal.length, 36);
+    assert.equal(internal.length, 37);
     assert.deepEqual(new Set(internal), new Set(toolNames));
     const external = toolsForProfile("external");
     assert.equal(external.length, 34);
     assert.ok(!external.includes("canvas_create_attachment_nodes"));
     assert.ok(!external.includes("site_navigate"));
+    assert.ok(!external.includes("ask_user"));
     assert.ok(external.includes("canvas_get_state"));
     assert.ok(external.includes("assets_add"));
+});
+
+test("ask_user sits in the interact domain, internal and non-generation", () => {
+    assert.deepEqual(toolCatalog.ask_user, { domain: "interact", visibility: "internal" });
+    assert.equal(isGenerationTool("ask_user"), false);
+    assert.ok(!toolsForProfile("external").includes("ask_user"));
 });
 
 test("project memory tool sits in the memory domain, public and non-generation", () => {

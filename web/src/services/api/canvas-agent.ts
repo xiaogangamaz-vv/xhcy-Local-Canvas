@@ -68,6 +68,14 @@ export async function postCodexApproval(endpoint: string, token: string, request
     await fetchAgentJson(endpoint, token, "/agent/codex/approval", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId, decision }) });
 }
 
+/**
+ * 提交 ask_user 提问卡的应答（或 body.cancel=true 跳过）。应答不合法时服务端回 400 且提问保留，
+ * fetchAgentJson 会把服务端原文作为错误信息抛出，卡片据此保留可改；提问已失效回 409。
+ */
+export async function postAskAnswer(endpoint: string, token: string, askId: string, body: Record<string, unknown>) {
+    await fetchAgentJson(endpoint, token, `/agent/asks/${encodeURIComponent(askId)}/answer`, jsonPost(body));
+}
+
 export async function interruptCodexTurn(endpoint: string, token: string, threadId?: string) {
     await fetchAgentJson(endpoint, token, "/agent/codex/interrupt", jsonPost({ threadId }));
 }

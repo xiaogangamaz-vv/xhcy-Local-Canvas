@@ -198,7 +198,8 @@ function runClaudeProviderTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnH
     return new Promise((resolve) => {
         let child: ChildProcess;
         try {
-            child = spawn("claude", args, { stdio: [images.length ? "pipe" : "ignore", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true, detached: process.platform !== "win32" });
+            // MCP_TOOL_TIMEOUT=600000ms：ask_user 最长要等用户应答 540 秒，Claude 侧的工具超时必须大于它（用户已显式设置时尊重其值）。
+            child = spawn("claude", args, { stdio: [images.length ? "pipe" : "ignore", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true, detached: process.platform !== "win32", env: { ...process.env, MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT || "600000" } });
         } catch (error) {
             const message = errorMessage(error);
             emit("agent_error", { message });

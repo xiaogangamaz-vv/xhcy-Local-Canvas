@@ -20,12 +20,12 @@ import { uploadImage } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useShallow } from "zustand/react/shallow";
-import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentPendingToolCall, type AgentPermissionMode, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
+import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentPendingAsk, type AgentPendingToolCall, type AgentPermissionMode, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
 import { decodeChannelModel, encodeChannelModel, resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
 import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
-import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptClaudeTurn, interruptCodexTurn, interruptNativeTurn, postClaudeTurn, postCodexApproval, postNativeTurn, postState, postToolResult, rewindNativeConversation, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
+import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptClaudeTurn, interruptCodexTurn, interruptNativeTurn, postAskAnswer, postClaudeTurn, postCodexApproval, postNativeTurn, postState, postToolResult, rewindNativeConversation, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
 import { AGENT_CREATION_MODES, withCreationModePrefix } from "./agent-creation-modes";
@@ -99,7 +99,9 @@ type AgentWorkspaceResponse = { ok?: boolean; workspace?: AgentWorkspace; conver
 type AgentTurnResponse = { ok?: boolean; threadId?: string };
 type AgentModelsResponse = { ok?: boolean; data?: AgentModel[] };
 type AgentCodexState = { busy?: boolean; threadId?: string; turnId?: string };
-type AgentHelloEvent = { ok?: boolean; protocolVersion?: number; clientId?: string; workspace?: { activeThreadId?: string }; conversation?: AgentConversationState; codex?: AgentCodexState; pendingApprovals?: AgentPendingApproval[] };
+type AgentHelloEvent = { ok?: boolean; protocolVersion?: number; clientId?: string; workspace?: { activeThreadId?: string }; conversation?: AgentConversationState; codex?: AgentCodexState; pendingApprovals?: AgentPendingApproval[]; pendingAsks?: AgentPendingAsk[] };
+type AgentAskEvent = { askId?: string; conversationId?: string; spec?: AgentPendingAsk["spec"] };
+type AgentAskResolvedEvent = { askId?: string; status?: string };
 type AgentWorkspaceEvent = { activeThreadId?: string; threadId?: string; sourceClientId?: string; emptyThread?: boolean; draftThread?: boolean; conversation?: AgentConversationState };
 type AgentChatEvent = { threadId?: string; turnId?: string; sourceClientId?: string; replayed?: boolean; message?: AgentChatItem };
 type AgentBootstrapEvent = { type?: "codex.preparing" | "codex.prepare_failed" | "mcp.startup" | "mcp.complete"; phase?: "preheat" | "runtime"; threadId?: string; name?: string; status?: "starting" | "ready" | "failed" | "cancelled"; error?: string | null; failureReason?: string | null };
@@ -149,7 +151,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     // canvasContext is intentionally excluded because project updates it every frame during dragging and resizing.
     // The panel uses it only for ref synchronization and debounced postState calls, never during rendering.
     // Subscribing here would rerender the panel every frame and amplify the #185 crash, so it is observed imperatively below.
-    const { width, url, token, connected, enabled, prompt, attachments, canvasReferences, sending, waiting, tokenUsage, eventLogs, threads, activeThreadId, workspacePath, loadingThreads, activeTab, runtime, creationMode, confirmTools, permissionMode, models, model, reasoningEffort, activity, conversation, connectError, pendingTool, pendingApprovals } = useAgentStore(
+    const { width, url, token, connected, enabled, prompt, attachments, canvasReferences, sending, waiting, tokenUsage, eventLogs, threads, activeThreadId, workspacePath, loadingThreads, activeTab, runtime, creationMode, confirmTools, permissionMode, models, model, reasoningEffort, activity, conversation, connectError, pendingTool, pendingApprovals, pendingAsks } = useAgentStore(
         useShallow((state) => ({
             width: state.width,
             url: state.url,
@@ -180,6 +182,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             connectError: state.connectError,
             pendingTool: state.pendingTool,
             pendingApprovals: state.pendingApprovals,
+            pendingAsks: state.pendingAsks,
         })),
     );
     const setAgentState = useAgentStore((state) => state.setAgentState);
@@ -232,6 +235,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     // 一句话工作流指定的技能名：优先于技能面板的当前选择，只对下一轮内置发送生效，发送时消费。
     const workflowSkillNameRef = useRef("");
     const [clientReady, setClientReady] = useState(false);
+    // 正在提交应答的 ask_user 提问 id（提交期间卡片禁用，防重复提交）。
+    const [askSubmittingId, setAskSubmittingId] = useState("");
     // 内置 Agent 的历史会话列表（历史页签在内置模式下展示，数据来自 Agent 端落盘的原生会话）。
     const [nativeConversations, setNativeConversations] = useState<AgentNativeConversationSummary[]>([]);
     // 批 A：服务端会话历史的降级/备份恢复提示（每次连接至多出现一次，可手动关闭）。
@@ -521,7 +526,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 protocolRejected = true;
                 source.close();
                 connectedRef.current = false;
-                setAgentState({ enabled: false, connected: false, waiting: false, sending: false, activity: rt("restartRequired"), connectError: text, silentConnect: false, fragmentBootstrap: false, pendingTool: null, pendingApprovals: [] });
+                setAgentState({ enabled: false, connected: false, waiting: false, sending: false, activity: rt("restartRequired"), connectError: text, silentConnect: false, fragmentBootstrap: false, pendingTool: null, pendingApprovals: [], pendingAsks: [] });
                 useAgentSkillStore.getState().reset();
                 addEventLog(rt("versionMismatch"), text, hello);
                 if (!headless) message.error(text);
@@ -537,6 +542,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             if (nextTurnId) liveTurnKeysRef.current.add(`${nextThreadId}\0${nextTurnId}`);
             const activeTurnId = busy ? nextTurnId : "";
             const pendingApprovals = busy ? (hello?.pendingApprovals || []).filter((item) => !item.threadId || item.threadId === nextThreadId) : [];
+            // ask_user 提问不按 Codex 线程过滤：服务端 hello 带的是当前全部未答提问，重连据此恢复卡片（已收尾的服务端已不在册）。
+            const pendingAsks = (hello?.pendingAsks || []).filter((item) => item.askId && item.spec);
             const messages = activeTurnId
                 ? bindPendingTurnMessages(current.messages.filter((item) => !isConnectionErrorMessage(item)), nextThreadId, activeTurnId)
                 : current.messages.filter((item) => !isConnectionErrorMessage(item));
@@ -544,7 +551,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             connectedRef.current = true;
             setAgentState({
                 connected: true,
-                activity: pendingApprovals.length ? rt("awaitingApproval") : busy ? rt("codexRunning") : rt("connected"),
+                activity: pendingAsks.length ? rt("awaitingAnswer") : pendingApprovals.length ? rt("awaitingApproval") : busy ? rt("codexRunning") : rt("connected"),
                 waiting: busy,
                 sending: false,
                 connectError: "",
@@ -554,6 +561,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 activeTurnId,
                 messages,
                 pendingApprovals,
+                pendingAsks,
             });
             if (!headless) message.success(rt("localAgentConnected"));
             void postState(endpoint, token, clientId, canvasContextRef.current?.snapshot || null);
@@ -613,6 +621,28 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             setAgentState({ pendingApprovals, activity: approvalActivity(pendingApprovals, current.waiting, current.activity) });
             const decision = data.decision || approval?.deciding;
             if (approval && decision) addEventLog(rt(decision === "accept" || decision === "acceptForSession" ? "approvalGranted" : "approvalCanceled"), approval.reason || approval.method, approval);
+        });
+        source.addEventListener("agent_ask", (event) => {
+            if (!isCurrentConnection()) return;
+            const data = parseEventData<AgentAskEvent>(event);
+            if (!data?.askId || !data.spec) return;
+            const ask: AgentPendingAsk = { askId: data.askId, conversationId: data.conversationId, spec: data.spec };
+            setAgentState({ pendingAsks: [...useAgentStore.getState().pendingAsks.filter((item) => item.askId !== ask.askId), ask], activity: rt("awaitingAnswer") });
+            addEventLog(rt("awaitingAnswer"), data.spec.prompt, data);
+        });
+        source.addEventListener("agent_ask_resolved", (event) => {
+            if (!isCurrentConnection()) return;
+            const data = parseEventData<AgentAskResolvedEvent>(event);
+            if (!data?.askId) return;
+            const current = useAgentStore.getState();
+            const existed = current.pendingAsks.some((item) => item.askId === data.askId);
+            const pendingAsks = current.pendingAsks.filter((item) => item.askId !== data.askId);
+            // 本端提交/跳过时已先行收卡并留痕；这里只处理不是本端收尾的情形（超时、回合结束取消、别的客户端代答），避免重复留痕。
+            if (!existed) return;
+            setAgentState({ pendingAsks, activity: pendingAsks.length ? rt("awaitingAnswer") : approvalActivity(current.pendingApprovals, current.waiting, current.activity) });
+            const text = data.status === "answered" ? rt("askAnswered") : data.status === "expired" ? rt("askExpired") : rt("askSkipped");
+            addMessage({ role: "system", text });
+            addEventLog(text, data.status, data);
         });
         source.addEventListener("agent_event", (event) => {
             const data = parseEventData<AgentEventPayload>(event);
@@ -1495,6 +1525,32 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
     };
 
+    // ask_user 提问卡的提交/跳过：走应答端点。收卡与留痕只由先到的一方做（本端成功回调 vs agent_ask_resolved 事件），避免重复。
+    const submitAsk = async (ask: AgentPendingAsk, body: Record<string, unknown>) => {
+        if (askSubmittingId) return;
+        setAskSubmittingId(ask.askId);
+        try {
+            await postAskAnswer(endpoint, token, ask.askId, body);
+            const current = useAgentStore.getState();
+            if (current.pendingAsks.some((item) => item.askId === ask.askId)) {
+                setAgentState({ pendingAsks: current.pendingAsks.filter((item) => item.askId !== ask.askId) });
+                addMessage({ role: "system", text: rt(body.cancel === true ? "askSkipped" : "askAnswered") });
+            }
+        } catch (error) {
+            if (error instanceof AgentApiError && error.status === 409) {
+                // 提问已在服务端收尾（已答/已跳过/已超时）：静默收卡，痕迹由 resolved 事件统一留。
+                const current = useAgentStore.getState();
+                if (current.pendingAsks.some((item) => item.askId === ask.askId)) setAgentState({ pendingAsks: current.pendingAsks.filter((item) => item.askId !== ask.askId) });
+                return;
+            }
+            // 400 应答不合法：卡片保留可改，服务端原文直接提示。
+            message.error(error instanceof Error ? error.message : String(error));
+        } finally {
+            setAskSubmittingId("");
+        }
+    };
+    const cancelAsk = (ask: AgentPendingAsk) => void submitAsk(ask, { cancel: true });
+
     const decideApprovalRef = useRef(decideApproval);
     useEffect(() => {
         decideApprovalRef.current = decideApproval;
@@ -2098,7 +2154,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                             </button>
                         </div>
                     ) : null}
-                    <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationId ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn, onResendError: resendFailedNativeTurn } : undefined} />
+                    <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} pendingAsks={pendingAsks} askSubmittingId={askSubmittingId} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onAskSubmit={submitAsk} onAskCancel={cancelAsk} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationId ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn, onResendError: resendFailedNativeTurn } : undefined} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}
                     <ComposerChipRow

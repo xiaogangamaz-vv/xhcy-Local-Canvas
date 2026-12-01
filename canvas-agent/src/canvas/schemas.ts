@@ -44,6 +44,7 @@ export const toolNames = [
     "assets_list",
     "assets_add",
     "project_memory_update",
+    "ask_user",
 ] as const;
 export type ToolName = (typeof toolNames)[number];
 
@@ -131,6 +132,23 @@ export const toolInputSchemas = {
     assets_list: z.object({ kind: z.enum(["all", "text", "image", "video"]).optional(), keyword: z.string().optional(), page: z.number().optional(), pageSize: z.number().optional() }),
     assets_add: z.object({ kind: z.enum(["text", "image"]), title: z.string(), content: z.string().optional(), imageUrl: z.string().optional(), tags: z.array(z.string()).optional(), source: z.string().optional(), note: z.string().optional() }),
     project_memory_update: z.object({ projectId: z.string().min(1), label: z.string().min(1), content: z.string().optional(), invalidate: z.boolean().optional() }),
+    // 形状只做宽松校验（选项/问题数量、选择数范围、应答规则等语义校验在 agent/asks.ts 的 validateAskSpec 里，
+    // 非法时以可读的工具级错误回给模型修正，而不是 zod 的原始报错）。
+    ask_user: z.object({
+        prompt: z.string().optional(),
+        options: z.array(z.object({ id: z.string().optional(), label: z.string(), description: z.string().optional() })).optional(),
+        minSelections: z.number().optional(),
+        maxSelections: z.number().optional(),
+        allowOther: z.boolean().optional(),
+        questions: z.array(z.object({
+            id: z.string().optional(),
+            prompt: z.string(),
+            options: z.array(z.object({ id: z.string().optional(), label: z.string(), description: z.string().optional() })).optional(),
+            maxSelections: z.number().optional(),
+            allowOther: z.boolean().optional(),
+            required: z.boolean().optional(),
+        })).optional(),
+    }),
 } satisfies Record<ToolName, z.AnyZodObject>;
 
 export const toolDescriptions: Record<ToolName, string> = {
@@ -170,4 +188,5 @@ export const toolDescriptions: Record<ToolName, string> = {
     assets_list: "列出用户「我的素材」，支持 kind（text/image/video）过滤、keyword 搜索和 page/pageSize 分页。为控制体积不返回图片/视频原始 data，仅返回封面与元信息。",
     assets_add: "向「我的素材」新增素材。kind=text 时用 content 传文本内容；kind=image 时用 imageUrl 传图片地址或 dataURL。可附带 title、tags、source、note。",
     project_memory_update: "维护当前画布项目的长期记忆（已确认决策、卖点库、角色设定、风格约束、项目状态等跨会话事实）。projectId 传当前画布项目 id（见 canvas_get_state 返回的 projectId，或开局注入的项目记忆一节里标注的 id），label 用稳定名（如《项目状态》、卖点库、已确认决策、角色设定、风格约束）。传 content 做新增/更新；传 invalidate: true 把该 label 的旧条目标记失效（失效条目保留备查、不再注入，旧条目被推翻时先失效再写新条目）。新会话开局时有效条目会自动注入上下文。关键确认、定版、卖点定稿后应同步调用本工具。由本地 Agent 直接处理，不经过画布网页。",
+    ask_user: "暂停当前回合，在画布的 Agent 面板里向用户发一张结构化提问卡，等用户点选作答后才返回（最长等 540 秒）。只在决定确实属于用户、且能列出明确选项时用：创意方向拍板、破坏性操作确认、长耗时生成前的关键选择。不要拿它问开放式问题，也不要问你自己能从画布或上下文查到的事。单问：传 prompt + options（2..12 个，每个 {label, id?, description?}），maxSelections 缺省 1（单选），多选时调大它，minSelections 是最少必选数，allowOther: true 时用户可另填自由文本。多问：改传 questions（1..8 题，每题 {prompt, options?, maxSelections?, allowOther?, required?}，可加顶层 prompt 说明为何发问），一组相关问题一次问完。返回 {status:\"answered\", selected, otherText} 或多问的 {status:\"answered\", answers:{题id:{selected, otherText}}}。status 为 cancelled（用户跳过）或 expired（超时未答）时表示用户没有作答：不要替用户做这个决定，也不要立即重复提问，基于已有信息保守继续，或结束本轮并说明在等用户确认。",
 };

@@ -51,11 +51,14 @@ function registerCanvasTool(server: McpServer, config: CanvasAgentConfig, name: 
     });
 }
 
+/** 本地 HTTP 转发的超时上限：ask_user 最长要等用户应答 540 秒，上限取 600 秒留出余量（画布类工具在服务端另有 30 秒回执超时，不受影响）。 */
+const TOOL_FORWARD_TIMEOUT_MS = 600_000;
+
 /** 将 MCP 工具调用转发到本地 Canvas Agent HTTP 服务。 */
 export async function postCanvasAgentTool(config: CanvasAgentConfig, name: ToolName, input: unknown) {
     let res: Response;
     try {
-        res = await fetch(`${config.url}/api/tools`, { method: "POST", headers: { "content-type": "application/json", "x-canvas-agent-token": config.token }, body: JSON.stringify({ name, input }) });
+        res = await fetch(`${config.url}/api/tools`, { method: "POST", headers: { "content-type": "application/json", "x-canvas-agent-token": config.token }, body: JSON.stringify({ name, input }), signal: AbortSignal.timeout(TOOL_FORWARD_TIMEOUT_MS) });
     } catch {
         throw new Error(`无法连接本地 Canvas Agent（${config.url}）：服务未启动或已退出。请先启动 Canvas Agent（运行 npx -y @xhcy/canvas-agent@latest，或在本仓库 canvas-agent 目录运行 node dist/index.js），并确认画布网页已连接后再重试。`);
     }

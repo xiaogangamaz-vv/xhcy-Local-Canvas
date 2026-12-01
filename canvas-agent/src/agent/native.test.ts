@@ -80,7 +80,7 @@ test("runNativeTurn executes tool calls and streams the final reply", async () =
         assert.equal(seen.length, 2);
         assert.equal(seen[0].authorization, "Bearer test-key");
         assert.equal(seen[0].body.stream, true);
-        assert.equal(seen[0].body.tools?.length, 36);
+        assert.equal(seen[0].body.tools?.length, 37);
         const toolMessage = seen[1].body.messages.find((message) => message.role === "tool");
         assert.equal(toolMessage?.content, JSON.stringify({ nodes: [] }));
 

@@ -3,6 +3,7 @@ import type { ServerResponse } from "node:http";
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { answerPendingAsk } from "../agent/asks.js";
 import { CanvasSession } from "./session.js";
 
 test("MCP 读取当前激活网页的画布", async (t) => {
@@ -652,6 +653,47 @@ test("附件落图逐个解析：部分命中正常建节点并回未命中清�
     const created = (await result) as { nodes: Array<{ attachmentId: string }>; missingAttachmentIds: string[] };
     assert.equal(created.nodes.length, 1);
     assert.deepEqual(created.missingAttachmentIds, ["ghost-9"]);
+});
+
+test("ask_user 没有已连接网页时直接以工具级错误收尾", async () => {
+    const session = new CanvasSession();
+    await assert.rejects(
+        session.callTool("ask_user", { prompt: "选哪个？", options: [{ label: "甲" }, { label: "乙" }] }),
+        /当前没有已连接网页，无法向用户提问/,
+    );
+});
+
+test("ask_user 非法 spec 在登记前就以工具级错误回给模型", async (t) => {
+    const session = new CanvasSession();
+    const client = connect(session, "asker");
+    t.after(() => client.close());
+    await assert.rejects(session.callTool("ask_user", { prompt: "选哪个？", options: [{ label: "甲" }] }), /2\.\.12 个选项/);
+    assert.equal(client.event("agent_ask"), undefined);
+});
+
+test("ask_user 经 SSE 发卡、应答后返回结果，hello 能恢复未答提问", async (t) => {
+    const session = new CanvasSession();
+    const client = connect(session, "asker");
+    t.after(() => client.close());
+    assert.deepEqual(field(client.event("hello"), "pendingAsks"), []);
+
+    const pending = session.callTool("ask_user", { prompt: "选哪个方向？", options: [{ label: "清新" }, { label: "浓艳" }] });
+    await Promise.resolve();
+    const askEvent = client.event("agent_ask") as { askId?: string; spec?: { options?: Array<{ id?: string }> } } | undefined;
+    assert.ok(askEvent?.askId);
+    assert.deepEqual(askEvent.spec?.options?.map((option) => option.id), ["o1", "o2"]);
+
+    // 重连的新连接在 hello 里拿到这条未答提问，可据此恢复卡片。
+    const reconnected = connect(session, "asker-2");
+    t.after(() => reconnected.close());
+    const helloAsks = field(reconnected.event("hello"), "pendingAsks") as Array<{ askId?: string }> | undefined;
+    assert.deepEqual(helloAsks?.map((item) => item.askId), [askEvent.askId]);
+
+    assert.equal(answerPendingAsk(askEvent.askId, { selected: ["o2"] }), true);
+    assert.deepEqual(await pending, { status: "answered", selected: ["o2"], otherText: "" });
+    const resolved = client.event("agent_ask_resolved") as { askId?: string; status?: string } | undefined;
+    assert.equal(resolved?.askId, askEvent.askId);
+    assert.equal(resolved?.status, "answered");
 });
 
 test("附件落图全部未命中：报错列出未命中 id 与本轮可用 id", async (t) => {

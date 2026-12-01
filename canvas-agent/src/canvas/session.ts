@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { ServerResponse } from "node:http";
 
+import { createPendingAsk, listPendingAsks, validateAskSpec } from "../agent/asks.js";
 import { appendOpsAuditEntry, extractOpsAuditIds } from "../agent/ops-audit.js";
 import { getDefaultProjectMemoryStore, type ProjectMemoryStore } from "../agent/project-memory.js";
 import type { AgentAttachment } from "../agent/types.js";
@@ -317,7 +318,7 @@ export class CanvasSession {
                 this.clientFocusOrder.set(clientId, ++this.focusSequence);
             }
         }
-        sendEvent(res, "hello", { ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, clientId, workspace: { activeThreadId }, conversation: this.conversationStateSnapshot, codex: this.codexState, pendingApprovals: this.codexPendingApprovals });
+        sendEvent(res, "hello", { ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, clientId, workspace: { activeThreadId }, conversation: this.conversationStateSnapshot, codex: this.codexState, pendingApprovals: this.codexPendingApprovals, pendingAsks: listPendingAsks() });
         if (!statusOnly && activeThreadId && this.codexState.threadId === activeThreadId) this.codexReplayEvents.forEach((event) => sendEvent(res, event.type, event.payload));
         const timer = setInterval(() => sendEvent(res, "ping", { time: Date.now() }), 15000);
         res.on("close", () => {
@@ -497,6 +498,8 @@ export class CanvasSession {
         if (validationError) throw new Error(validationError);
         // 项目记忆由本地 Agent 直接处理（读写配置目录的项目记忆存储），不经过画布网页，也不需要网页已连接。
         if (name === "project_memory_update") return this.updateProjectMemory(input);
+        // ask_user 同样由本地 Agent 直接处理：登记 pending ask 后经 SSE 请面板渲染提问卡，不走画布工具桥。
+        if (name === "ask_user") return this.askUser(input);
         if (SITE_TOOLS.has(name)) {
             if (!this.clients.size) throw new Error("当前没有已连接网页");
             return await this.forwardWithAudit(name, input);
@@ -555,6 +558,27 @@ export class CanvasSession {
             ok,
             ...ids,
         }, this.opsAuditDir);
+    }
+
+    /**
+     * 执行 ask_user：先校验归一 spec（非法以工具级错误回给模型修正），再登记 pending ask 并经 SSE 发给面板，
+     * 原地等用户应答。应答 / 超时（540 秒，见 asks.ts 的 ASK_TIMEOUT_MS）/ 取消（用户跳过、回合结束批量取消）
+     * 三态都经 agent_ask_resolved 广播收尾，面板据此收卡。归属取当前回合上下文的 conversationId：
+     * native 回合有登记；经 MCP 进来且无回合上下文时为空，这类 ask 只靠超时与手动取消收尾，不会被回合钩子误杀。
+     */
+    private async askUser(input: Record<string, unknown>) {
+        const spec = validateAskSpec(input);
+        if (!this.clients.size) throw new Error("当前没有已连接网页，无法向用户提问；请直接在回复里说明需要用户确认的事项，不要重试本工具。");
+        const conversationId = this.turnContext?.conversationId || undefined;
+        const { askId, outcome } = createPendingAsk(spec, { conversationId });
+        const view = { askId, ...(conversationId ? { conversationId } : {}), spec };
+        this.emitAll("agent_ask", view);
+        const result = await outcome;
+        this.emitAll("agent_ask_resolved", { ...view, status: result.status });
+        if (result.status !== "answered") {
+            return { status: result.status, note: "用户没有作答（跳过或超时未答）。不要替用户做这个决定，也不要立即重复提问；基于已有信息保守继续，或结束本轮并说明在等用户确认。" };
+        }
+        return result;
     }
 
     /**

@@ -3,6 +3,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 
+import { answerPendingAsk, cancelPendingAsk, hasPendingAsk } from "../agent/asks.js";
 import { interruptClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
 import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval } from "../agent/native.js";
@@ -434,6 +435,22 @@ export function startHttpServer() {
         const ok = await interruptCodexTurn(skillDraftRunning ? undefined : String(req.body?.threadId || ""));
         res.status(ok ? 200 : 409).json({ ok, ...(ok ? {} : { error: "当前没有可停止的任务" }) });
     }));
+    // ask_user 提问卡的应答入口：body 带 cancel:true 表示用户跳过；否则按 spec 校验应答，
+    // 非法应答回 400 且 pending 保留（卡片不收、用户可改后重交）；提问已收尾（已答/已跳过/已超时）回 409。
+    app.post("/agent/asks/:id/answer", (req, res) => {
+        const askId = routeParam(req.params.id);
+        if (!hasPendingAsk(askId)) return res.status(409).json({ ok: false, error: "提问已失效（已作答、已跳过或已超时）" });
+        if (req.body?.cancel === true) {
+            cancelPendingAsk(askId);
+            return res.json({ ok: true });
+        }
+        try {
+            answerPendingAsk(askId, req.body ?? {});
+            res.json({ ok: true });
+        } catch (error) {
+            res.status(400).json({ ok: false, error: error instanceof Error ? error.message : "应答不合法" });
+        }
+    });
     app.post("/agent/claude/turn", (req, res) => {
         const prompt = String(req.body?.prompt || "");
         if (!prompt.trim()) return res.status(400).json({ ok: false, error: "请输入任务内容" });

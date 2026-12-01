@@ -26,6 +26,14 @@ export type AgentModel = {
 };
 export type AgentApprovalDecision = "accept" | "acceptForSession" | "decline";
 export type AgentPendingApproval = { requestId: string; method: string; threadId?: string; turnId?: string; itemId?: string; reason?: string; detail?: string; /** 强确认类别：finalized = 删除/覆盖已定稿节点的确认，不许被审批模式自动放行，必须每次人工确认；生成审批不带此字段。 */ approvalKind?: "finalized"; command?: unknown; cwd?: string; grantRoot?: string; networkApprovalContext?: unknown; permissions?: unknown; deciding?: AgentApprovalDecision };
+/** ask_user 提问卡的选项（服务端已归一：id/label 必填）。 */
+export type AgentAskOption = { id: string; label: string; description?: string };
+/** ask_user 提问卡的一道题。 */
+export type AgentAskQuestion = { id: string; prompt: string; options: AgentAskOption[]; maxSelections: number; allowOther: boolean; required: boolean };
+/** ask_user 提问 spec：单问（options 在顶层）或多问（questions）。与服务端 agent/asks.ts 的归一后形状一致。 */
+export type AgentAskSpec = { prompt: string; options?: AgentAskOption[]; minSelections?: number; maxSelections?: number; allowOther?: boolean; questions?: AgentAskQuestion[] };
+/** 一条等待用户作答的提问（来自 agent_ask 事件或 hello 恢复）。 */
+export type AgentPendingAsk = { askId: string; conversationId?: string; spec: AgentAskSpec };
 export type AgentCanvasContext = { snapshot: CanvasAgentSnapshot; applyOps: (ops?: CanvasAgentOp[], options?: { transactional?: boolean }) => CanvasAgentSnapshot; validateOps: (ops?: CanvasAgentOp[]) => CanvasAgentSnapshot; beginAgentTurn: () => void; undoOps: () => CanvasAgentSnapshot | null; canUndo: boolean };
 export type AgentThreadSummary = { id: string; preview: string; name?: string | null; cwd?: string; status?: string; source?: unknown; createdAt?: number; updatedAt?: number };
 export type AgentTokenUsage = { input: number; cached: number; output: number };
@@ -89,6 +97,8 @@ type AgentStore = {
     connectError: string;
     pendingTool: AgentPendingToolCall | null;
     pendingApprovals: AgentPendingApproval[];
+    /** 等待用户作答的 ask_user 提问卡（应答/跳过/超时收尾后移除）。 */
+    pendingAsks: AgentPendingAsk[];
     /** 本回合被 Agent 改过的节点 id（面板按 applyOps 回执写入，画布页渲染短时高亮、6 秒后清空）。 */
     agentTouchedNodeIds: string[];
     setAgentState: (patch: Partial<Omit<AgentStore, "setAgentState" | "connectAgent" | "disconnectAgent" | "addMessage" | "addEventLog" | "clearEventLogs" | "openPanel" | "closePanel" | "togglePanel" | "setCanvasContext">>) => void;
@@ -147,6 +157,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     connectError: "",
     pendingTool: null,
     pendingApprovals: [],
+    pendingAsks: [],
     agentTouchedNodeIds: [],
     setAgentState: (patch) => set(patch),
     openPanel: () => set({ panelOpen: true, panelMounted: true, panelClosing: false }),
