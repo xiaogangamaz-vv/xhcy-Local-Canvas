@@ -5,15 +5,24 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
-import { getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
+import { getConfigResourceInputNodes, getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
-export function CanvasNodeReferenceBar({ nodeId, nodes, connectedNodes, onDisconnect, onStartSelection }: { nodeId: string; nodes: CanvasNodeData[]; connectedNodes: CanvasNodeData[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void }) {
+export function CanvasNodeReferenceBar({ nodeId, nodes, connections = [], connectedNodes, onDisconnect, onStartSelection }: { nodeId: string; nodes: CanvasNodeData[]; connections?: CanvasConnection[]; connectedNodes: CanvasNodeData[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const references = connectedNodes.flatMap((sourceNode) => (sourceNode.type === CanvasNodeType.Group ? getGroupResourceNodes(sourceNode.id, nodes) : [sourceNode]).map((node) => ({ node, sourceNodeId: sourceNode.id })));
+    // 展示口径与生成口径一致：分组展开为组内资源；配置节点展开为它实际消费的资源输入
+    // （结果节点连的是配置节点时，参考内容应是当初喂给配置的图片/文本，而不是配置节点本身）；
+    // 展开后仍不是资源的节点不展示，避免出现无意义的占位图标。
+    const references = connectedNodes
+        .flatMap((sourceNode) => {
+            if (sourceNode.type === CanvasNodeType.Group) return getGroupResourceNodes(sourceNode.id, nodes).map((node) => ({ node, sourceNodeId: sourceNode.id }));
+            if (sourceNode.type === CanvasNodeType.Config) return getConfigResourceInputNodes(sourceNode.id, nodes, connections).flatMap((node) => (node.type === CanvasNodeType.Group ? getGroupResourceNodes(node.id, nodes).map((child) => ({ node: child, sourceNodeId: sourceNode.id })) : [{ node, sourceNodeId: sourceNode.id }]));
+            return [{ node: sourceNode, sourceNodeId: sourceNode.id }];
+        })
+        .filter(({ node }) => isReferenceDisplayNode(node));
     return (
         <div className="mb-2">
             <div className="mb-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }}>{t("canvas.references.title")}</div>
@@ -45,6 +54,11 @@ function ReferenceItem({ node, onRemove }: { node: CanvasNodeData; onRemove: () 
             </div>
         </Popover>
     );
+}
+
+function isReferenceDisplayNode(node: CanvasNodeData) {
+    if (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio || node.type === CanvasNodeType.Text) return true;
+    return Boolean(getNodeDefinition(node.type)?.resource?.(node)?.kind);
 }
 
 function ReferencePreview({ node, content }: { node: CanvasNodeData; content?: string }) {

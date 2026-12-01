@@ -41,7 +41,8 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
     const sourceNode = nodes.find((node) => node.id === nodeId);
     if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
-        return buildComposerGenerationContext(inputs, prompt);
+        const composerContext = buildComposerGenerationContext(inputs, prompt);
+        if (composerContext) return composerContext;
     }
 
     const resourceInputs = flattenGenerationInputs(inputs);
@@ -63,13 +64,17 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     };
 }
 
-function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string): NodeGenerationContext {
+// 只有提示词里真正写了 @ 引用、且至少一个引用能对上已连接资源时，才按引用挑选资源；
+// 一个引用都对不上（纯文本提示词、引用已失效）时返回 null，由调用方回退到「全部已连接资源」的
+// 标准口径——否则连着的参考图会被静默丢掉、生成退化成纯文生图，而配置节点面板上还显示着参考图数量。
+function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string): NodeGenerationContext | null {
     const inputByNodeId = new Map(inputs.map((input) => [input.nodeId, input]));
     const selectedInputs: NodeGenerationResourceInput[] = [];
     const labelByNodeId = new Map<string, string>();
     const textBlocks: string[] = [];
     const counts = { image: 0, video: 0, audio: 0, text: 0 };
     let hasToken = false;
+    let resolvedAny = false;
     let lastIndex = 0;
     let nextPrompt = "";
 
@@ -79,6 +84,7 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
         nextPrompt += prompt.slice(lastIndex, match.index);
         const input = inputByNodeId.get(match[1]);
         if (input) {
+            resolvedAny = true;
             const labels = flattenGenerationInputs([input]).map((resource) => {
                 let label = labelByNodeId.get(resource.nodeId);
                 if (!label) {
@@ -100,18 +106,7 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     const referenceVideos = selectedInputs.map((input) => input.video).filter((video): video is ReferenceVideo => Boolean(video));
     const referenceAudios = selectedInputs.map((input) => input.audio).filter((audio): audio is ReferenceAudio => Boolean(audio));
 
-    if (!hasToken) {
-        return {
-            prompt,
-            referenceImages: [],
-            referenceVideos: [],
-            referenceAudios: [],
-            textCount: 0,
-            imageCount: 0,
-            videoCount: 0,
-            audioCount: 0,
-        };
-    }
+    if (!hasToken || !resolvedAny) return null;
 
     return {
         prompt: nextPrompt,

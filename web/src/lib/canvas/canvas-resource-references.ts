@@ -67,6 +67,12 @@ export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData
     return [];
 }
 
+// 配置节点实际消费的资源输入（参考图/文本等），供参考内容展示等场景按生成口径解析，
+// 避免把配置节点本身当成一条「参考」展示。
+export function getConfigResourceInputNodes(configNodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    return getContextInputNodes(configNodeId, nodes, connections);
+}
+
 function getContextInputNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     return connections
         .filter((connection) => connection.toNodeId === nodeId)
