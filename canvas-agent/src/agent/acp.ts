@@ -388,6 +388,8 @@ export abstract class AcpProviderBase implements AgentProvider {
     protected stopReasonErrors: Record<string, string> = {};
     /** 个别 ACP 实现的 tool_call 首帧不带 rawInput（如 OpenCode）：置 true 时先缓存，等带 rawInput 的 update 到达再发 item.started。 */
     protected deferToolCallUntilInput = false;
+    /** teardown 时等进程自行退出的宽限（毫秒）：默认 ACP_CLOSE_TIMEOUT_MS；CodeBuddy 置 0（与上游 close_timeout_s=0 同口径：其进程在关会话后不随 stdin 关闭退出，等满宽限只会白等，直接杀进程树）。 */
+    protected closeWaitMs = ACP_CLOSE_TIMEOUT_MS;
 
     private catalog: AcpModelOption[] = [];
     private probeCache: { at: number; status: AgentProviderStatus } | null = null;
@@ -444,8 +446,28 @@ export abstract class AcpProviderBase implements AgentProvider {
     protected mapToolName(title: string): string {
         return title;
     }
+    /**
+     * update 归一前的预处理钩子：默认原样。CodeBuddy 覆盖它做三件事（与上游 _on_update 的前置改写同口径）：
+     * 用 _meta 里的真实工具名替换 title、解开双层包装的 tool_call_update content、丢弃重复的 tool_call 帧
+     * （改写 sessionUpdate 为未知种类即可让基类忽略）。
+     */
+    protected transformUpdate(update: JsonRecord): JsonRecord {
+        return update;
+    }
     /** 未识别的 sessionUpdate 种类（plan、usage_update 等）走这里；默认忽略。 */
     protected onExtraUpdate(_update: JsonRecord, _emit: AgentEmit): void {}
+    /**
+     * 回合期 update 的致命错误检查（prompt 发出后才查）：返回非空文案时，本回合以
+     * ACP_CODE_AGENT_REPORTED 收尾且这条 update 不再进事件流（与上游 _update_error 同口径，
+     * 见 Antigravity 的 unexpected-tool guard）；默认无检查。
+     */
+    protected updateError(_update: JsonRecord): string {
+        return "";
+    }
+    /** 新会话（无 resumeToken）时插在用户正文之前的会话前导文本块；默认无（见 Hermes 的 session preamble）。 */
+    protected promptPreamble(_turn: TurnRequest): string {
+        return "";
+    }
     /** stderr 文本回调：可借 fail 把上游流错误变成回合错误（见 opencode 的 stream error 识别）；默认忽略。 */
     protected onTransportStderr(_text: string, _fail: (error: Error) => void): void {}
     /** 回合错误归一钩子：把特定的传输/协议错误改写成更可读的文案（如未登录）；返回 null 表示不改写。 */
@@ -546,6 +568,14 @@ export abstract class AcpProviderBase implements AgentProvider {
                 const update = (params.update ?? {}) as JsonRecord;
                 // 与上游同口径：prompt 发出前的回合类 update（会话建立期噪声）不进事件流。
                 if (!flow.prompting && ACP_TURN_UPDATE_KINDS.has(String(update.sessionUpdate || ""))) return;
+                // 回合期致命错误（provider 的 updateError 钩子）：以 AGENT_REPORTED 收尾在途请求，这条 update 不进事件流。
+                if (flow.prompting) {
+                    const failure = this.updateError(update);
+                    if (failure) {
+                        transport.failPending(new AcpError(ACP_CODE_AGENT_REPORTED, failure));
+                        return;
+                    }
+                }
                 this.handleUpdate(update, emit, updates);
             },
             onRequest: (method, params) => this.onClientRequest(method, params),
@@ -625,6 +655,9 @@ export abstract class AcpProviderBase implements AgentProvider {
         const images = acpImages(turn);
         if (images.length && !imageSupported) return { resumeToken: sessionId, error: `${this.label} 当前会话不支持图片输入，本轮图片附件无法发送`, aborted: false };
         for (const image of images) blocks.push({ type: "image", mimeType: image.mediaType, data: image.data });
+        // 与上游 Hermes 同口径：新会话（请求未带 resumeToken）的首个文本块前插入会话前导（provider 的 promptPreamble 钩子）。
+        const preamble = String(turn.resumeToken || "").trim() ? "" : this.promptPreamble(turn);
+        if (preamble) blocks.unshift({ type: "text", text: preamble });
         blocks.push({ type: "text", text: turn.userText });
 
         if (handle.stopRequested) return { resumeToken: sessionId, error: "", aborted: true };
@@ -654,6 +687,7 @@ export abstract class AcpProviderBase implements AgentProvider {
 
     /** 把一条 session/update 归一成面板 item 事件（正文/思考增量、工具 started/completed）。 */
     private handleUpdate(update: JsonRecord, emit: AgentEmit, state: AcpUpdateState) {
+        update = this.transformUpdate(update);
         const kind = String(update.sessionUpdate || "");
         const callId = String(update.toolCallId || "");
         if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
@@ -712,7 +746,7 @@ export abstract class AcpProviderBase implements AgentProvider {
                 // 关会话失败不影响回合结果（上游同口径：只记日志）。
             }
         }
-        await transport.close(ACP_CLOSE_TIMEOUT_MS);
+        await transport.close(this.closeWaitMs);
         if (!transport.hasExited && transport.process) killProcessTree(transport.process);
         transport.dispose();
     }
