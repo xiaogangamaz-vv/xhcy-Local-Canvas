@@ -10,7 +10,7 @@ import type { CanvasSnapshot } from "../canvas/types.js";
 import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
 import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
-import { getDefaultNativeHistoryStore, sanitizeHistoryTail, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
+import { getDefaultNativeHistoryStore, sanitizeHistoryTail, stripHistoryImages, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
 import { buildProjectMemoryInjection, getDefaultProjectMemoryStore, type ProjectMemoryStore } from "./project-memory.js";
 import type { AgentEmit } from "./types.js";
 
@@ -269,7 +269,8 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                         history = compacted.tail;
                         summaryText = compacted.summaryText;
                         summaryCovers = compacted.covers;
-                        historyStore.compact(conversationId, compacted.tail, { text: compacted.summaryText, coversMessages: compacted.covers, updatedAt: Date.now() });
+                        // 落盘的 tail 剥掉图片（内存里的 history 不剥，组装上下文时 toModelContextMessages 会再防御性剥离）。
+                        historyStore.compact(conversationId, stripHistoryImages(compacted.tail), { text: compacted.summaryText, coversMessages: compacted.covers, updatedAt: Date.now() });
                         emit("agent_log", { text: `对话较长，已把早期 ${compacted.coveredCount} 条消息压缩为结构化摘要，后续以摘要加最近原文继续` });
                     }
                 } catch (error) {
@@ -337,7 +338,9 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         // 这样进程在回合中途被杀/崩溃时，这轮至少以「已受理」形态存在，重启后由历史存储的恢复扫描补中断占位，
         // 而不是整轮凭空消失。与后续每步/收尾落盘的衔接不会重复：它们都以 [...history, ...messages.slice(turnStart)]
         // 同一基准续写，slice 里本轮 user 消息只出现一次，write-ahead 写的正是这同一份前缀。
-        if (conversationId) historyStore.set(conversationId, [...history, ...messages.slice(turnStart)], { model: deps.modelConfig.model });
+        // 本文件全部落盘点都只对「写出去的那份拷贝」经 stripHistoryImages 剥掉图片部分：图片是 MB 级 dataUrl，
+        // 随历史每轮原样重发会让请求体无限膨胀直至超时；内存里的 messages 不剥，本轮续轮请求仍带本轮图片。
+        if (conversationId) historyStore.set(conversationId, stripHistoryImages([...history, ...messages.slice(turnStart)]), { model: deps.modelConfig.model });
         emit("agent_log", { text: `正在请求模型服务：${chatCompletionsUrl(deps.modelConfig)}（模型 ${deps.modelConfig.model}）` });
         const turnKey = crypto.randomUUID();
         /** 本轮失败熔断状态（只在本轮内有效）：同指纹失败计数、已确认不存在的附件 id、附件缺失失败次数。 */
@@ -375,7 +378,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             messages.push({ role: "assistant", content: reply.content || null, ...(reply.toolCalls.length ? { tool_calls: reply.toolCalls } : {}) });
             if (reply.content) emit("agent_event", { agent: "native", type: "item.completed", item: { type: "agent_message", id: itemId, text: reply.content } });
             if (!reply.toolCalls.length) {
-                if (conversationId) historyStore.set(conversationId, [...history, ...messages.slice(turnStart)], { model: deps.modelConfig.model });
+                if (conversationId) historyStore.set(conversationId, stripHistoryImages([...history, ...messages.slice(turnStart)]), { model: deps.modelConfig.model });
                 emit("agent_done", { agent: "native", code: 0 });
                 return;
             }
@@ -413,7 +416,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                     messages.push({ role: "tool", tool_call_id: call.id, content });
                 }
                 // 逐步落盘：每个工具步完成就回存一次，进程崩溃/被杀时已完成步骤（尤其已付费的生成）不丢、也不会被重复提交。
-                if (conversationId) historyStore.set(conversationId, [...history, ...messages.slice(turnStart)], { model: deps.modelConfig.model });
+                if (conversationId) historyStore.set(conversationId, stripHistoryImages([...history, ...messages.slice(turnStart)]), { model: deps.modelConfig.model });
                 if (controller.signal.aborted) throw new Error("已被用户停止");
                 if (stopMessage) throw new Error(stopMessage);
             }
@@ -429,7 +432,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             try {
                 const note = controller.signal.aborted ? "（上一轮已被用户停止，未完成）" : `（上一轮请求失败：${errorMessage(error).slice(0, 200)}，未完成）`;
                 const partial: NativeMessage[] = turnCapture ? sanitizeHistoryTail([...history, ...turnCapture.messages.slice(turnCapture.turnStart)]) : [...history, { role: "user", content: prompt }];
-                historyStore.set(conversationId, [...partial, { role: "assistant", content: note, failed: true }], { model: deps.modelConfig.model });
+                historyStore.set(conversationId, stripHistoryImages([...partial, { role: "assistant", content: note, failed: true }]), { model: deps.modelConfig.model });
             } catch {
                 /* 落盘失败不掩盖原始错误，照常走下面的报错通道。 */
             }

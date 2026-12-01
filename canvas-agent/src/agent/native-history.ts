@@ -328,10 +328,32 @@ export function conversationTitle(messages: NativeMessage[]): string {
     return "未命名会话";
 }
 
+/** 历史里图片被剥离后的占位行：图片本体是 MB 级 dataUrl，若随历史落盘并在每轮组装上下文时原样重发，请求体会随轮次无限膨胀（且 token 估算对图片部分几乎无感，压缩机制拦不住）；画布上的对应节点还在，模型需要看图时可经工具重新读取。 */
+export const HISTORY_IMAGE_PLACEHOLDER = "[此处曾附带图片，已不在上下文中；画布上的对应节点仍可通过工具查看]";
+
+/**
+ * 剥离消息中的图片部分（只动 user 消息的多部分 content）：image_url 部分全部去掉；若该消息因此少了图片，
+ * 在最后一个文本部分末尾补一行占位（没有文本部分时新建一个文本部分），多张图也只补一行。
+ * 纯文本消息、无图的多部分消息、assistant/tool 消息原样返回（同一引用）；不修改传入数组与原消息对象，改动过的消息返回新对象。
+ */
+export function stripHistoryImages(messages: NativeMessage[]): NativeMessage[] {
+    return messages.map((message) => {
+        if (message.role !== "user" || typeof message.content === "string") return message;
+        if (!message.content.some((part) => part.type === "image_url")) return message;
+        const texts = message.content.filter((part): part is Extract<NativeContentPart, { type: "text" }> => part.type === "text");
+        const lastText = texts.at(-1);
+        const content: NativeContentPart[] = lastText
+            ? [...texts.slice(0, -1), { type: "text", text: `${lastText.text}\n${HISTORY_IMAGE_PLACEHOLDER}` }]
+            : [{ type: "text", text: HISTORY_IMAGE_PLACEHOLDER }];
+        return { role: "user", content };
+    });
+}
+
 /**
  * 把落盘历史转成可直接发给模型的消息：失败回合的占位 assistant 条目（带 failed 标记）替换为去掉标记的普通条目，
  * 占位正文（失败说明）保留——既不把存储层字段发给上游，也维持 user/assistant 交替、不出现连续两条 user 消息；
- * 占位正文为空时整条跳过。其余消息原样透传。
+ * 占位正文为空时整条跳过。其余消息透传前再经 stripHistoryImages 防御性剥图：
+ * 旧版本落盘的历史里可能已存有 dataUrl，必须保证升级后组装上下文时不再重发。
  */
 export function toModelContextMessages(messages: NativeMessage[]): NativeMessage[] {
     const context: NativeMessage[] = [];
@@ -342,7 +364,7 @@ export function toModelContextMessages(messages: NativeMessage[]): NativeMessage
         }
         context.push(message);
     }
-    return context;
+    return stripHistoryImages(context);
 }
 
 /** 面板恢复展示用的一条消息：只保留用户/助手文本与工具调用摘要，原始工具结果不展示。 */

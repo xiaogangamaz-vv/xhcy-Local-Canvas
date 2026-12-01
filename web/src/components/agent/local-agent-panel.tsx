@@ -1009,7 +1009,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 const shot = await captureCanvasView(container, selectionScreenRect(snapshot.nodes, snapshot.selectedNodeIds, snapshot.viewport));
                 if (shot.ok) {
                     if (nativeAttachments.length < MAX_ATTACHMENTS) {
-                        nativeAttachments.push({ name: "canvas-view.png", type: "image/png", dataUrl: shot.dataUrl });
+                        nativeAttachments.push({ name: "canvas-view.jpg", type: "image/jpeg", dataUrl: shot.dataUrl });
                         nativePrompt += "\n附带一张当前画布（选区/视口）截图，与 canvas_get_state 返回的结构为同一区域。";
                     } else {
                         nativePrompt += "\n本轮附件已达上限，未附画布截图，仅提供结构数据。";

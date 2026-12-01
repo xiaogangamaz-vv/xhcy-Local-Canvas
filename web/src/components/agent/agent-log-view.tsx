@@ -8,6 +8,7 @@ import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import type { AgentEventLog } from "@/stores/use-agent-store";
 import { formatLogJson, formatLogText, type AgentLogContext } from "./agent-event-formatters";
+import { resolveLogLevel } from "./agent-log-level";
 import { AgentScrollToBottom } from "./agent-scroll-to-bottom";
 
 type LogFilter = "all" | "error" | "warning" | "info";
@@ -302,29 +303,7 @@ function expandLog(item: AgentEventLog): DisplayLog[] {
 
 function logLevel(item: AgentEventLog, entry?: unknown): DisplayLog["level"] {
     const entries = entry === undefined ? parseJsonEntries(item.raw ?? item.text) : [entry];
-    const structured = entries.find((value) => value && typeof value === "object" && !Array.isArray(value)) as Record<string, unknown> | undefined;
-    if (structured?.type === "mcp.startup") {
-        if (structured.status === "failed") return "error";
-        if (structured.status === "cancelled") return "warning";
-        return "info";
-    }
-    const declared = entries.map(declaredLogLevel).filter(Boolean);
-    if (declared.includes("error")) return "error";
-    if (declared.includes("warning")) return "warning";
-    if (declared.includes("info")) return "info";
-    const text = `${item.title}\n${item.text}\n${safeString(item.raw)}`;
-    if (/错误|失败|异常|中断|断开|拒绝|\berror\b|\bfailed\b|\bfatal\b|exception/i.test(text)) return "error";
-    if (/警告|重试|未找到|不可用|\bwarn(?:ing)?\b|deprecated|missing|unavailable/i.test(text)) return "warning";
-    return "info";
-}
-
-function declaredLogLevel(value: unknown): DisplayLog["level"] | "" {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return "";
-    const level = String((value as Record<string, unknown>).level || "").toLowerCase();
-    if (["error", "fatal"].includes(level)) return "error";
-    if (["warn", "warning"].includes(level)) return "warning";
-    if (["info", "debug", "trace"].includes(level)) return "info";
-    return "";
+    return resolveLogLevel(entries, `${item.title}\n${item.text}\n${safeString(item.raw)}`);
 }
 
 function logTitle(fallback: string, value: unknown) {
