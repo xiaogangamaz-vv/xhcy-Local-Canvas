@@ -500,6 +500,8 @@ export class CanvasSession {
         if (name === "project_memory_update") return this.updateProjectMemory(input);
         // ask_user 同样由本地 Agent 直接处理：登记 pending ask 后经 SSE 请面板渲染提问卡，不走画布工具桥。
         if (name === "ask_user") return this.askUser(input);
+        // run_subagents 只能由内置 Agent（原生模式）在回合内直办：分发需要回合的模型配置，MCP 通道没有原生引擎上下文，直接以工具级错误回绝。
+        if (name === "run_subagents") throw new Error("run_subagents 只能由内置 Agent（原生模式）在回合内分发子任务，当前通道没有原生引擎上下文，无法执行；请直接完成任务，不要分发子任务。");
         if (SITE_TOOLS.has(name)) {
             if (!this.clients.size) throw new Error("当前没有已连接网页");
             return await this.forwardWithAudit(name, input);

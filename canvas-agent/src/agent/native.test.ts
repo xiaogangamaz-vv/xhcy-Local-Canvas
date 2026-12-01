@@ -80,7 +80,7 @@ test("runNativeTurn executes tool calls and streams the final reply", async () =
         assert.equal(seen.length, 2);
         assert.equal(seen[0].authorization, "Bearer test-key");
         assert.equal(seen[0].body.stream, true);
-        assert.equal(seen[0].body.tools?.length, 37);
+        assert.equal(seen[0].body.tools?.length, 38);
         const toolMessage = seen[1].body.messages.find((message) => message.role === "tool");
         assert.equal(toolMessage?.content, JSON.stringify({ nodes: [] }));
 
@@ -540,6 +540,261 @@ test("runNativeTurn trims surrounding whitespace from the apiKey", async () => {
         });
         assert.equal(seen.length, 1);
         assert.equal(seen[0].authorization, "Bearer test-key");
+    } finally {
+        server.close();
+    }
+});
+
+/** 子任务测试的路由应答：文本 / 工具调用 / HTTP 错误 / 挂起（3 秒后才回，模拟慢任务）四种。 */
+type RoutedReply = { text: string } | { tool: string; args: unknown } | { status: number } | "hang";
+
+/** 启动一个按请求内容路由应答的假模型服务：route 看请求体决定回文本、工具调用、错误还是挂起。 */
+function startRoutedModelServer(seen: SeenRequest[], route: (body: SeenRequest["body"]) => RoutedReply) {
+    const server: Server = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => {
+            const body = JSON.parse(raw) as SeenRequest["body"];
+            seen.push({ authorization: req.headers.authorization, body });
+            const reply = route(body);
+            if (reply === "hang") {
+                const timer = setTimeout(() => {
+                    if (res.destroyed) return;
+                    res.writeHead(200, { "content-type": "text/event-stream" });
+                    res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: "太晚了" } }] })}\n\ndata: [DONE]\n\n`);
+                }, 3000);
+                timer.unref();
+                return;
+            }
+            if ("status" in reply) {
+                res.writeHead(reply.status, { "content-type": "application/json" });
+                res.end(JSON.stringify({ error: { message: "boom" } }));
+                return;
+            }
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            if ("tool" in reply) {
+                res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: `call-${seen.length}`, type: "function", function: { name: reply.tool, arguments: JSON.stringify(reply.args) } }] } }] })}\n\n`);
+                res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+                return;
+            }
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply.text } }] })}\n\n`);
+            res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+        });
+    });
+    return new Promise<{ server: Server; baseUrl: string }>((resolve) => {
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address();
+            resolve({ server, baseUrl: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}` });
+        });
+    });
+}
+
+/** 请求里第一条 user 消息的文本（子回合的用户消息就是 guide+task，靠它区分父/子请求）。 */
+function firstUserText(body: SeenRequest["body"]) {
+    const user = body.messages.find((message) => message.role === "user");
+    return typeof user?.content === "string" ? user.content : "";
+}
+
+/** 请求里全部 tool 结果消息。 */
+function toolResultsOf(body: SeenRequest["body"]) {
+    return body.messages.filter((message) => message.role === "tool");
+}
+
+/** 请求下发的工具名清单。 */
+function toolNamesOf(body: SeenRequest["body"]) {
+    return (body.tools || []).map((tool) => (tool as { function: { name: string } }).function.name);
+}
+
+test("run_subagents dispatches parallel child turns, trims their toolset and merges the results", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startRoutedModelServer(seen, (body) => {
+        const firstUser = firstUserText(body);
+        if (firstUser.startsWith("请分发")) {
+            if (!toolResultsOf(body).length) return { tool: "run_subagents", args: { guide: "共同背景：只读调研", tasks: [{ name: "甲", task: "调研甲：查画布状态" }, { name: "乙", task: "调研乙：直接回答" }] } };
+            return { text: "汇总完成" };
+        }
+        if (firstUser.includes("调研甲")) {
+            if (!toolResultsOf(body).length) return { tool: "canvas_get_state", args: {} };
+            return { text: "甲结论：画布为空" };
+        }
+        if (firstUser.includes("调研乙")) return { text: "乙结论：无需查画布" };
+        return { text: "兜底回复" };
+    });
+    const subCostDir = fs.mkdtempSync(path.join(os.tmpdir(), "native-sub-cost-"));
+    try {
+        const toolCalls: Array<{ name: unknown; input: unknown }> = [];
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        await runNativeTurn("请分发两路调研", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async (name, input) => {
+                toolCalls.push({ name, input });
+                return { nodes: [] };
+            },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: subCostDir,
+            historyStore: new NativeHistoryStore(fs.mkdtempSync(path.join(os.tmpdir(), "native-history-"))),
+        }, { conversationId: "conv-subagents" });
+
+        // 父回合第二请求里应有汇总结果：两条 done、回复与工具数如实。
+        const parentSecond = seen.find((request) => firstUserText(request.body).startsWith("请分发") && toolResultsOf(request.body).length);
+        const summary = JSON.parse(String(toolResultsOf(parentSecond!.body)[0].content)) as { results: Array<{ name: string; status: string; reply: string; toolCalls: number }> };
+        assert.deepEqual(summary.results, [
+            { name: "甲", status: "done", reply: "甲结论：画布为空", toolCalls: 1 },
+            { name: "乙", status: "done", reply: "乙结论：无需查画布", toolCalls: 0 },
+        ]);
+        // 子回合的用户消息是 guide + task；工具集已裁剪（无分发/提问/生成域），且保留画布读写工具。
+        const childRequests = seen.filter((request) => firstUserText(request.body).includes("调研甲") || firstUserText(request.body).includes("调研乙"));
+        assert.equal(childRequests.length, 3);
+        assert.equal(firstUserText(childRequests[0].body), "共同背景：只读调研\n\n调研甲：查画布状态");
+        for (const request of childRequests) {
+            const names = toolNamesOf(request.body);
+            assert.equal(names.length, 26);
+            assert.ok(!names.includes("run_subagents"));
+            assert.ok(!names.includes("ask_user"));
+            assert.ok(!names.includes("canvas_generate_image"));
+            assert.ok(!names.includes("workbench_image_generate"));
+            assert.ok(!names.includes("generation_get_status"));
+            assert.ok(names.includes("canvas_get_state"));
+        }
+        // 子回合的画布工具照常走 callTool；开始/结束日志齐全；父回合正常收尾。
+        assert.deepEqual(toolCalls.map((call) => call.name), ["canvas_get_state"]);
+        const logs = events.filter((event) => event.type === "agent_log").map((event) => String(event.payload.text || ""));
+        assert.ok(logs.some((text) => text.includes("子任务「甲」开始执行")));
+        assert.ok(logs.some((text) => text.includes("子任务「甲」结束：done")));
+        assert.ok(logs.some((text) => text.includes("子任务「乙」结束：done")));
+        assert.deepEqual(events.at(-1), { type: "agent_done", payload: { agent: "native", code: 0 } });
+        // 记账：子回合的 call 行记到父会话与父 txnId 名下，turn 汇总行只有父回合一条。
+        const ledger = fs.readFileSync(path.join(subCostDir, "cost-ledger.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { type: string; conversationId: string | null; txnId?: string });
+        const own = ledger.filter((entry) => entry.conversationId === "conv-subagents");
+        assert.equal(own.filter((entry) => entry.type === "call").length, 5);
+        assert.equal(own.filter((entry) => entry.type === "turn").length, 1);
+        assert.equal(new Set(own.map((entry) => entry.txnId)).size, 1);
+    } finally {
+        server.close();
+    }
+});
+
+test("run_subagents child turns cannot nest dispatch, ask the user, or call generation tools", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startRoutedModelServer(seen, (body) => {
+        const firstUser = firstUserText(body);
+        if (firstUser.startsWith("请分发")) {
+            if (!toolResultsOf(body).length) return { tool: "run_subagents", args: { tasks: [{ name: "乙", task: "越界乙：逐个试探边界" }] } };
+            return { text: "父回合收尾" };
+        }
+        if (firstUser.includes("越界乙")) {
+            const results = toolResultsOf(body).length;
+            if (results === 0) return { tool: "run_subagents", args: { tasks: [{ task: "嵌套任务" }] } };
+            if (results === 1) return { tool: "ask_user", args: { prompt: "选哪个？", options: [{ label: "甲" }, { label: "乙" }] } };
+            if (results === 2) return { tool: "canvas_generate_image", args: { prompt: "一只猫" } };
+            return { text: "乙结论：边界都拦住了" };
+        }
+        return { text: "兜底回复" };
+    });
+    try {
+        const toolCalls: string[] = [];
+        await runNativeTurn("请分发越界测试", () => undefined, {
+            callTool: async (name) => { toolCalls.push(String(name)); return { ok: true }; },
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+        });
+        // 三次越界调用都在执行层被拦下，没有一次真正到达工具桥。
+        assert.deepEqual(toolCalls, []);
+        const childContinuations = seen.filter((request) => firstUserText(request.body).includes("越界乙") && toolResultsOf(request.body).length);
+        const notes = childContinuations.flatMap((request) => toolResultsOf(request.body).map((message) => String(message.content)));
+        assert.ok(notes.some((note) => note.includes("不能再分发子任务")));
+        assert.ok(notes.some((note) => note.includes("不能向用户提问")));
+        assert.ok(notes.some((note) => note.includes("不能调用生成类工具")));
+        const parentSecond = seen.find((request) => firstUserText(request.body).startsWith("请分发") && toolResultsOf(request.body).length);
+        const summary = JSON.parse(String(toolResultsOf(parentSecond!.body)[0].content)) as { results: Array<{ status: string; reply: string; toolCalls: number }> };
+        assert.deepEqual(summary.results, [{ name: "乙", status: "done", reply: "乙结论：边界都拦住了", toolCalls: 3 }]);
+    } finally {
+        server.close();
+    }
+});
+
+test("run_subagents truncates each child reply to 800 characters", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startRoutedModelServer(seen, (body) => {
+        const firstUser = firstUserText(body);
+        if (firstUser.startsWith("请分发")) {
+            if (!toolResultsOf(body).length) return { tool: "run_subagents", args: { tasks: [{ name: "长", task: "长任务：写长文" }] } };
+            return { text: "收尾" };
+        }
+        if (firstUser.includes("长任务")) return { text: "长".repeat(1000) };
+        return { text: "兜底回复" };
+    });
+    try {
+        await runNativeTurn("请分发长回复", () => undefined, {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+        });
+        const parentSecond = seen.find((request) => firstUserText(request.body).startsWith("请分发") && toolResultsOf(request.body).length);
+        const summary = JSON.parse(String(toolResultsOf(parentSecond!.body)[0].content)) as { results: Array<{ status: string; reply: string }> };
+        assert.equal(summary.results[0].status, "done");
+        assert.equal(summary.results[0].reply.length, 800);
+    } finally {
+        server.close();
+    }
+});
+
+test("run_subagents isolates a failing child: the rest still complete and the parent turn succeeds", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startRoutedModelServer(seen, (body) => {
+        const firstUser = firstUserText(body);
+        if (firstUser.startsWith("请分发")) {
+            if (!toolResultsOf(body).length) return { tool: "run_subagents", args: { tasks: [{ name: "好", task: "好任务：顺利完成" }, { name: "坏", task: "坏任务：必然失败" }] } };
+            return { text: "收尾" };
+        }
+        if (firstUser.includes("好任务")) return { text: "好结论" };
+        if (firstUser.includes("坏任务")) return { status: 500 };
+        return { text: "兜底回复" };
+    });
+    try {
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        await runNativeTurn("请分发容错测试", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+        });
+        const parentSecond = seen.find((request) => firstUserText(request.body).startsWith("请分发") && toolResultsOf(request.body).length);
+        const summary = JSON.parse(String(toolResultsOf(parentSecond!.body)[0].content)) as { results: Array<{ name: string; status: string; reply: string }> };
+        assert.deepEqual(summary.results[0], { name: "好", status: "done", reply: "好结论", toolCalls: 0 });
+        assert.equal(summary.results[1].name, "坏");
+        assert.equal(summary.results[1].status, "error");
+        assert.match(summary.results[1].reply, /HTTP 500/);
+        assert.equal(events.some((event) => event.type === "agent_error"), false);
+        assert.deepEqual(events.at(-1), { type: "agent_done", payload: { agent: "native", code: 0 } });
+    } finally {
+        server.close();
+    }
+});
+
+test("interrupting the parent turn cascades into running child turns (aborted)", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startRoutedModelServer(seen, (body) => {
+        const firstUser = firstUserText(body);
+        if (firstUser.startsWith("请分发")) {
+            if (!toolResultsOf(body).length) return { tool: "run_subagents", args: { tasks: [{ name: "挂甲", task: "慢任务甲：等很久" }, { name: "挂乙", task: "慢任务乙：等很久" }] } };
+            return { text: "收尾" };
+        }
+        if (firstUser.includes("慢任务")) return "hang";
+        return { text: "兜底回复" };
+    });
+    try {
+        const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        const turn = runNativeTurn("请分发慢任务", (type, payload) => events.push({ type, payload: payload as Record<string, unknown> }), {
+            callTool: async () => ({}),
+            modelConfig: { baseUrl, apiKey: "test-key", model: "test-model" }, costLedgerDir: testCostDir,
+            historyStore: new NativeHistoryStore(fs.mkdtempSync(path.join(os.tmpdir(), "native-history-"))),
+        }, { conversationId: "conv-subagent-stop" });
+        // 等父请求 + 两条子请求都发出去，再中断父回合。
+        for (let i = 0; i < 200 && seen.length < 3; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(seen.length, 3);
+        assert.equal(interruptNativeTurn("conv-subagent-stop"), true);
+        await turn;
+        const logs = events.filter((event) => event.type === "agent_log").map((event) => String(event.payload.text || ""));
+        assert.ok(logs.some((text) => text.includes("子任务「挂甲」结束：aborted")));
+        assert.ok(logs.some((text) => text.includes("子任务「挂乙」结束：aborted")));
+        const error = events.find((event) => event.type === "agent_error");
+        assert.equal(error?.payload.message, "已被用户停止");
+        assert.deepEqual(events.at(-1), { type: "agent_done", payload: { agent: "native", code: 1 } });
     } finally {
         server.close();
     }

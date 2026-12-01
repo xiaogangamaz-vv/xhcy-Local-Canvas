@@ -5,6 +5,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 
 import { buildCanvasToolRequest } from "../canvas/operations.js";
 import { toolDescriptions, toolInputSchemas, toolNames, type ToolName } from "../canvas/schemas.js";
+import { toolCatalog } from "../canvas/tool-catalog.js";
 import { findFinalizedTargets } from "../canvas/tools.js";
 import type { CanvasSnapshot } from "../canvas/types.js";
 import { AGENT_PROMPT } from "../config.js";
@@ -61,6 +62,14 @@ export type NativeTurnOptions = {
      * nodeId 有值表示这张图已是画布节点（引用图）；无值表示用户新上传的图，回合开始时由系统预先落成画布节点。
      */
     attachmentRefs?: Array<{ id: string; name: string; nodeId?: string }>;
+    /**
+     * 内部字段：本轮是 run_subagents 分发的子回合时携带父回合归属。子回合不带 conversationId（天然不落历史）、
+     * 不登记回合上下文（session 的审计归属保持父回合）、成本按父会话与父 txnId 只记 call 行并入父回合账本。
+     * 仅由 executeRunSubagents 设置，HTTP 层不要传。
+     */
+    subagent?: { parentConversationId?: string; parentTxnId: string };
+    /** 内部字段：父回合的停止信号；父回合被中断时经它级联停止子回合。仅由 executeRunSubagents 设置。 */
+    parentSignal?: AbortSignal;
 };
 
 /** 单轮预算上限：模型请求（含重试与压缩调用）/ 工具步数 / 生成次数；防止单轮无限循环烧额度（数值已在变更说明中告知用户）。 */
@@ -129,15 +138,29 @@ export function isCodexAvailable() {
 
 let cachedTools: unknown[] | null = null;
 
-/** 将现有画布工具定义转换为 OpenAI tools 格式（全量构建一次后缓存）。 */
-function nativeTools() {
+/** 将现有画布工具定义转换为 OpenAI tools 格式（全量构建一次后缓存）；传 allowedNames 时只下发其中的工具（子回合裁剪用）。 */
+function nativeTools(allowedNames?: ReadonlySet<string>) {
     cachedTools ??= toolNames.map((name) => {
         const parameters = zodToJsonSchema(toolInputSchemas[name], { target: "openApi3", $refStrategy: "none" }) as Record<string, unknown>;
         delete parameters.$schema;
         return { type: "function", function: { name, description: toolDescriptions[name], parameters } };
     });
-    return cachedTools;
+    if (!allowedNames) return cachedTools;
+    return cachedTools.filter((tool) => allowedNames.has((tool as { function: { name: string } }).function.name));
 }
+
+/** 子任务回复截断长度（与 ComfyReel 的 SUBAGENT_REPLY_MAX 对齐）：汇总回父回合时每条回复最多带回这么多字符，避免子结果撑爆父上下文。 */
+const SUBAGENT_REPLY_MAX = 800;
+
+/**
+ * 子回合禁用工具集：run_subagents（防嵌套分发）、ask_user（防提问风暴），以及 generation 域全部工具
+ * （含只读的配置/状态查询——生成这条线整体不进子回合，生成决策回父回合走正常审批链）。
+ * 既从子回合下发的工具清单里剔除，也在执行层硬拒（模型臆造调用同样过不去）。
+ */
+const SUBAGENT_DENIED_TOOLS: ReadonlySet<string> = new Set(["run_subagents", "ask_user", ...toolNames.filter((name) => toolCatalog[name].domain === "generation")]);
+
+/** 子回合实际可用的工具集：全集减去禁用集。 */
+const SUBAGENT_ALLOWED_TOOLS: ReadonlySet<string> = new Set(toolNames.filter((name) => !SUBAGENT_DENIED_TOOLS.has(name)));
 
 /** 技能 references 注入上限：单文件与总量都设上限，避免参考文件把上下文撑爆（数值已在变更说明中告知用户）。 */
 const SKILL_REFERENCE_FILE_MAX_BYTES = 32_000;
@@ -241,9 +264,21 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
     const controller = new AbortController();
     const registryKey = conversationId || crypto.randomUUID();
     activeNativeTurns.set(registryKey, controller);
-    /** 本轮事务 id：回合入口铸造，登记到 session 的回合上下文里，本轮全部画布操作审计与费用记录共用它作关联键。 */
-    const txnId = `txn-${crypto.randomUUID()}`;
-    deps.setTurnContext?.({ txnId, ...(conversationId ? { conversationId } : {}) });
+    /** 子回合（run_subagents 分发）：不落历史靠「不带 conversationId」天然成立；这里再处理归属与级联停止。 */
+    const isSubagent = Boolean(options.subagent);
+    // 停止级联：父回合的信号一断，子回合的控制器随之断（父回合 interrupt → 父 controller.abort → 本监听触发）。
+    if (options.parentSignal) {
+        if (options.parentSignal.aborted) controller.abort();
+        else options.parentSignal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+    /**
+     * 本轮事务 id：回合入口铸造，登记到 session 的回合上下文里，本轮全部画布操作审计与费用记录共用它作关联键。
+     * 子回合沿用父回合的 txnId 且不登记回合上下文——session 的审计归属保持父回合，子回合的画布操作自动记在父回合名下。
+     */
+    const txnId = options.subagent?.parentTxnId ?? `txn-${crypto.randomUUID()}`;
+    if (!isSubagent) deps.setTurnContext?.({ txnId, ...(conversationId ? { conversationId } : {}) });
+    /** 成本账本的会话归属：子回合记到父会话名下，用量并入父回合统计。 */
+    const ledgerConversationId = options.subagent ? (options.subagent.parentConversationId ?? null) : (conversationId || null);
     const historyStore = deps.historyStore ?? getDefaultNativeHistoryStore();
     const entry = conversationId ? historyStore.getEntry(conversationId) : undefined;
     let history = sanitizeHistoryTail(entry?.messages ?? []);
@@ -381,7 +416,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             }, countRequestAttempt, (reasoningDelta) => {
                 // 思考增量走与 Codex 同形的 reasoning item 通道（item.updated 带 delta，完成时另发 item.completed 带 summary）。
                 emit("agent_event", { agent: "native", type: "item.updated", item: { type: "reasoning", id: reasoningItemId, delta: reasoningDelta } });
-            });
+            }, isSubagent ? nativeTools(SUBAGENT_ALLOWED_TOOLS) : undefined);
             const callGenerationCalls = reply.toolCalls.filter((call) => GENERATION_TOOL_NAMES.has(call.function.name)).length;
             cost.modelCalls += 1;
             cost.toolCalls += reply.toolCalls.length;
@@ -396,7 +431,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             appendCostEntry({
                 type: "call",
                 ts: new Date().toISOString(),
-                conversationId: conversationId || null,
+                conversationId: ledgerConversationId,
                 txnId,
                 model: deps.modelConfig.model,
                 promptTokens: reply.usage?.promptTokens ?? null,
@@ -427,7 +462,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                     emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: call.function.name, arguments: shortCircuitInput, result: shortCircuitNote } });
                     messages.push({ role: "tool", tool_call_id: call.id, content: shortCircuitNote });
                 } else {
-                    const outcome = await runNativeToolCall(call, emit, deps, { conversationId, signal: controller.signal, budget: { caps, counters: budget } });
+                    const outcome = await runNativeToolCall(call, emit, deps, { conversationId, signal: controller.signal, budget: { caps, counters: budget }, txnId, skillName: options.skillName, projectId: projectId || undefined, subagent: isSubagent });
                     let content = outcome.content;
                     if (outcome.error) {
                         const missingIds = matchMissingAttachmentIds(outcome.error);
@@ -482,11 +517,12 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         if (cost.hasUsage) {
             emit("agent_event", { agent: "native", type: "usage.updated", usage: { input_tokens: cost.promptTokens, output_tokens: cost.completionTokens, ...(cost.cachedTokens !== null ? { cached_input_tokens: cost.cachedTokens } : {}), ...(cost.reasoningTokens !== null ? { reasoning_output_tokens: cost.reasoningTokens } : {}) } });
         }
-        if (cost.modelCalls > 0) {
+        // 子回合只记 call 行（上方已按父归属写入），不写 turn 汇总行——聚合口径里 turn 行计轮次，子回合写了会把父回合的轮次重复计。
+        if (!isSubagent && cost.modelCalls > 0) {
             appendCostEntry({
                 type: "turn",
                 ts: new Date().toISOString(),
-                conversationId: conversationId || null,
+                conversationId: ledgerConversationId,
                 txnId,
                 model: deps.modelConfig.model,
                 promptTokens: cost.hasUsage ? cost.promptTokens : null,
@@ -497,7 +533,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         }
         // 回合收尾：本会话名下未答的 ask_user 提问一律按取消收尾，避免提问卡在回合结束后还挂着、等待方悬空。
         if (conversationId) cancelConversationAsks(conversationId);
-        deps.setTurnContext?.(null);
+        if (!isSubagent) deps.setTurnContext?.(null);
         if (activeNativeTurns.get(registryKey) === controller) activeNativeTurns.delete(registryKey);
     }
 }
@@ -681,8 +717,72 @@ async function requestFinalizedApproval(call: NativeToolCall, input: unknown, em
     return { content: note, fingerprint };
 }
 
+/** 一条子任务的汇总结果：状态如实（done/error/aborted），reply 截断到 SUBAGENT_REPLY_MAX，toolCalls 是子回合实际发起的工具调用数。 */
+type SubagentTaskResult = { name: string; status: "done" | "error" | "aborted"; reply: string; toolCalls: number };
+
+/**
+ * 执行 run_subagents：把 1..4 条子任务并行分发成临时 native 子回合（同模型、全新会话、不落历史），收齐后汇总回父回合。
+ * 子回合的系统上下文与父回合一致（同样的 AGENT_PROMPT、技能与项目记忆注入），用户消息 = guide（若有）+ task；
+ * 工具边界、停止级联与记账口径见 SUBAGENT_DENIED_TOOLS、options.subagent 与 options.parentSignal 的说明。
+ * 单条子任务失败/被停不拖垮整批（allSettled 语义），状态逐条如实回给父模型。
+ */
+async function executeRunSubagents(call: NativeToolCall, input: unknown, emit: AgentEmit, deps: NativeDeps, gate: { conversationId?: string; signal?: AbortSignal; txnId?: string; skillName?: string; projectId?: string }, fingerprint: string): Promise<NativeToolOutcome> {
+    const name = call.function.name;
+    emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input } });
+    // native 路径不经 session 的 zod 解析，这里自己校验：非法入参以工具级错误回给模型修正，不执行。
+    const parsed = toolInputSchemas.run_subagents.safeParse(input);
+    if (!parsed.success) {
+        const note = `run_subagents 参数不合法：${parsed.error.issues.map((issue) => `${issue.path.join(".") || "入参"}：${issue.message}`).join("；")}。要求：tasks 为 1 到 4 条，每条 task 写清要做的事，可用 name 起个短名；guide 可选，写所有子任务共用的背景。`;
+        emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, error: { message: note } } });
+        return { content: `工具调用失败：${note}`, error: note, fingerprint };
+    }
+    const { tasks, guide } = parsed.data;
+    const runOne = async (task: { name?: string; task: string }, index: number): Promise<SubagentTaskResult> => {
+        const taskName = String(task.name || "").trim() || `子任务 ${index + 1}`;
+        emit("agent_log", { text: `子任务「${taskName}」开始执行` });
+        // 子回合事件通道：正文只收集不转发（转发会污染父回合的消息流），工具活动转发给面板看，
+        // 审批事件转发（子回合若触发已定稿强确认，用户得能应答），其余（agent_done/agent_error/用量）一律不转发，成败由汇总结果说话。
+        const completedTexts: string[] = [];
+        let toolCalls = 0;
+        const childEmit: AgentEmit = (type, payload) => {
+            if (type === "codex_approval" || type === "codex_approval_resolved") {
+                emit(type, payload);
+                return;
+            }
+            if (type !== "agent_event") return;
+            const event = payload as { type?: string; item?: { type?: string; text?: string } };
+            if (event.item?.type === "mcp_tool_call") {
+                if (event.type === "item.started") toolCalls += 1;
+                emit(type, payload);
+                return;
+            }
+            if (event.type === "item.completed" && event.item?.type === "agent_message") completedTexts.push(String(event.item.text || ""));
+        };
+        try {
+            const result = await runNativeTurn(guide ? `${guide}\n\n${task.task}` : task.task, childEmit, deps, {
+                ...(gate.skillName ? { skillName: gate.skillName } : {}),
+                ...(gate.projectId ? { projectId: gate.projectId } : {}),
+                ...(gate.signal ? { parentSignal: gate.signal } : {}),
+                subagent: { ...(gate.conversationId ? { parentConversationId: gate.conversationId } : {}), parentTxnId: gate.txnId ?? "" },
+            });
+            const status: SubagentTaskResult["status"] = result.aborted ? "aborted" : result.error ? "error" : "done";
+            const reply = completedTexts.at(-1) || (result.error ? result.error : "");
+            emit("agent_log", { text: `子任务「${taskName}」结束：${status}` });
+            return { name: taskName, status, reply: reply.slice(0, SUBAGENT_REPLY_MAX), toolCalls };
+        } catch (error) {
+            // runNativeTurn 正常以 TurnResult 回报失败，不抛错；这里只兜底编程级异常，同样按单条 error 收尾不拖垮整批。
+            emit("agent_log", { text: `子任务「${taskName}」结束：error` });
+            return { name: taskName, status: "error", reply: errorMessage(error).slice(0, SUBAGENT_REPLY_MAX), toolCalls };
+        }
+    };
+    const settled = await Promise.allSettled(tasks.map((task, index) => runOne(task, index)));
+    const results: SubagentTaskResult[] = settled.map((entry, index) => (entry.status === "fulfilled" ? entry.value : { name: String(tasks[index].name || "").trim() || `子任务 ${index + 1}`, status: "error", reply: errorMessage(entry.reason).slice(0, SUBAGENT_REPLY_MAX), toolCalls: 0 }));
+    emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, result: { results } } });
+    return { content: JSON.stringify({ results }), fingerprint };
+}
+
 /** 执行一次工具调用，广播工具活动事件，并返回回填给模型的结果文本。生成类工具先过付费确认关卡。 */
-async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: NativeDeps, gate: { conversationId?: string; signal?: AbortSignal; budget?: { caps: TurnBudgetCaps; counters: { toolSteps: number; generations: number } } } = {}): Promise<NativeToolOutcome> {
+async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: NativeDeps, gate: { conversationId?: string; signal?: AbortSignal; budget?: { caps: TurnBudgetCaps; counters: { toolSteps: number; generations: number } }; txnId?: string; skillName?: string; projectId?: string; subagent?: boolean } = {}): Promise<NativeToolOutcome> {
     const name = call.function.name;
     let input: unknown = {};
     try {
@@ -691,6 +791,17 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
         input = {};
     }
     const fingerprint = toolCallFingerprint(name, input);
+    // 子回合工具边界硬拒：禁用集已从下发清单里剔除，这里再拦模型臆造/照旧调用的情况，不真执行、不算失败，只回说明让子代理改道。
+    if (gate.subagent && SUBAGENT_DENIED_TOOLS.has(name)) {
+        const note = name === "run_subagents"
+            ? "子任务里不能再分发子任务（防嵌套）：请直接完成你被分到的这一件子任务，把结论写进回复。"
+            : name === "ask_user"
+                ? "子任务里不能向用户提问：拿不准的地方在回复里写明你的假设与不确定点，交父回合处理。"
+                : `子任务里不能调用生成类工具（${name}）：把需要生成的内容与参数写进回复，由父回合走正常确认流程执行。`;
+        emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input } });
+        emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, result: note } });
+        return { content: note, fingerprint };
+    }
     // 预算熔断（先检后增）：步数/生成次数超限不真执行，把说明作为工具结果回给模型收尾，成果不丢；生成次数在付费确认之前先查，避免为注定跳过的生成打扰用户。
     if (gate.budget) {
         const skipWithNote = (note: string): NativeToolOutcome => {
@@ -702,6 +813,8 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
         gate.budget.counters.toolSteps += 1;
         if (GENERATION_TOOL_NAMES.has(name) && gate.budget.counters.generations >= gate.budget.caps.generations) return skipWithNote(`本轮生成次数已达上限 ${gate.budget.caps.generations}，已跳过本次生成。请基于已有结果向用户收尾汇报。`);
     }
+    // run_subagents 在回合内直办：分发要用到本回合的模型配置与上下文（技能/项目/停止信号），不经 session 的工具桥。
+    if (name === "run_subagents") return executeRunSubagents(call, input, emit, deps, gate, fingerprint);
     // 已定稿强确认门排在生成审批之前：先护内容资产（删/覆盖定稿）再谈付费（生成），且此门独立于生成审批的模式与跳过开关。
     const finalizedSkip = await requestFinalizedApproval(call, input, emit, deps, gate.signal, fingerprint);
     if (finalizedSkip) return finalizedSkip;
@@ -779,7 +892,7 @@ function sleepWithAbort(ms: number, signal: AbortSignal) {
  * 上游可重试失败（限流/5xx/网络抖动）且本轮尚未产出任何文本时，按退避间隔重试流式请求；
  * 已产出文本绝不重试（会重复输出、可能重复执行工具）；流式重试用尽后仍走一次非流式回退。
  */
-async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs?: number, retryDelaysMs: number[] = UPSTREAM_RETRY_DELAYS_MS, onRetry?: (attempt: number, error: unknown) => void, onAttempt?: () => void, onReasoningDelta?: (text: string) => void) {
+async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs?: number, retryDelaysMs: number[] = UPSTREAM_RETRY_DELAYS_MS, onRetry?: (attempt: number, error: unknown) => void, onAttempt?: () => void, onReasoningDelta?: (text: string) => void, tools?: unknown[]) {
     let emitted = false;
     const trackingDelta = (text: string) => {
         if (text) emitted = true;
@@ -793,17 +906,17 @@ async function requestChatCompletion(config: NativeModelConfig, messages: Native
     for (let attempt = 0; ; attempt++) {
         try {
             onAttempt?.();
-            return await postChatCompletion(config, messages, true, trackingDelta, signal, idleTimeoutMs, trackingReasoningDelta);
+            return await postChatCompletion(config, messages, true, trackingDelta, signal, idleTimeoutMs, trackingReasoningDelta, tools);
         } catch (error) {
             if (error instanceof TurnBudgetError) throw error;
             if (error instanceof StreamFallbackError && !signal.aborted) {
                 onAttempt?.();
-                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs, trackingReasoningDelta);
+                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs, trackingReasoningDelta, tools);
             }
             if (emitted || signal.aborted || !isRetryableUpstreamError(error)) throw error;
             if (attempt >= retryDelaysMs.length) {
                 onAttempt?.();
-                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs, trackingReasoningDelta);
+                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs, trackingReasoningDelta, tools);
             }
             onRetry?.(attempt + 1, error);
             await sleepWithAbort(retryDelaysMs[attempt] + Math.floor(Math.random() * 500), signal);
@@ -904,14 +1017,14 @@ export async function listUpstreamModels(baseUrl: string, apiKey: string): Promi
 }
 
 /** 向 {baseUrl}/chat/completions 发送一次请求并解析回复；上游长时间无响应时中断并给出可读原因，不再无限等待。 */
-async function postChatCompletion(config: NativeModelConfig, messages: NativeMessage[], stream: boolean, onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs = UPSTREAM_IDLE_TIMEOUT_MS, onReasoningDelta?: (text: string) => void) {
+async function postChatCompletion(config: NativeModelConfig, messages: NativeMessage[], stream: boolean, onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs = UPSTREAM_IDLE_TIMEOUT_MS, onReasoningDelta?: (text: string) => void, tools?: unknown[]) {
     const idle = createIdleAbort(signal, idleTimeoutMs);
     const url = chatCompletionsUrl(config);
     try {
         const response = await fetch(url, {
             method: "POST",
             headers: { "content-type": "application/json", authorization: `Bearer ${config.apiKey}` },
-            body: JSON.stringify({ model: config.model, messages, tools: nativeTools(), stream, ...(stream ? { stream_options: { include_usage: true } } : {}) }),
+            body: JSON.stringify({ model: config.model, messages, tools: tools ?? nativeTools(), stream, ...(stream ? { stream_options: { include_usage: true } } : {}) }),
             signal: idle.signal,
         });
         if (!response.ok) {

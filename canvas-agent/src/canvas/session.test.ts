@@ -663,6 +663,14 @@ test("ask_user 没有已连接网页时直接以工具级错误收尾", async ()
     );
 });
 
+test("run_subagents 经 session.callTool（MCP 通道）被拒：仅内置 Agent 可用", async () => {
+    const session = new CanvasSession();
+    await assert.rejects(
+        session.callTool("run_subagents", { tasks: [{ name: "甲", task: "查一下画布" }] }),
+        /只能由内置 Agent（原生模式）在回合内分发子任务/,
+    );
+});
+
 test("ask_user 非法 spec 在登记前就以工具级错误回给模型", async (t) => {
     const session = new CanvasSession();
     const client = connect(session, "asker");

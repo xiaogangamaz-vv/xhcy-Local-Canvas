@@ -13,7 +13,7 @@ export type McpProfile = "internal" | "external";
 export type ToolCatalogEntry = { domain: ToolDomain; visibility: ToolVisibility };
 
 /**
- * 工具目录：给 schemas.ts 的 37 个工具补上分域与可见性元数据。
+ * 工具目录：给 schemas.ts 的 38 个工具补上分域与可见性元数据。
  * 生成判定不在这里另立名单——isGenerationTool 直接查 cost-ledger 的 GENERATION_TOOL_NAMES，
  * 保证审批门、预算计数与外部生成门控永远用同一份生成集。
  */
@@ -56,6 +56,8 @@ export const toolCatalog: Record<ToolName, ToolCatalogEntry> = {
     project_memory_update: { domain: "memory", visibility: "public" },
     // 向用户提问依赖本产品的面板提问卡，外部 MCP 客户端没有这张卡，故只给第一方通道。
     ask_user: { domain: "interact", visibility: "internal" },
+    // 子任务分发只能由内置 Agent（原生模式）在回合内执行，外部 MCP 客户端没有原生引擎，故只给第一方通道。
+    run_subagents: { domain: "interact", visibility: "internal" },
 };
 
 /** 是否为会真正触发付费生成的工具（与审批门、预算计数共用同一份名单）。 */

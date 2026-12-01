@@ -45,6 +45,7 @@ export const toolNames = [
     "assets_add",
     "project_memory_update",
     "ask_user",
+    "run_subagents",
 ] as const;
 export type ToolName = (typeof toolNames)[number];
 
@@ -130,7 +131,7 @@ export const toolInputSchemas = {
     workbench_video_generate: z.object({ prompt: z.string(), model: z.string().optional(), size: z.string().optional(), seconds: z.string().optional(), resolution: z.string().optional(), generateAudio: z.boolean().optional(), watermark: z.boolean().optional(), mode: z.enum(["frames", "reference"]).optional(), run: z.boolean().optional() }),
     prompts_search: z.object({ keyword: z.string().optional(), category: z.string().optional(), tags: z.array(z.string()).optional(), page: z.number().optional(), pageSize: z.number().optional() }),
     assets_list: z.object({ kind: z.enum(["all", "text", "image", "video"]).optional(), keyword: z.string().optional(), page: z.number().optional(), pageSize: z.number().optional() }),
-    assets_add: z.object({ kind: z.enum(["text", "image"]), title: z.string(), content: z.string().optional(), imageUrl: z.string().optional(), tags: z.array(z.string()).optional(), source: z.string().optional(), note: z.string().optional() }),
+    assets_add: z.object({ kind: z.enum(["text", "image", "audio"]), title: z.string(), content: z.string().optional(), imageUrl: z.string().optional(), tags: z.array(z.string()).optional(), source: z.string().optional(), note: z.string().optional() }),
     project_memory_update: z.object({ projectId: z.string().min(1), label: z.string().min(1), content: z.string().optional(), invalidate: z.boolean().optional() }),
     // 形状只做宽松校验（选项/问题数量、选择数范围、应答规则等语义校验在 agent/asks.ts 的 validateAskSpec 里，
     // 非法时以可读的工具级错误回给模型修正，而不是 zod 的原始报错）。
@@ -148,6 +149,11 @@ export const toolInputSchemas = {
             allowOther: z.boolean().optional(),
             required: z.boolean().optional(),
         })).optional(),
+    }),
+    // 子任务分发：tasks 1..4 条、每条 task 非空是硬约束，直接在 schema 层卡住；语义执行在 native 回合内（agent/native.ts）。
+    run_subagents: z.object({
+        tasks: z.array(z.object({ name: z.string().optional(), task: z.string().min(1) })).min(1).max(4),
+        guide: z.string().optional(),
     }),
 } satisfies Record<ToolName, z.AnyZodObject>;
 
@@ -186,7 +192,8 @@ export const toolDescriptions: Record<ToolName, string> = {
     workbench_video_generate: "在视频创作台填入提示词并按需设置 model、size（1:1、3:4、4:3、16:9、9:16、21:9、auto 或 1280x720）、seconds（4–30）、resolution（480/720/1080）、generateAudio、watermark、mode（frames 首尾帧 / reference 全能参考），run 默认 true 会自动点击生成按钮。会自动跳转到视频创作台。生成为异步过程，提交后返回 taskId，可用 generation_get_status 查询状态。",
     prompts_search: "搜索提示词库（第三方提示词合集），支持 keyword、category、tags 过滤和 page/pageSize 分页，返回标题、提示词、分类、标签、封面等。",
     assets_list: "列出用户「我的素材」，支持 kind（text/image/video）过滤、keyword 搜索和 page/pageSize 分页。为控制体积不返回图片/视频原始 data，仅返回封面与元信息。",
-    assets_add: "向「我的素材」新增素材。kind=text 时用 content 传文本内容；kind=image 时用 imageUrl 传图片地址或 dataURL。可附带 title、tags、source、note。",
+    assets_add: "向「我的素材」新增素材。kind=text 时用 content 传文本内容；kind=image 时用 imageUrl 传图片地址或 dataURL；kind=audio 时同样用 imageUrl 传音频地址或 dataURL。可附带 title、tags、source、note。",
     project_memory_update: "维护当前画布项目的长期记忆（已确认决策、卖点库、角色设定、风格约束、项目状态等跨会话事实）。projectId 传当前画布项目 id（见 canvas_get_state 返回的 projectId，或开局注入的项目记忆一节里标注的 id），label 用稳定名（如《项目状态》、卖点库、已确认决策、角色设定、风格约束）。传 content 做新增/更新；传 invalidate: true 把该 label 的旧条目标记失效（失效条目保留备查、不再注入，旧条目被推翻时先失效再写新条目）。新会话开局时有效条目会自动注入上下文。关键确认、定版、卖点定稿后应同步调用本工具。由本地 Agent 直接处理，不经过画布网页。",
     ask_user: "暂停当前回合，在画布的 Agent 面板里向用户发一张结构化提问卡，等用户点选作答后才返回（最长等 540 秒）。只在决定确实属于用户、且能列出明确选项时用：创意方向拍板、破坏性操作确认、长耗时生成前的关键选择。不要拿它问开放式问题，也不要问你自己能从画布或上下文查到的事。单问：传 prompt + options（2..12 个，每个 {label, id?, description?}），maxSelections 缺省 1（单选），多选时调大它，minSelections 是最少必选数，allowOther: true 时用户可另填自由文本。多问：改传 questions（1..8 题，每题 {prompt, options?, maxSelections?, allowOther?, required?}，可加顶层 prompt 说明为何发问），一组相关问题一次问完。返回 {status:\"answered\", selected, otherText} 或多问的 {status:\"answered\", answers:{题id:{selected, otherText}}}。status 为 cancelled（用户跳过）或 expired（超时未答）时表示用户没有作答：不要替用户做这个决定，也不要立即重复提问，基于已有信息保守继续，或结束本轮并说明在等用户确认。",
+    run_subagents: "把 2..4 件互相独立的子任务并行分发给子代理执行，收齐结论后汇总（适合多路调研、并行核对、拆开核查这类不需要彼此等待的活；有先后依赖的步骤不要拆）。tasks 每条给 name（短名）与 task（把要做的事、要查的对象、期望产出写清），guide 写所有子任务共用的背景（项目、画布现状、口径）。每个子代理是全新会话：看不到本回合的对话历史，只能靠 guide+task 理解任务；能读写画布，但不能再分发子任务、不能向用户提问、不能调用任何生成工具（生成决策由你汇总后走正常确认流程）。返回 {results:[{name, status:\"done\"|\"error\"|\"aborted\", reply, toolCalls}]}，reply 每条最长 800 字，单条失败不影响其余。仅内置 Agent（原生模式）可用。",
 };
