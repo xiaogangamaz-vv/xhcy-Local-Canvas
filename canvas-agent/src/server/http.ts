@@ -7,6 +7,7 @@ import { answerPendingAsk, cancelPendingAsk, hasPendingAsk } from "../agent/asks
 import { interruptClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
 import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval } from "../agent/native.js";
+import { ImageProxyValidationError, parseImageEditRequest, parseImageGenerateRequest, proxyImageEdit, proxyImageGenerate } from "../agent/image-proxy.js";
 import { createTurnHandle, getProvider, type TurnHandle } from "../agent/host.js";
 import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
@@ -593,6 +594,29 @@ export function startHttpServer() {
         if (/[^\x21-\x7E]/.test(apiKey)) return res.status(400).json({ ok: false, error: "API Key 格式不对：里面混了中文或空格等非法字符，请到渠道设置里换成模型站点生成的真实 Key" });
         const models = await listUpstreamModels(baseUrl, apiKey);
         res.json({ ok: true, models });
+    }));
+    /** 生图代理：浏览器直连生图会被跨域预检挡住，网页改经本地 Agent 代发（Node 侧无跨域问题），口径与 /agent/models/list 一致：入参校验 400、上游错误带原文经统一错误处理回 { ok:false, error }。 */
+    app.post("/agent/images/generate", route(async (req, res) => {
+        let input;
+        try {
+            input = parseImageGenerateRequest(req.body);
+        } catch (error) {
+            if (error instanceof ImageProxyValidationError) return res.status(400).json({ ok: false, error: error.message });
+            throw error;
+        }
+        const images = await proxyImageGenerate(input);
+        res.json({ ok: true, images });
+    }));
+    app.post("/agent/images/edit", route(async (req, res) => {
+        let input;
+        try {
+            input = parseImageEditRequest(req.body);
+        } catch (error) {
+            if (error instanceof ImageProxyValidationError) return res.status(400).json({ ok: false, error: error.message });
+            throw error;
+        }
+        const images = await proxyImageEdit(input);
+        res.json({ ok: true, images });
     }));
     app.post("/agent/native/interrupt", (req, res) => {
         const ok = interruptNativeTurn(String(req.body?.conversationId || "").trim() || undefined);

@@ -2,6 +2,9 @@ import axios from "axios";
 
 import i18n from "@/i18n";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { useAgentStore } from "@/stores/use-agent-store";
+import { AgentApiError, fetchAgentJson } from "./canvas-agent";
+import { buildPlatformEditFields, buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformRequestRuns } from "./image-platform-compat";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
@@ -110,6 +113,9 @@ const IMAGE_MAX_RATIO = 3;
 const IMAGE_OUTPUT_FORMAT = "png";
 // 与 image-storage 的下载超时保持一致，避免接口挂起时节点一直停在生成中。
 const IMAGE_REQUEST_TIMEOUT_MS = 10 * 60_000;
+// Agent 代理生图的整体超时：必须大于 agent 侧的上游超时（300 秒），留出服务端归一与回程余量；
+// 到点仍无结果按生图超时报错，不再继续等。
+const AGENT_IMAGE_PROXY_TIMEOUT_MS = 320_000;
 
 const GEMINI_SUPPORTED_RATIOS = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"];
 
@@ -248,6 +254,103 @@ function parseImagePayload(payload: ImageApiResponse) {
     return images;
 }
 
+/** 组合「整体超时 + 调用方取消」的 AbortSignal；cleanup 必须在请求结束后调用，避免定时器与监听泄漏。 */
+function withTimeoutSignal(timeoutMs: number, outer?: AbortSignal) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), timeoutMs);
+    const onOuterAbort = () => controller.abort(outer?.reason);
+    if (outer) {
+        if (outer.aborted) controller.abort(outer.reason);
+        else outer.addEventListener("abort", onOuterAbort, { once: true });
+    }
+    return {
+        signal: controller.signal,
+        cleanup: () => {
+            clearTimeout(timer);
+            outer?.removeEventListener("abort", onOuterAbort);
+        },
+    };
+}
+
+async function blobToDataUrl(blob: Blob) {
+    const buffer = new Uint8Array(await blob.arrayBuffer());
+    let binary = "";
+    const CHUNK = 0x8000;
+    for (let offset = 0; offset < buffer.length; offset += CHUNK) {
+        binary += String.fromCharCode(...buffer.subarray(offset, offset + CHUNK));
+    }
+    return `data:${blob.type || "image/png"};base64,${btoa(binary)}`;
+}
+
+/**
+ * 平台渠道以 response_format=url 返回的是远程链接，必须取回成本地 dataUrl 才能进既有存储链，
+ * 不许把远程链接静默留给调用方。取回失败带原文报错：HTTP 错误带状态与响应体，
+ * 网络层失败（跨域拦截等）原样抛出 TypeError，由调用方的代理回退判定接住。
+ */
+async function localizeImageUrl(value: string, outerSignal?: AbortSignal) {
+    if (!/^https?:\/\//i.test(value)) return value;
+    const { signal, cleanup } = withTimeoutSignal(IMAGE_REQUEST_TIMEOUT_MS, outerSignal);
+    try {
+        const response = await fetch(value, { signal });
+        if (!response.ok) {
+            const text = await response.text().catch(() => "");
+            throw new Error(text.slice(0, 300) || apiText("httpFailed", { status: response.status }));
+        }
+        return await blobToDataUrl(await response.blob());
+    } catch (error) {
+        if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(apiText("imageTimeout"));
+        if (error instanceof DOMException && error.name === "AbortError") throw new Error(apiText("requestCanceled"));
+        throw error;
+    } finally {
+        cleanup();
+    }
+}
+
+async function localizePlatformImages(images: Array<{ id: string; dataUrl: string }>, outerSignal?: AbortSignal) {
+    const localized: Array<{ id: string; dataUrl: string }> = [];
+    for (const image of images) {
+        localized.push({ ...image, dataUrl: await localizeImageUrl(image.dataUrl, outerSignal) });
+    }
+    return localized;
+}
+
+/** 与「选择模型」弹窗同一口径：本地 Agent 在 store 里有 url + token 才算已连接。 */
+function resolveConnectedAgent() {
+    const agent = useAgentStore.getState();
+    const endpoint = agent.url.trim().replace(/\/$/, "");
+    const token = agent.token.trim();
+    return endpoint && token ? { endpoint, token } : null;
+}
+
+type AgentImageProxyResponse = { ok?: boolean; images?: string[]; error?: string };
+
+/**
+ * 经本地 Agent 代理生图/编辑（契约见 /agent/images/generate|edit）：Agent 未连接返回 null；
+ * 代理失败把服务端原文直抛（AgentApiError 的 message 即服务端 error 原文）。
+ */
+async function tryAgentImageProxy(path: "/agent/images/generate" | "/agent/images/edit", body: Record<string, unknown>, options?: RequestOptions) {
+    const agent = resolveConnectedAgent();
+    if (!agent) return null;
+    const { signal, cleanup } = withTimeoutSignal(AGENT_IMAGE_PROXY_TIMEOUT_MS, options?.signal);
+    try {
+        const data = await fetchAgentJson<AgentImageProxyResponse>(agent.endpoint, agent.token, path, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+            signal,
+        });
+        if (data.ok === false) throw new Error(data.error || apiText("requestFailed"));
+        return (data.images || []).map((dataUrl) => ({ id: nanoid(), dataUrl }));
+    } catch (error) {
+        if (error instanceof AgentApiError) throw new Error(error.message);
+        if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(apiText("imageTimeout"));
+        if (error instanceof DOMException && error.name === "AbortError") throw new Error(apiText("requestCanceled"));
+        throw error;
+    } finally {
+        cleanup();
+    }
+}
+
 function readApiErrorMessage(value: unknown): string {
     if (!value) return "";
     if (typeof value === "string") {
@@ -284,7 +387,7 @@ function readAxiosError(error: unknown, fallback: string) {
     if (axios.isCancel(error)) return apiText("requestCanceled");
     if (axios.isAxiosError(error)) {
         if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") return apiText("imageTimeout");
-        if (!error.response && error.code === "ERR_NETWORK") return apiText("requestFailed");
+        if (!error.response && error.code === "ERR_NETWORK") return apiText("networkUnreachable");
         const responseData = error.response?.data;
         // Prefer the API error from the response body.
         const apiMsg = readApiErrorMessage(responseData);
@@ -727,7 +830,27 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     const quality = normalizeQuality(config.quality);
     const requestSize = resolveRequestSize(config.size);
     const background = normalizeBackground(config.background);
+    const platform = isPlatformImageChannel(requestConfig.baseUrl);
     try {
+        if (platform) {
+            // 平台渠道：参数整形（只发已登记参数）+ n 拆成多次 n=1 顺序请求，平台按次计费、拆分不改变总价；
+            // 拆分时 Idempotency-Key 带序号后缀，避免平台把后续张数误判为同一提交的重复请求。
+            const images: Array<{ id: string; dataUrl: string }> = [];
+            const runs = platformRequestRuns(n);
+            for (let run = 0; run < runs; run++) {
+                const response = await axios.post<ImageApiResponse>(
+                    aiApiUrl(requestConfig, "/images/generations"),
+                    buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, prompt), size: requestSize }),
+                    {
+                        headers: { ...aiHeaders(requestConfig, "application/json"), ...(options?.clientOperationId ? { "Idempotency-Key": runs > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) },
+                        signal: options?.signal,
+                        timeout: IMAGE_REQUEST_TIMEOUT_MS,
+                    },
+                );
+                images.push(...(await localizePlatformImages(parseImagePayload(response.data), options?.signal)));
+            }
+            return images;
+        }
         const response = await axios.post<ImageApiResponse>(
             aiApiUrl(requestConfig, "/images/generations"),
             {
@@ -750,6 +873,25 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         const images = await parseImagePayload(response.data);
         return images;
     } catch (error) {
+        // 直连死在网络层（跨域预检被拒、断网等）且本地 Agent 已连接时，回退 Agent 代理整单重发一次，
+        // 代理带同一个 clientOperationId；超时不回退——请求可能已送达并计费。
+        if (isNetworkLayerFailure(error)) {
+            const proxied = await tryAgentImageProxy(
+                "/agent/images/generate",
+                {
+                    baseUrl: requestConfig.baseUrl,
+                    apiKey: requestConfig.apiKey,
+                    model: requestConfig.model,
+                    prompt: withSystemPrompt(requestConfig, prompt),
+                    ...(requestSize ? { size: requestSize } : {}),
+                    n,
+                    responseFormat: "url",
+                    ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
+                },
+                options,
+            );
+            if (proxied) return proxied;
+        }
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }
 }
@@ -790,33 +932,71 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     const quality = normalizeQuality(config.quality);
     const requestSize = resolveRequestSize(config.size);
     const background = normalizeBackground(config.background);
-    const formData = new FormData();
-    formData.set("model", requestConfig.model);
-    formData.set("prompt", withSystemPrompt(requestConfig, requestPrompt));
-    formData.set("n", String(n));
-    // gpt-image models reject response_format; they always return b64.
-    if (!/gpt-image/.test(requestConfig.model)) {
-        formData.set("response_format", "b64_json");
-    }
-    formData.set("output_format", IMAGE_OUTPUT_FORMAT);
-    if (quality) {
-        formData.set("quality", quality);
-    }
-    if (requestSize) {
-        formData.set("size", requestSize);
-    }
-    if (background) {
-        formData.set("background", background);
-    }
-    const files = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
+    const referenceDataUrls = await Promise.all(references.map((image) => imageToDataUrl(image)));
+    const files = await Promise.all(references.map(async (image, index) => dataUrlToFile({ ...image, dataUrl: referenceDataUrls[index] })));
     const imageField = files.length > 1 ? "image[]" : "image";
-    files.forEach((file) => formData.append(imageField, file));
+    const platform = isPlatformImageChannel(requestConfig.baseUrl);
 
     try {
+        if (platform) {
+            // 平台渠道：与生图同口径整形 + n 拆分（见 requestGeneration 的说明）。
+            const fields = buildPlatformEditFields({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), size: requestSize });
+            const images: Array<{ id: string; dataUrl: string }> = [];
+            const runs = platformRequestRuns(n);
+            for (let run = 0; run < runs; run++) {
+                const formData = new FormData();
+                formData.set("model", fields.model);
+                formData.set("prompt", fields.prompt);
+                formData.set("n", fields.n);
+                formData.set("response_format", fields.response_format);
+                if (fields.size) formData.set("size", fields.size);
+                files.forEach((file) => formData.append(imageField, file));
+                const response = await axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/edits"), formData, { headers: { ...aiHeaders(requestConfig), ...(options?.clientOperationId ? { "Idempotency-Key": runs > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) }, signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS });
+                images.push(...(await localizePlatformImages(parseImagePayload(response.data), options?.signal)));
+            }
+            return images;
+        }
+        const formData = new FormData();
+        formData.set("model", requestConfig.model);
+        formData.set("prompt", withSystemPrompt(requestConfig, requestPrompt));
+        formData.set("n", String(n));
+        // gpt-image models reject response_format; they always return b64.
+        if (!/gpt-image/.test(requestConfig.model)) {
+            formData.set("response_format", "b64_json");
+        }
+        formData.set("output_format", IMAGE_OUTPUT_FORMAT);
+        if (quality) {
+            formData.set("quality", quality);
+        }
+        if (requestSize) {
+            formData.set("size", requestSize);
+        }
+        if (background) {
+            formData.set("background", background);
+        }
+        files.forEach((file) => formData.append(imageField, file));
+
         const response = await axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/edits"), formData, { headers: { ...aiHeaders(requestConfig), ...(options?.clientOperationId ? { "Idempotency-Key": options.clientOperationId } : {}) }, signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS });
         const images = await parseImagePayload(response.data);
         return images;
     } catch (error) {
+        // 与生图同一回退口径：网络层失败 + Agent 已连接 → 代理整单重发一次（同 clientOperationId），超时不回退。
+        if (isNetworkLayerFailure(error)) {
+            const proxied = await tryAgentImageProxy(
+                "/agent/images/edit",
+                {
+                    baseUrl: requestConfig.baseUrl,
+                    apiKey: requestConfig.apiKey,
+                    model: requestConfig.model,
+                    prompt: withSystemPrompt(requestConfig, requestPrompt),
+                    ...(requestSize ? { size: requestSize } : {}),
+                    images: referenceDataUrls,
+                    ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
+                },
+                options,
+            );
+            if (proxied) return proxied;
+        }
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }
 }
