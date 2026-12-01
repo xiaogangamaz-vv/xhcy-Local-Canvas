@@ -6,7 +6,7 @@ import { AGENT_PROMPT, CONFIG_DIR } from "../config.js";
 import { errorMessage, type JsonRecord } from "../utils/value.js";
 import { ACP_CODE_AGENT_REPORTED, AcpError, AcpProviderBase, AcpTransport, type AcpCommandResolution, type AcpLaunch, type AcpModelOption } from "./acp.js";
 import { canvasAgentMcpCommand } from "./codex-client.js";
-import type { TurnRequest } from "./host.js";
+import type { AgentErrorCode, TurnRequest } from "./host.js";
 
 /**
  * OpenCode provider：经通用 ACP 基类接 OpenCode CLI 的 `opencode acp` 模式，实现形状对齐
@@ -137,9 +137,9 @@ export class OpenCodeProvider extends AcpProviderBase {
         return resolveOpencodeCommand();
     }
 
-    protected override async launch(turn: TurnRequest, argv: string[]): Promise<{ launch: AcpLaunch } | { launch: null; error: string }> {
+    protected override async launch(turn: TurnRequest, argv: string[]): Promise<{ launch: AcpLaunch } | { launch: null; error: string; code?: AgentErrorCode }> {
         const status = await this.probe();
-        if (!status.available) return { launch: null, error: status.detail || "OpenCode CLI 不可用" };
+        if (!status.available) return { launch: null, error: status.detail || "OpenCode CLI 不可用", code: "PROVIDER_UNAVAILABLE" };
         const gen = opencodeGeneration(status.version);
         const cwd = String(turn.cwd || "").trim() || process.cwd();
         // 与上游同口径：把共用 Agent 提示词写成 guide 文件，经 config 的 instructions 注入（写失败则不带）。

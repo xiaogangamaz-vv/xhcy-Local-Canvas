@@ -8,7 +8,7 @@ import { codebuddyProvider } from "./codebuddy.js";
 import { interruptCodexTurn, listCodexModels, runCodexTurn } from "./codex.js";
 import { hermesProvider } from "./hermes.js";
 import { deepseekProvider } from "./deepseek.js";
-import { listProviders, registerProvider, type AgentProvider, type AgentProviderDescriptor, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
+import { agentErrorPayload, isAgentErrorCode, listProviders, registerProvider, type AgentErrorCode, type AgentProvider, type AgentProviderDescriptor, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
 import { interruptNativeTurn, isCodexAvailable, runNativeTurn, type NativeDeps } from "./native.js";
 import { opencodeProvider } from "./opencode.js";
 import { qwenProvider } from "./qwen.js";
@@ -91,9 +91,11 @@ export const nativeProvider: AgentProvider = {
     send: (turn, emit, handle) => {
         if (!sharedNativeDeps || !turn.modelConfig) {
             const message = !turn.modelConfig ? "内置 Agent 缺少模型配置（modelConfig），无法开始本轮" : "内置 Agent 运行时尚未绑定会话依赖，无法开始本轮";
-            emit("agent_error", { message });
+            // 缺 modelConfig 是调用方入参问题（VALIDATION）；依赖未绑定是本地运行时故障（INTERNAL）。
+            const code: AgentErrorCode = !turn.modelConfig ? "VALIDATION" : "INTERNAL";
+            emit("agent_error", agentErrorPayload(message, code));
             emit("agent_done", { agent: "native", code: 1 });
-            return Promise.resolve({ error: message, aborted: false });
+            return Promise.resolve({ error: message, aborted: false, code });
         }
         return sendNativeTurn({ ...sharedNativeDeps, modelConfig: turn.modelConfig }, turn, emit, handle);
     },
@@ -157,6 +159,7 @@ function mapCodexUsage(usage: Record<string, unknown>): TurnUsage {
 async function sendCodexTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHandle): Promise<TurnResult> {
     let threadId = String(turn.resumeToken || "");
     let error = "";
+    let errorCode: AgentErrorCode | undefined;
     let aborted = false;
     let usage: TurnUsage | undefined;
     codexStoppers.set(handle, () => {
@@ -164,7 +167,11 @@ async function sendCodexTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
     });
     const captureEmit: AgentEmit = (type, payload) => {
         const value = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {};
-        if (type === "agent_error" && !error) error = String(value.message || "");
+        if (type === "agent_error" && !error) {
+            error = String(value.message || "");
+            // Codex 通道目前不产出带码的 agent_error；将来任一路径带上合法 code 时在此透传，未知码忽略。
+            if (isAgentErrorCode(value.code)) errorCode = value.code;
+        }
         if (type === "agent_event") {
             if (value.type === "usage.updated" && value.usage) usage = mapCodexUsage(value.usage as Record<string, unknown>);
             if (value.type === "turn.completed") {
@@ -187,7 +194,7 @@ async function sendCodexTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
         },
     });
     if (handle.stopRequested) aborted = true;
-    return { ...(threadId ? { resumeToken: threadId } : {}), error, aborted, ...(usage ? { usage } : {}) };
+    return { ...(threadId ? { resumeToken: threadId } : {}), error, aborted, ...(aborted ? { code: "ABORTED" as AgentErrorCode } : errorCode ? { code: errorCode } : {}), ...(usage ? { usage } : {}) };
 }
 
 /** 停止一个 codex 回合：有句柄登记就停该线程的当前回合；没有登记时退化为停当前回合（与 /agent/codex/interrupt 口径一致）。 */

@@ -2175,7 +2175,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     };
 
     const showAgentError = (value: unknown, event?: AgentEventPayload, log = true) => {
-        const error = agentErrorView(value);
+        const error = agentErrorView(value, event?.code);
         const item = event
             ? scopeEventChatItem(event, { id: "synthetic:error", role: "error", title: error.title, text: error.text }, "synthetic:error")
             : scopeChatItem({ id: createId(), role: "error", title: error.title, text: error.text }, useAgentStore.getState().activeThreadId, useAgentStore.getState().activeTurnId);

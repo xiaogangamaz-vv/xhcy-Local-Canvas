@@ -12,7 +12,7 @@ import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
 import { cancelConversationAsks } from "./asks.js";
 import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
-import type { TurnResult, TurnUsage } from "./host.js";
+import { agentErrorPayload, type AgentErrorCode, type TurnResult, type TurnUsage } from "./host.js";
 import { getDefaultNativeHistoryStore, sanitizeHistoryTail, stripHistoryImages, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
 import { buildProjectMemoryInjection, getDefaultProjectMemoryStore, type ProjectMemoryStore } from "./project-memory.js";
 import type { AgentEmit } from "./types.js";
@@ -286,11 +286,12 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
     let summaryCovers = entry?.summary?.coversMessages ?? 0;
     /** 本轮成本累计：每收到一次模型回复记一行 call，整轮结束再记一行 turn 汇总。cached/reasoning 只有上游报告过才非 null。 */
     const cost: { modelCalls: number; promptTokens: number; completionTokens: number; cachedTokens: number | null; reasoningTokens: number | null; hasUsage: boolean; toolCalls: number; generationCalls: number } = { modelCalls: 0, promptTokens: 0, completionTokens: 0, cachedTokens: null, reasoningTokens: null, hasUsage: false, toolCalls: 0, generationCalls: 0 };
-    /** 把成本累计归一成宿主层 TurnResult：resumeToken 就是会话 id，usage 只在上游报告过用量时出现。 */
-    const buildResult = (error: string, aborted = false): TurnResult => ({
+    /** 把成本累计归一成宿主层 TurnResult：resumeToken 就是会话 id，usage 只在上游报告过用量时出现；code 只在失败原因明确时由调用方传入。 */
+    const buildResult = (error: string, aborted = false, code?: AgentErrorCode): TurnResult => ({
         ...(conversationId ? { resumeToken: conversationId } : {}),
         error,
         aborted,
+        ...(code ? { code } : {}),
         ...(cost.hasUsage
             ? {
                   usage: {
@@ -506,12 +507,12 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         }
         const aborted = controller.signal.aborted;
         if (aborted) {
-            emit("agent_error", { message: "已被用户停止" });
+            emit("agent_error", agentErrorPayload("已被用户停止", "ABORTED"));
         } else {
-            emit("agent_error", { message: errorMessage(error) });
+            emit("agent_error", agentErrorPayload(errorMessage(error), nativeTurnErrorCode(error)));
         }
         emit("agent_done", { agent: "native", code: 1 });
-        return buildResult(aborted ? "已被用户停止" : errorMessage(error), aborted);
+        return buildResult(aborted ? "已被用户停止" : errorMessage(error), aborted, aborted ? "ABORTED" : nativeTurnErrorCode(error));
     } finally {
         // 用量通道：回合结束时把本轮累计以与 Codex 同形的 usage.updated 发给面板（字段名对齐 Codex 的前端字段）。
         if (cost.hasUsage) {
@@ -854,6 +855,18 @@ class UpstreamHttpError extends Error {
     constructor(readonly status: number, readonly detail: string) {
         super(`模型服务请求失败（HTTP ${status}）${detail ? `：${detail}` : ""}`);
     }
+}
+
+/**
+ * 把 native 回合的最终失败归类成宿主层错误码（只分明确的几类，其余返回 undefined 保持不给码）：
+ * 上游 HTTP 401/403 → AUTH_REQUIRED、其余 HTTP 失败 → UPSTREAM_ERROR；空闲超时文案 → UPSTREAM_TIMEOUT；
+ * fetch 网络层失败（undici 的 TypeError "fetch failed"）→ UPSTREAM_ERROR。
+ */
+function nativeTurnErrorCode(error: unknown): AgentErrorCode | undefined {
+    if (error instanceof UpstreamHttpError) return error.status === 401 || error.status === 403 ? "AUTH_REQUIRED" : "UPSTREAM_ERROR";
+    if (error instanceof Error && /连续 \d+ 秒没有任何响应/.test(error.message)) return "UPSTREAM_TIMEOUT";
+    if (error instanceof TypeError && /fetch failed/i.test(error.message)) return "UPSTREAM_ERROR";
+    return undefined;
 }
 
 /** 上游失败的退避间隔默认值：最多再试 2 次（数值已在变更说明中告知用户）。 */

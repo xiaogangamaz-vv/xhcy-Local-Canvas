@@ -115,7 +115,9 @@ test("native provider singleton rejects a turn without modelConfig", async () =>
     const result = await nativeProvider.send({ conversationId: "host-noconfig", userText: "你好" }, emit, createTurnHandle());
     assert.match(result.error, /模型配置/);
     assert.equal(result.aborted, false);
-    assert.ok(events.some((event) => event.type === "agent_error"));
+    // 错误码契约：缺 modelConfig 是入参问题 → TurnResult 与 agent_error 事件同带 VALIDATION 码。
+    assert.equal(result.code, "VALIDATION");
+    assert.ok(events.some((event) => event.type === "agent_error" && event.payload.code === "VALIDATION" && event.payload.message === result.error));
     assert.ok(events.some((event) => event.type === "agent_done" && event.payload.code === 1));
 });
 
@@ -127,6 +129,8 @@ test("native provider send succeeds and returns a normalized TurnResult with usa
         const result = await provider.send({ conversationId: "host-success", userText: "想一想" }, emit, createTurnHandle());
         assert.equal(result.error, "");
         assert.equal(result.aborted, false);
+        // 错误码契约：成功回合不带 code 字段。
+        assert.equal(result.code, undefined);
         assert.equal(result.resumeToken, "host-success");
         assert.deepEqual(result.usage, { input_tokens: 120, output_tokens: 30, cache_read_input_tokens: 80, reasoning_output_tokens: 12 });
         assert.ok(events.some((event) => event.type === "agent_done" && event.payload.code === 0));

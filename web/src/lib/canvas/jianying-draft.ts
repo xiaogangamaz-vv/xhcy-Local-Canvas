@@ -2,7 +2,7 @@ import { saveAs } from "file-saver";
 
 import { createZip } from "@/lib/zip";
 import { getMediaBlob } from "@/services/file-storage";
-import type { JianyingClip, JianyingProject } from "./jianying-project";
+import { layoutSequence, type JianyingClip, type JianyingProject } from "./jianying-project";
 
 /**
  * 剪映草稿写出器：把顺序工程（jianying-project.ts）写成剪映草稿包
@@ -19,6 +19,13 @@ const DRAFT_VERSION = 360000;
 const DRAFT_NEW_VERSION = "110.0.0";
 const DRAFT_PLATFORM = { app_id: 3704, app_source: "lv", app_version: "5.9.0", os: "windows" };
 const VIDEO_CHECK_FLAG = 63487;
+// 字幕轨常量（推断，未真机验）：文本轨的组织方式参照 ComfyReel 的 jianying.ts 写出器移植到 5.9 明文格式，
+// render_index 取其文本轨口径（15000 起，压在视频轨之上）；星火画布的文本节点不带样式，
+// 样式取 ComfyReel 字幕默认值（白字、size = 56/7 ≈ 8、粗体、底部居中 transform y = 1 - 88/50 = -0.76），
+// 均为默认值而非实测值，与照片素材字段同等级对待，真机验证前不算已验证。
+const TEXT_TRACK_RENDER_INDEX = 15000;
+const SUBTITLE_TEXT_SIZE = 8;
+const SUBTITLE_TRANSFORM_Y = -0.76;
 
 const us = (sec: number) => Math.max(0, Math.round(sec * 1e6));
 const guid = () => crypto.randomUUID().toUpperCase();
@@ -55,15 +62,47 @@ function segmentBase(id: string, materialId: string, target: { start: number; du
     };
 }
 
+/** 字幕文本素材（推断，未真机验）：字段组织参照 ComfyReel jianying.ts 的 textMaterial，样式为默认值。 */
+function textMaterial(text: string) {
+    const content = {
+        text,
+        styles: [
+            {
+                fill: { alpha: 1, content: { render_type: "solid", solid: { alpha: 1, color: [1, 1, 1] } } },
+                range: [0, Array.from(text).length],
+                size: SUBTITLE_TEXT_SIZE,
+                bold: true,
+                italic: false,
+                underline: false,
+            },
+        ],
+    };
+    return {
+        id: guid(),
+        type: "text",
+        content: JSON.stringify(content),
+        alignment: 1,
+        typesetting: 0,
+        letter_spacing: 0,
+        line_spacing: 0.02,
+        line_feed: 1,
+        line_max_width: 1,
+        force_apply_line_max_width: false,
+        check_flag: 7,
+        global_alpha: 1,
+    };
+}
+
 function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
-    const audioClips = project.audioClips ?? [];
+    // 片段排布走与 Premiere 写出器共用的 layoutSequence（jianying-project.ts），不在此另算游标。
+    const layout = layoutSequence(project);
     // resourcePaths 与 [...clips, ...audioClips] 一一对应，音频路径从 clips.length 起。
     const videos: object[] = [];
     const audios: object[] = [];
     const speeds: object[] = [];
     const segments: object[] = [];
-    let cursor = 0;
-    project.clips.forEach((clip, index) => {
+    layout.main.forEach((segment, index) => {
+        const clip = segment.clip;
         const materialId = guid();
         videos.push({
             id: materialId,
@@ -85,7 +124,7 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
         const speed = { id: guid(), type: "speed", mode: 0, speed: 1, curve_speed: null };
         speeds.push(speed);
         segments.push({
-            ...segmentBase(guid(), materialId, range(cursor, clip.durationSec), 0),
+            ...segmentBase(guid(), materialId, range(segment.startSec, segment.durationSec), 0),
             source_timerange: range(0, clip.durationSec),
             speed: 1,
             volume: 1,
@@ -96,14 +135,13 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
             uniform_scale: { on: true, value: 1 },
             hdr_settings: { intensity: 1, mode: 1, nits: 1000 },
         });
-        cursor += clip.durationSec;
     });
 
     // 音频轨：片段从 0 依次排布。素材与片段字段与源文件 jianying.ts 的音频路径同款
     // （extract_music 素材、片段无画面变换 clip/uniform_scale/hdr_settings 均为 null）。
     const audioSegments: object[] = [];
-    let audioCursor = 0;
-    audioClips.forEach((clip, index) => {
+    layout.audio.forEach((segment, index) => {
+        const clip = segment.clip;
         const materialId = guid();
         audios.push({
             id: materialId,
@@ -120,7 +158,7 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
         const speed = { id: guid(), type: "speed", mode: 0, speed: 1, curve_speed: null };
         speeds.push(speed);
         audioSegments.push({
-            ...segmentBase(guid(), materialId, range(audioCursor, clip.durationSec), 0),
+            ...segmentBase(guid(), materialId, range(segment.startSec, segment.durationSec), 0),
             source_timerange: range(0, clip.durationSec),
             speed: 1,
             volume: 1,
@@ -131,18 +169,44 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
             uniform_scale: null,
             hdr_settings: null,
         });
-        audioCursor += clip.durationSec;
     });
+
+    // 字幕轨（推断，未真机验）：台词已在 buildJianyingProject 里对齐到主序列片段（project.subtitles），
+    // 这里按片段的 target 范围逐段落轨；对齐不到任何现存片段的字幕不落轨（计数在 project.unalignedSubtitleCount）。
+    // 结构参照 ComfyReel jianying.ts 的文本轨：text 素材 + type "text" 轨道，片段无 source_timerange、无 hdr_settings。
+    const texts: object[] = [];
+    const textSegments: object[] = [];
+    const subtitleByClip = new Map((project.subtitles ?? []).map((subtitle) => [subtitle.clipNodeId, subtitle.text]));
+    for (const segment of layout.main) {
+        const text = subtitleByClip.get(segment.clip.nodeId);
+        if (!text) continue;
+        const material = textMaterial(text);
+        texts.push(material);
+        textSegments.push({
+            ...segmentBase(guid(), material.id, range(segment.startSec, segment.durationSec), TEXT_TRACK_RENDER_INDEX),
+            source_timerange: null,
+            speed: 1,
+            volume: 1,
+            last_nonzero_volume: 1,
+            extra_material_refs: [],
+            is_tone_modify: false,
+            clip: { ...identityClip(), transform: { x: 0, y: SUBTITLE_TRANSFORM_Y } },
+            uniform_scale: { on: true, value: 1 },
+        });
+    }
 
     const tracks: object[] = [{ id: guid(), type: "video", attribute: 0, flag: 0, is_default_name: true, name: "", segments }];
     if (audioSegments.length) {
         tracks.push({ id: guid(), type: "audio", attribute: 0, flag: 0, is_default_name: true, name: "", segments: audioSegments });
     }
+    if (textSegments.length) {
+        tracks.push({ id: guid(), type: "text", attribute: 0, flag: 0, is_default_name: true, name: "", segments: textSegments });
+    }
 
     return {
         id: guid(),
         name: project.name,
-        duration: us(Math.max(project.durationSec, audioCursor)),
+        duration: us(layout.totalSec),
         fps: project.fps,
         version: DRAFT_VERSION,
         new_version: DRAFT_NEW_VERSION,
@@ -162,7 +226,7 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
         materials: {
             videos,
             audios,
-            texts: [],
+            texts,
             speeds,
             canvases: [],
             transitions: [],
@@ -246,7 +310,8 @@ const README_LINES = [
     "",
     "- 草稿里素材用的是相对路径（Resources/…），必须整包解压、整包搬运；只拷 draft_content.json 一个文件，素材会全部丢失。",
     "- 如果打开后素材标红（未找到），点标红的素材，按路径重新链接到本文件夹 Resources/ 里对应的文件即可。",
-    "- 转场、字幕不会带进剪映草稿，请在剪映里添加；音频节点会作为独立音频轨带入，从头依次排布。",
+    "- 转场不会带进剪映草稿，请在剪映里添加；音频节点会作为独立音频轨带入，从头依次排布。",
+    "- 与镜头对齐的文本节点会作为字幕轨带入（连线优先、顺序兜底）；没对齐上的文本不会带入。字幕轨为推断格式、未经真机验证，若显示异常可在剪映里删掉该轨，不影响其它轨道。",
     "- 草稿格式锚定剪映专业版 5.9 的明文格式，新版剪映打开时会自动迁移；若无法打开，请升级剪映后重试。",
     "",
 ];

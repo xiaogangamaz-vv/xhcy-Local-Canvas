@@ -99,6 +99,21 @@ describe("validateStoryboardMirror", () => {
         expect(validateStoryboardMirror({ version: 1, shots: [] })).toEqual({ version: 1, step: 0, confirmedSteps: [], shots: [] });
     });
 
+    test("passes shot id through and normalizes shot size and duration via the postprocess layer", () => {
+        const result = validateStoryboardMirror({
+            version: 1,
+            shots: [
+                { no: 1, id: "s-a", shotSize: "close-up", duration: 99 },
+                { no: 2, id: 42, shotSize: "banana", duration: "8" },
+                { no: 3, shotSize: "远", duration: "长镜头" },
+            ],
+        });
+        expect(result?.shots[0]).toMatchObject({ id: "s-a", shotSize: "特写", duration: 15 });
+        // Unmapped sizes are kept verbatim; wrong-typed ids drop; numeric-string durations parse.
+        expect(result?.shots[1]).toMatchObject({ id: undefined, shotSize: "banana", duration: 8 });
+        expect(result?.shots[2]).toMatchObject({ shotSize: "远景", duration: undefined });
+    });
+
     test("normalizes fields: clamps step, filters confirmations, defaults shot state", () => {
         const result = validateStoryboardMirror({
             version: 1,

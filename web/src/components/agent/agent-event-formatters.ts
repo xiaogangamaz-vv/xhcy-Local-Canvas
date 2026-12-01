@@ -18,7 +18,9 @@ export type AgentEventPayload = {
     sourceClientId?: string;
     replayed?: boolean;
     item?: AgentEventItem;
-    error?: { message?: string };
+    error?: { message?: string; code?: string };
+    /** 回合级错误码（agent_error 事件载荷，与 canvas-agent 宿主层 AGENT_ERROR_CODES 同一份字面量）；老事件不带此字段。 */
+    code?: string;
     message?: string;
     status?: string;
     explanation?: unknown;
@@ -276,9 +278,9 @@ export function formatAgentEventLog(event: AgentEventPayload) {
         const tasks = planTasks(event.plan);
         return { title: tr("progressUpdated"), text: tr("progressCount", { completed: tasks.filter((item) => item.status === "completed").length, total: tasks.length }) };
     }
-    if (event.type === "turn.completed" && event.status === "failed") return { title: tr("turnFailed"), text: agentErrorView(event.error?.message).text };
+    if (event.type === "turn.completed" && event.status === "failed") return { title: tr("turnFailed"), text: agentErrorView(event.error?.message, event.error?.code).text };
     if (event.type === "turn.completed") return { title: tr(event.status === "interrupted" ? "turnStopped" : "turnCompleted"), text: turnSummary(event) };
-    if (event.type === "turn.failed" || event.type === "error") return { title: tr("turnFailed"), text: agentErrorView(event.message || event.error?.message).text };
+    if (event.type === "turn.failed" || event.type === "error") return { title: tr("turnFailed"), text: agentErrorView(event.message || event.error?.message, event.code || event.error?.code).text };
     if (event.type === "item.started" && isMcpToolItem(item)) return { title: tr("toolCalled"), text: toolName(String(item?.tool || "")) };
     if (event.type === "item.completed" && isMcpToolItem(item)) return { title: tr(item.error ? "toolFailed" : "toolCompleted"), text: `${toolName(String(item?.tool || ""))}${item.error?.message ? ` · ${item.error.message}` : ""}` };
     if (event.type === "item.completed" && item?.type === "agent_message") return { title: tr("replyReceived"), text: compactText(stringText(item.text)) };
@@ -289,8 +291,24 @@ function turnSummary(event: AgentEventPayload) {
     return event.duration_ms ? tr("seconds", { value: (event.duration_ms / 1000).toFixed(1) }) : tr("completed");
 }
 
-export function agentErrorView(value: unknown) {
+/** 回合级错误码字面量（与 canvas-agent 宿主层 host.ts 的 AGENT_ERROR_CODES 同一份清单，跨端共用，改码表时两边同改）。 */
+export const AGENT_ERROR_CODES = ["PROVIDER_UNAVAILABLE", "AUTH_REQUIRED", "UPSTREAM_ERROR", "UPSTREAM_TIMEOUT", "ABORTED", "VALIDATION", "INTERNAL"] as const;
+
+/**
+ * 错误码 → 错误条标题用的本地化标签（键 agent.events.errorCode.<CODE>，文案在语言文件里维护）。
+ * 无码或未知码返回空串（呈现与从前完全一致）；键尚未落地时退化为码字面量本身，不显示键路径。
+ */
+export function agentErrorCodeLabel(code?: string) {
+    if (!code || !(AGENT_ERROR_CODES as readonly string[]).includes(code)) return "";
+    const path = `agent.events.errorCode.${code}`;
+    return i18n.exists(path) ? i18n.t(path) : code;
+}
+
+export function agentErrorView(value: unknown, code?: string) {
     const text = normalizeText(value);
+    // 带已知错误码时以码的本地化标签作标题，message 原文保留为正文；无码时走下面的既有口径，逐字不变。
+    const label = agentErrorCodeLabel(code);
+    if (label) return { title: label, text: text || tr("taskFailedDescription") };
     if (/selected model is at capacity/i.test(text)) return { title: tr("modelBusy"), text: tr("modelBusyDescription") };
     return { title: tr("taskFailed"), text: text || tr("taskFailedDescription") };
 }

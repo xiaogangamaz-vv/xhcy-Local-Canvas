@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 
 import { errorMessage, type JsonRecord } from "../utils/value.js";
-import type { AgentProvider, AgentProviderCapabilities, AgentProviderStatus, TurnHandle, TurnRequest, TurnResult, TurnUsage } from "./host.js";
+import { agentErrorPayload, isMissingExecutableError, type AgentErrorCode, type AgentProvider, type AgentProviderCapabilities, type AgentProviderStatus, type TurnHandle, TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
 import type { AgentEmit } from "./types.js";
 
 /**
@@ -32,6 +32,8 @@ export const ACP_CODE_LOCAL_TIMEOUT = -32001;
 export const ACP_CODE_AGENT_REPORTED = -32002;
 export const ACP_CODE_PROTOCOL = -32603;
 export const ACP_CODE_METHOD_NOT_FOUND = -32601;
+/** ACP/JSON-RPC 认证类错误码（opencode/antigravity 各自文件里同值的 CODE_AUTH_REQUIRED 与此同义）。 */
+export const ACP_CODE_AUTH_REQUIRED = -32000;
 
 /** ACP 远端返回的 JSON-RPC 错误（带 code 与可选 data）。 */
 export class AcpError extends Error {
@@ -326,8 +328,8 @@ export type AcpModelOption = { value: string; label: string; group?: string };
 /** 一次回合的启动结果：最终 argv、进程 cwd、会话 cwd、spawn 环境与注入 session/new 的 MCP 服务器清单。 */
 export type AcpLaunch = { argv: string[]; cwd: string; sessionCwd: string; env: NodeJS.ProcessEnv; mcpServers: unknown[] };
 
-/** 命令解析结果：argv 为 null 时 reason 是给用户的可读原因。 */
-export type AcpCommandResolution = { argv: string[] | null; reason: string };
+/** 命令解析结果：argv 为 null 时 reason 是给用户的可读原因；errorCode 是该失败的回合级错误码（缺省按 PROVIDER_UNAVAILABLE，参数不合法等非「找不到命令」的失败由解析方显式给码）。 */
+export type AcpCommandResolution = { argv: string[] | null; reason: string; errorCode?: AgentErrorCode };
 
 type AcpLiveTurn = { transport: AcpTransport; sessionId: string; closeSupported: boolean };
 
@@ -415,8 +417,8 @@ export abstract class AcpProviderBase implements AgentProvider {
     protected loggedIn(): boolean | null {
         return null;
     }
-    /** 组装本回合的启动参数（最终 argv/cwd/env/mcpServers）；失败返回 error 文案。 */
-    protected abstract launch(turn: TurnRequest, argv: string[]): Promise<{ launch: AcpLaunch } | { launch: null; error: string }>;
+    /** 组装本回合的启动参数（最终 argv/cwd/env/mcpServers）；失败返回 error 文案，可选带回合级错误码（如探测确认 CLI 不可用时给 PROVIDER_UNAVAILABLE）。 */
+    protected abstract launch(turn: TurnRequest, argv: string[]): Promise<{ launch: AcpLaunch } | { launch: null; error: string; code?: AgentErrorCode }>;
     /** 从 session/new|resume 的响应提取模型目录；默认读 ACP 标准的 models.availableModels 字段。 */
     protected catalogFrom(opened: JsonRecord): AcpModelOption[] {
         const models = (opened.models ?? {}) as JsonRecord;
@@ -473,6 +475,24 @@ export abstract class AcpProviderBase implements AgentProvider {
     /** 回合错误归一钩子：把特定的传输/协议错误改写成更可读的文案（如未登录）；返回 null 表示不改写。 */
     protected mapTurnError(_error: Error): string | null {
         return null;
+    }
+
+    /**
+     * 回合失败 → 错误码分类（只分明确的几类，其余返回 undefined 保持不给码）：
+     * 本地超时 → UPSTREAM_TIMEOUT；认证类（-32000 或 error.data.category=auth，与各子类 mapTurnError 的
+     * 登录改写口径一致）→ AUTH_REQUIRED；agent 明确上报的错误（AGENT_REPORTED）→ UPSTREAM_ERROR；
+     * spawn ENOENT（错误本身或传输层关闭原因里带 ENOENT）→ PROVIDER_UNAVAILABLE。
+     */
+    private classifyTurnError(error: Error, transport: AcpTransport): AgentErrorCode | undefined {
+        if (error instanceof AcpError) {
+            if (error.code === ACP_CODE_LOCAL_TIMEOUT) return "UPSTREAM_TIMEOUT";
+            if (error.code === ACP_CODE_AUTH_REQUIRED) return "AUTH_REQUIRED";
+            if (error.data && typeof error.data === "object" && (error.data as JsonRecord).category === "auth") return "AUTH_REQUIRED";
+            if (error.code === ACP_CODE_AGENT_REPORTED) return "UPSTREAM_ERROR";
+            return undefined;
+        }
+        if (isMissingExecutableError(error) || /ENOENT/.test(transport.errorDetail())) return "PROVIDER_UNAVAILABLE";
+        return undefined;
     }
 
     /* ---------- descriptor ---------- */
@@ -546,15 +566,16 @@ export abstract class AcpProviderBase implements AgentProvider {
 
     async send(turn: TurnRequest, emit: AgentEmit, handle: TurnHandle): Promise<TurnResult> {
         const done = (result: TurnResult) => {
-            if (result.error && !result.aborted) emit("agent_error", { message: result.error });
+            if (result.error && !result.aborted) emit("agent_error", agentErrorPayload(result.error, result.code));
             emit("agent_done", { agent: this.id, code: result.error || result.aborted ? 1 : 0 });
             return result;
         };
-        const { argv, reason } = this.resolveCommand();
-        if (!argv) return done({ error: reason, aborted: false });
+        const resolution = this.resolveCommand();
+        if (!resolution.argv) return done({ error: resolution.reason, aborted: false, code: resolution.errorCode ?? "PROVIDER_UNAVAILABLE" });
+        const { argv } = resolution;
         const launched = await this.launch(turn, argv);
-        if (!launched.launch) return done({ error: launched.error, aborted: false });
-        if (handle.stopRequested) return done({ error: "", aborted: true });
+        if (!launched.launch) return done({ error: launched.error, aborted: false, ...(launched.code ? { code: launched.code } : {}) });
+        if (handle.stopRequested) return done({ error: "", aborted: true, code: "ABORTED" });
         const launch = launched.launch;
 
         const live: AcpLiveTurn = { transport: null as unknown as AcpTransport, sessionId: "", closeSupported: false };
@@ -589,11 +610,13 @@ export abstract class AcpProviderBase implements AgentProvider {
             const result = await this.runTurn(turn, emit, handle, transport, live, launch, flow);
             return done(result);
         } catch (error) {
-            if (handle.stopRequested) return done({ ...(live.sessionId ? { resumeToken: live.sessionId } : {}), error: "", aborted: true });
+            if (handle.stopRequested) return done({ ...(live.sessionId ? { resumeToken: live.sessionId } : {}), error: "", aborted: true, code: "ABORTED" });
+            const code = this.classifyTurnError(error as Error, transport);
             const mapped = this.mapTurnError(error as Error);
             const detail = transport.errorDetail();
-            const message = mapped ?? `${errorMessage(error)}${detail ? ` — ${detail}` : ""}`;
-            return done({ ...(live.sessionId ? { resumeToken: live.sessionId } : {}), error: message, aborted: false });
+            // CLI 不存在（spawn ENOENT 经传输层收尾成进程错误）：换成探测口径的友好中文，不把原始 spawn 英文抛给面板。
+            const message = mapped ?? (code === "PROVIDER_UNAVAILABLE" ? `未找到 ${this.label} CLI（请先安装，并确保它在 PATH 中）` : `${errorMessage(error)}${detail ? ` — ${detail}` : ""}`);
+            return done({ ...(live.sessionId ? { resumeToken: live.sessionId } : {}), error: message, aborted: false, ...(code ? { code } : {}) });
         } finally {
             if (this.activeHandles.get(turnKey) === handle) this.activeHandles.delete(turnKey);
             await this.teardown(transport, live);
@@ -653,14 +676,14 @@ export abstract class AcpProviderBase implements AgentProvider {
 
         const blocks: unknown[] = [];
         const images = acpImages(turn);
-        if (images.length && !imageSupported) return { resumeToken: sessionId, error: `${this.label} 当前会话不支持图片输入，本轮图片附件无法发送`, aborted: false };
+        if (images.length && !imageSupported) return { resumeToken: sessionId, error: `${this.label} 当前会话不支持图片输入，本轮图片附件无法发送`, aborted: false, code: "VALIDATION" };
         for (const image of images) blocks.push({ type: "image", mimeType: image.mediaType, data: image.data });
         // 与上游 Hermes 同口径：新会话（请求未带 resumeToken）的首个文本块前插入会话前导（provider 的 promptPreamble 钩子）。
         const preamble = String(turn.resumeToken || "").trim() ? "" : this.promptPreamble(turn);
         if (preamble) blocks.unshift({ type: "text", text: preamble });
         blocks.push({ type: "text", text: turn.userText });
 
-        if (handle.stopRequested) return { resumeToken: sessionId, error: "", aborted: true };
+        if (handle.stopRequested) return { resumeToken: sessionId, error: "", aborted: true, code: "ABORTED" };
         flow.prompting = true;
         const response = ((await transport.request("session/prompt", { sessionId, prompt: blocks }, { timeoutMs: ACP_PROMPT_MAX_MS, idleTimeoutMs: ACP_PROMPT_IDLE_TIMEOUT_MS })) ?? {}) as JsonRecord;
         const stopReason = String(response.stopReason || "");
@@ -672,7 +695,7 @@ export abstract class AcpProviderBase implements AgentProvider {
                 usage: { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens, ...(usage.cache_read_input_tokens !== undefined ? { cached_input_tokens: usage.cache_read_input_tokens } : {}) },
             });
         }
-        if (handle.stopRequested || stopReason === "cancelled") return { resumeToken: sessionId, error: "", aborted: true, ...(usage ? { usage } : {}) };
+        if (handle.stopRequested || stopReason === "cancelled") return { resumeToken: sessionId, error: "", aborted: true, code: "ABORTED", ...(usage ? { usage } : {}) };
         return { resumeToken: sessionId, error: this.stopReasonError(stopReason), aborted: false, ...(usage ? { usage } : {}) };
     }
 

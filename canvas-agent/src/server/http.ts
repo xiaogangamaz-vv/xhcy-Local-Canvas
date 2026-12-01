@@ -8,7 +8,7 @@ import { interruptClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
 import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval } from "../agent/native.js";
 import { ImageProxyValidationError, parseImageEditRequest, parseImageGenerateRequest, proxyImageEdit, proxyImageGenerate } from "../agent/image-proxy.js";
-import { createTurnHandle, getProvider, type TurnHandle } from "../agent/host.js";
+import { agentErrorPayload, createTurnHandle, getProvider, type TurnHandle } from "../agent/host.js";
 import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
@@ -35,11 +35,11 @@ export function registerProviderTurnRoutes(app: express.Express, emit: (type: st
     app.post("/agent/provider-turn", (req, res) => {
         const providerId = String(req.body?.providerId || "").trim();
         const prompt = String(req.body?.prompt || "");
-        if (!prompt.trim()) return res.status(400).json({ ok: false, error: "请输入任务内容" });
+        if (!prompt.trim()) return res.status(400).json({ ok: false, code: "VALIDATION", error: "请输入任务内容" });
         const provider = providerId ? getProvider(providerId) : undefined;
         if (!provider) return res.status(404).json({ ok: false, error: `未知运行时：${providerId || "(未提供 providerId)"}` });
         const attachments = Array.isArray(req.body?.attachments) ? (req.body.attachments as AgentAttachment[]) : undefined;
-        if (attachments?.length && !provider.capabilities().attachments) return res.status(400).json({ ok: false, error: `${provider.label} 不支持附件输入，请去掉附件后重试` });
+        if (attachments?.length && !provider.capabilities().attachments) return res.status(400).json({ ok: false, code: "VALIDATION", error: `${provider.label} 不支持附件输入，请去掉附件后重试` });
         const conversationId = String(req.body?.conversationId || "").trim();
         const resumeToken = String(req.body?.resumeToken || "").trim() || undefined;
         const model = String(req.body?.model || "").trim() || undefined;
@@ -517,7 +517,7 @@ export function startHttpServer() {
         // 经宿主注册表取 claude provider 执行本轮；响应形状与此前直调时一致（{ok:true}，结果走事件流）。
         const claudeProvider = getProvider("claude");
         if (!claudeProvider) {
-            emit("agent_error", { message: "Claude 运行时未注册" });
+            emit("agent_error", agentErrorPayload("Claude 运行时未注册", "INTERNAL"));
             emit("agent_done", { agent: "claude", code: 1 });
             return res.json({ ok: true });
         }
@@ -573,7 +573,7 @@ export function startHttpServer() {
         const turnPromise = nativeProvider
             ? nativeProvider.send({ conversationId: conversationId || "", userText: effectivePrompt, model, modelConfig: { baseUrl, apiKey, model }, projectId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) }, emit, createTurnHandle())
             : Promise.resolve().then(() => {
-                  emit("agent_error", { message: "内置 Agent 运行时未注册" });
+                  emit("agent_error", agentErrorPayload("内置 Agent 运行时未注册", "INTERNAL"));
                   emit("agent_done", { agent: "native", code: 1 });
               });
         if (registeredClientId) {

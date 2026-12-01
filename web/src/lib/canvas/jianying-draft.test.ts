@@ -2,7 +2,8 @@
 import { describe, expect, test } from "bun:test";
 
 import { buildJianyingDraftFiles } from "./jianying-draft";
-import type { JianyingProject } from "./jianying-project";
+import { alignSubtitles, buildJianyingProject, type JianyingClip, type JianyingProject } from "./jianying-project";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 const project: JianyingProject = {
     name: "测试工程",
@@ -159,5 +160,168 @@ describe("buildJianyingDraftFiles with photo and audio clips", () => {
             { index: 1, type: "photo", name: "定格图", nodeId: "p1", packedPath: mixedPaths[1] },
             { index: 2, type: "audio", name: "旁白", nodeId: "a1", packedPath: mixedPaths[2] },
         ]);
+    });
+});
+
+const clip = (nodeId: string): JianyingClip => ({ nodeId, title: nodeId, storageKey: `video:${nodeId}`, durationSec: 4, width: 1920, height: 1080 });
+const conn = (fromNodeId: string, toNodeId: string): CanvasConnection => ({ id: `${fromNodeId}->${toNodeId}`, fromNodeId, toNodeId });
+
+describe("alignSubtitles", () => {
+    const clips = [clip("v1"), clip("v2"), clip("v3")];
+
+    test("connection-linked text wins over order pairing, in either direction", () => {
+        const { subtitles, unalignedCount } = alignSubtitles(
+            clips,
+            [
+                { nodeId: "t1", text: "给镜三的台词" },
+                { nodeId: "t2", text: "给镜一的台词" },
+            ],
+            [conn("t1", "v3"), conn("v1", "t2")],
+        );
+        expect(unalignedCount).toBe(0);
+        expect(subtitles).toEqual([
+            { clipNodeId: "v1", text: "给镜一的台词" },
+            { clipNodeId: "v3", text: "给镜三的台词" },
+        ]);
+    });
+
+    test("unlinked texts pair in order with the clips that still have no line", () => {
+        const { subtitles, unalignedCount } = alignSubtitles(
+            clips,
+            [
+                { nodeId: "t1", text: "连线台词" },
+                { nodeId: "t2", text: "顺序台词一" },
+                { nodeId: "t3", text: "顺序台词二" },
+            ],
+            [conn("t1", "v2")],
+        );
+        expect(unalignedCount).toBe(0);
+        // t1 占住 v2；t2/t3 按顺序配给剩下的 v1、v3
+        expect(subtitles).toEqual([
+            { clipNodeId: "v1", text: "顺序台词一" },
+            { clipNodeId: "v2", text: "连线台词" },
+            { clipNodeId: "v3", text: "顺序台词二" },
+        ]);
+    });
+
+    test("texts that cannot be paired are counted, not dropped silently", () => {
+        const { subtitles, unalignedCount } = alignSubtitles(
+            [clip("v1")],
+            [
+                { nodeId: "t1", text: "有镜可配" },
+                { nodeId: "t2", text: "多出来的" },
+                { nodeId: "t3", text: "也多出来" },
+            ],
+            [],
+        );
+        expect(subtitles).toEqual([{ clipNodeId: "v1", text: "有镜可配" }]);
+        expect(unalignedCount).toBe(2);
+    });
+
+    test("several texts linked to one clip join with newlines in input order", () => {
+        const { subtitles } = alignSubtitles(
+            clips,
+            [
+                { nodeId: "t1", text: "上句" },
+                { nodeId: "t2", text: "下句" },
+            ],
+            [conn("t2", "v1"), conn("t1", "v1")],
+        );
+        expect(subtitles).toEqual([{ clipNodeId: "v1", text: "上句\n下句" }]);
+    });
+
+    test("a text linked to several clips takes the earliest one in sequence order", () => {
+        const { subtitles } = alignSubtitles(clips, [{ nodeId: "t1", text: "台词" }], [conn("t1", "v3"), conn("t1", "v2")]);
+        expect(subtitles).toEqual([{ clipNodeId: "v2", text: "台词" }]);
+    });
+});
+
+describe("subtitle track in the jianying draft", () => {
+    const subtitledProject: JianyingProject = {
+        ...project,
+        subtitles: [
+            { clipNodeId: "n1", text: "第一句台词" },
+            { clipNodeId: "n2", text: "第二句台词" },
+            { clipNodeId: "ghost", text: "对不上任何片段" },
+        ],
+        unalignedSubtitleCount: 1,
+    };
+    const subtitledDraft = () => JSON.parse(buildJianyingDraftFiles(subtitledProject, resourcePaths).find((file) => file.name === "draft_content.json")!.content);
+
+    test("aligned subtitles become a text track spanning their clip ranges", () => {
+        const draft = subtitledDraft();
+        expect(draft.tracks.length).toBe(2);
+        const textTrack = draft.tracks[1];
+        expect(textTrack.type).toBe("text");
+        // 对不上片段的字幕（ghost）不落轨
+        expect(textTrack.segments.length).toBe(2);
+        expect(textTrack.segments[0].target_timerange).toEqual({ start: 0, duration: 4_000_000 });
+        expect(textTrack.segments[1].target_timerange).toEqual({ start: 4_000_000, duration: 6_000_000 });
+        expect(textTrack.segments[0].render_index).toBe(15000);
+        expect(textTrack.segments[0].source_timerange).toBeNull();
+        expect(textTrack.segments[0].material_id).toBe(draft.materials.texts[0].id);
+    });
+
+    test("text materials carry the line text with a full-range white style", () => {
+        const draft = subtitledDraft();
+        expect(draft.materials.texts.length).toBe(2);
+        const material = draft.materials.texts[0];
+        expect(material.type).toBe("text");
+        expect(material.check_flag).toBe(7);
+        const content = JSON.parse(material.content);
+        expect(content.text).toBe("第一句台词");
+        expect(content.styles[0].range).toEqual([0, 5]);
+        expect(content.styles[0].fill.content.solid.color).toEqual([1, 1, 1]);
+    });
+
+    test("no subtitles means no text track and empty text materials", () => {
+        const draft = JSON.parse(fileByName("draft_content.json"));
+        expect(draft.tracks.map((track: { type: string }) => track.type)).toEqual(["video"]);
+        expect(draft.materials.texts).toEqual([]);
+    });
+});
+
+describe("buildJianyingProject subtitle alignment from canvas nodes", () => {
+    const video = (id: string, title: string, x: number): CanvasNodeData => ({
+        id,
+        type: CanvasNodeType.Video,
+        title,
+        position: { x, y: 0 },
+        width: 420,
+        height: 236,
+        metadata: { storageKey: `video:${id}`, durationMs: 4000, naturalWidth: 1920, naturalHeight: 1080 },
+    });
+    const text = (id: string, title: string, x: number, content: string): CanvasNodeData => ({
+        id,
+        type: CanvasNodeType.Text,
+        title,
+        position: { x, y: 300 },
+        width: 340,
+        height: 240,
+        metadata: { content },
+    });
+
+    test("text nodes align by connection first, then by export order", async () => {
+        const nodes = [video("v1", "镜01", 0), video("v2", "镜02", 500), text("t1", "台词", 0, "  连给镜二  "), text("t2", "台词", 500, "顺序给镜一")];
+        const { project: built } = await buildJianyingProject(nodes, [conn("t1", "v2")], "短片");
+        expect(built.unalignedSubtitleCount).toBe(0);
+        // 正文会 trim；t1 连线归 v2，t2 顺序兜底归 v1
+        expect(built.subtitles).toEqual([
+            { clipNodeId: "v1", text: "顺序给镜一" },
+            { clipNodeId: "v2", text: "连给镜二" },
+        ]);
+    });
+
+    test("empty text nodes are ignored and leftover texts are counted on the project", async () => {
+        const nodes = [video("v1", "镜01", 0), text("t1", "台词", 0, "   "), text("t2", "台词", 100, "第一句"), text("t3", "台词", 200, "没镜可配")];
+        const { project: built } = await buildJianyingProject(nodes, [], "短片");
+        expect(built.subtitles).toEqual([{ clipNodeId: "v1", text: "第一句" }]);
+        expect(built.unalignedSubtitleCount).toBe(1);
+    });
+
+    test("projects without text nodes carry no subtitle fields", async () => {
+        const { project: built } = await buildJianyingProject([video("v1", "镜01", 0)], [], "短片");
+        expect(built.subtitles).toBeUndefined();
+        expect(built.unalignedSubtitleCount).toBeUndefined();
     });
 });

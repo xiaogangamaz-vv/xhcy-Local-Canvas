@@ -5,7 +5,8 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { exportJianyingDraftZip } from "@/lib/canvas/jianying-draft";
-import { buildJianyingProject, type JianyingClip, type JianyingProject, type JianyingSkip } from "@/lib/canvas/jianying-project";
+import { buildJianyingProject, type JianyingClip, type JianyingProject, type JianyingSkip, type JianyingSubtitle } from "@/lib/canvas/jianying-project";
+import { exportPremierePackageZip } from "@/lib/canvas/premiere-export";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
 
@@ -16,8 +17,9 @@ type Props = {
     onClose: () => void;
 };
 
-/** 按当前片段顺序重建导出工程：宽高取主序列各片段最大值，主序列总时长为各片段时长之和（纯排序时与原始总时长一致）。 */
-function rebuildProject(name: string, clips: JianyingClip[], audioClips: JianyingClip[]): JianyingProject {
+/** 按当前片段顺序重建导出工程：宽高取主序列各片段最大值，主序列总时长为各片段时长之和（纯排序时与原始总时长一致）。字幕只保留还挂在现存片段上的。 */
+function rebuildProject(name: string, clips: JianyingClip[], audioClips: JianyingClip[], subtitles: JianyingSubtitle[]): JianyingProject {
+    const keptSubtitles = subtitles.filter((subtitle) => clips.some((clip) => clip.nodeId === subtitle.clipNodeId));
     return {
         name,
         fps: 30,
@@ -26,6 +28,7 @@ function rebuildProject(name: string, clips: JianyingClip[], audioClips: Jianyin
         durationSec: clips.reduce((sum, clip) => sum + clip.durationSec, 0),
         clips,
         audioClips,
+        ...(keptSubtitles.length ? { subtitles: keptSubtitles } : {}),
     };
 }
 
@@ -51,6 +54,8 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
     const [draftName, setDraftName] = useState("");
     const [clips, setClips] = useState<JianyingClip[]>([]);
     const [audioClips, setAudioClips] = useState<JianyingClip[]>([]);
+    const [subtitles, setSubtitles] = useState<JianyingSubtitle[]>([]);
+    const [unalignedSubtitles, setUnalignedSubtitles] = useState(0);
     const [skipped, setSkipped] = useState<JianyingSkip[]>([]);
     const [exporting, setExporting] = useState(false);
 
@@ -63,6 +68,8 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
         setLoading(true);
         setClips([]);
         setAudioClips([]);
+        setSubtitles([]);
+        setUnalignedSubtitles(0);
         setSkipped([]);
         setExporting(false);
         const fallbackName = t("canvas.jianying.defaultName");
@@ -71,6 +78,8 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
                 if (cancelled) return;
                 setClips(project.clips);
                 setAudioClips(project.audioClips ?? []);
+                setSubtitles(project.subtitles ?? []);
+                setUnalignedSubtitles(project.unalignedSubtitleCount ?? 0);
                 setSkipped(skippedNodes);
                 setDraftName(project.clips[0]?.title || project.name || fallbackName);
                 setLoading(false);
@@ -95,11 +104,30 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
         const name = draftName.trim() || t("canvas.jianying.defaultName");
         setExporting(true);
         try {
-            const { exported, droppedTitles } = await exportJianyingDraftZip(rebuildProject(name, clips, audioClips), name);
+            const { exported, droppedTitles } = await exportJianyingDraftZip(rebuildProject(name, clips, audioClips, subtitles), name);
             if (droppedTitles.length) {
                 message.warning(t("canvas.jianying.partialSuccess", { count: exported, titles: droppedTitles.join("、") }));
             } else {
                 message.success(t("canvas.jianying.success", { count: exported }));
+            }
+            onClose();
+        } catch (error) {
+            message.error(t("canvas.jianying.failed", { error: error instanceof Error ? error.message : String(error) }));
+        } finally {
+            setExporting(false);
+        }
+    };
+
+    const handleExportPremiere = async () => {
+        if (!clips.length || exporting) return;
+        const name = draftName.trim() || t("canvas.jianying.defaultName");
+        setExporting(true);
+        try {
+            const { exported, droppedTitles } = await exportPremierePackageZip(rebuildProject(name, clips, audioClips, subtitles), name);
+            if (droppedTitles.length) {
+                message.warning(t("canvas.jianying.premierePartialSuccess", { count: exported, titles: droppedTitles.join("、") }));
+            } else {
+                message.success(t("canvas.jianying.premiereSuccess", { count: exported }));
             }
             onClose();
         } catch (error) {
@@ -211,6 +239,9 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
                 <Button key="cancel" onClick={onClose}>
                     {t("common.cancel")}
                 </Button>,
+                <Button key="premiere" loading={exporting} disabled={loading || !clips.length} onClick={() => void handleExportPremiere()}>
+                    {t("canvas.jianying.exportPremiere")}
+                </Button>,
                 <Button key="export" type="primary" loading={exporting} disabled={loading || !clips.length} onClick={() => void handleExport()}>
                     {t("canvas.jianying.export")}
                 </Button>,
@@ -241,6 +272,11 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
                         {audioClips.length
                             ? renderSection(t("canvas.jianying.audioTitle", { count: audioClips.length }), t("canvas.jianying.audioHint"), audioClips, setAudioClips)
                             : null}
+                        {unalignedSubtitles > 0 ? (
+                            <div className="text-xs" style={{ color: theme.node.faint }}>
+                                {t("canvas.jianying.unalignedSubtitles", { count: unalignedSubtitles })}
+                            </div>
+                        ) : null}
                     </>
                 )}
 

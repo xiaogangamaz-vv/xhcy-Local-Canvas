@@ -77,9 +77,9 @@ export function hermesArgs(profile: string, ...args: string[]): string[] {
  */
 export function resolveHermesCommand(settings: HermesSettings): AcpCommandResolution {
     const name = (settings.profile || "").trim();
-    if (name && !PROFILE_RE.test(name)) return { argv: null, reason: `Hermes profile 名「${name}」不合法；只能用小写字母、数字、- 和 _（且以字母或数字开头）` };
+    if (name && !PROFILE_RE.test(name)) return { argv: null, reason: `Hermes profile 名「${name}」不合法；只能用小写字母、数字、- 和 _（且以字母或数字开头）`, errorCode: "VALIDATION" };
     const host = (settings.sshHost || "").trim();
-    if (host.startsWith("-")) return { argv: null, reason: `Hermes SSH 主机「${host}」不合法；不能以 - 开头` };
+    if (host.startsWith("-")) return { argv: null, reason: `Hermes SSH 主机「${host}」不合法；不能以 - 开头`, errorCode: "VALIDATION" };
     if (host) {
         const ssh = findOnPath("ssh");
         if (!ssh) return { argv: null, reason: `未找到 ssh 可执行文件；经 SSH 连接远程 Hermes（${host}）需要本机先装好 ssh` };

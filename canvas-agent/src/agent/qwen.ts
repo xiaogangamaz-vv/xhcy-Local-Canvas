@@ -7,7 +7,7 @@ import { AGENT_PROMPT, CONFIG_DIR } from "../config.js";
 import { createAgentLogWriter } from "../utils/agent-runtime.js";
 import { errorMessage, type JsonRecord } from "../utils/value.js";
 import { canvasAgentMcpCommand } from "./codex-client.js";
-import type { AgentProvider, AgentProviderDescriptor, AgentProviderStatus, TurnHandle, TurnRequest, TurnResult, TurnUsage } from "./host.js";
+import { agentErrorPayload, isMissingExecutableError, type AgentErrorCode, type AgentProvider, type AgentProviderDescriptor, type AgentProviderStatus, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
 import type { AgentEmit } from "./types.js";
 
 /** Qwen Code 运行时描述符：CLI 实探（版本/登录态），模型清单读用户 ~/.qwen/settings.json 的 modelProviders（ComfyReel 同口径）。 */
@@ -220,12 +220,15 @@ function qwenUsage(raw: unknown): TurnUsage | undefined {
  * stdout 的 stream-json 逐行归一成与内置 Agent 同形的 agent_event item 事件（正文/思考、工具调用与结果、用量）。
  * 上游不支持附件：本轮带附件时直接回明确错误，不静默丢弃。
  */
+/** CLI 不存在时给用户的文案：与 probeQwenNow 的探测 detail 同一句，不把原始 spawn ENOENT 英文抛给面板。 */
+const QWEN_NOT_FOUND_MESSAGE = "未找到 qwen CLI（请先安装 Qwen Code，并确保 qwen 在 PATH 中）";
+
 function runQwenProviderTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHandle): Promise<TurnResult> {
     if (turn.attachments?.length) {
         const message = "Qwen Code 不支持附件输入，请去掉附件后重试";
-        emit("agent_error", { message });
+        emit("agent_error", agentErrorPayload(message, "VALIDATION"));
         emit("agent_done", { agent: "qwen", code: 1 });
-        return Promise.resolve({ error: message, aborted: false });
+        return Promise.resolve({ error: message, aborted: false, code: "VALIDATION" });
     }
     const conversationId = String(turn.conversationId || "").trim();
     const turnKey = conversationId || `qwen-turn-${++qwenTurnCounter}`;
@@ -236,9 +239,9 @@ function runQwenProviderTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
         ensureQwenHome(home);
     } catch (error) {
         const message = `Qwen 专属配置目录准备失败：${errorMessage(error)}`;
-        emit("agent_error", { message });
+        emit("agent_error", agentErrorPayload(message, "INTERNAL"));
         emit("agent_done", { agent: "qwen", code: 1 });
-        return Promise.resolve({ error: message, aborted: false });
+        return Promise.resolve({ error: message, aborted: false, code: "INTERNAL" });
     }
     const args = [
         "-p", turn.userText,
@@ -253,16 +256,18 @@ function runQwenProviderTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
             // MCP_TOOL_TIMEOUT=600000ms：与 settings.json 里的 MCP timeout 同口径，ask_user 的 540 秒等待必须装得下（用户已显式设置时尊重其值）。
             child = spawn("qwen", args, { cwd: home, stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true, detached: process.platform !== "win32", env: { ...process.env, MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT || "600000" } });
         } catch (error) {
-            const message = errorMessage(error);
-            emit("agent_error", { message });
+            const missing = isMissingExecutableError(error);
+            const message = missing ? QWEN_NOT_FOUND_MESSAGE : errorMessage(error);
+            emit("agent_error", agentErrorPayload(message, missing ? "PROVIDER_UNAVAILABLE" : undefined));
             emit("agent_done", { agent: "qwen", code: 1 });
-            resolve({ error: message, aborted: false });
+            resolve({ error: message, aborted: false, ...(missing ? { code: "PROVIDER_UNAVAILABLE" as AgentErrorCode } : {}) });
             return;
         }
         const state = {
             sessionId: "",
             usage: undefined as TurnUsage | undefined,
             error: "",
+            errorCode: undefined as AgentErrorCode | undefined,
             stopped: false,
             seq: 0,
             completedSeq: 0,
@@ -353,7 +358,13 @@ function runQwenProviderTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
         child.stderr?.on("data", (chunk) => stderr.write(chunk.toString()));
         child.on("error", (error) => {
             // spawn 本身失败（如 CLI 不存在）时先记下文案，统一在 close 里收尾发事件（error 后必有 close）。
-            if (!state.error) state.error = error.message;
+            // CLI 不存在（ENOENT）换成探测口径的友好中文并给 PROVIDER_UNAVAILABLE 码，不直抛原始英文。
+            if (!state.error) {
+                if (isMissingExecutableError(error)) {
+                    state.error = QWEN_NOT_FOUND_MESSAGE;
+                    state.errorCode = "PROVIDER_UNAVAILABLE";
+                } else state.error = error.message;
+            }
         });
         child.on("close", (code) => {
             stderr.flush();
@@ -363,9 +374,9 @@ function runQwenProviderTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
             let error = state.error;
             if (!error && !aborted && code !== 0) error = `Qwen CLI 异常退出（code ${code ?? "unknown"}）`;
             if (conversationId && state.sessionId) qwenSessionByConversation.set(conversationId, state.sessionId);
-            if (error && !aborted) emit("agent_error", { message: error });
+            if (error && !aborted) emit("agent_error", agentErrorPayload(error, state.errorCode));
             emit("agent_done", { agent: "qwen", code: error || aborted ? 1 : 0 });
-            resolve({ ...(state.sessionId ? { resumeToken: state.sessionId } : {}), error: aborted ? "" : error, aborted, ...(state.usage ? { usage: state.usage } : {}) });
+            resolve({ ...(state.sessionId ? { resumeToken: state.sessionId } : {}), error: aborted ? "" : error, aborted, ...(aborted ? { code: "ABORTED" as AgentErrorCode } : state.errorCode ? { code: state.errorCode } : {}), ...(state.usage ? { usage: state.usage } : {}) });
         });
         if (handle.stopRequested) stop();
     });

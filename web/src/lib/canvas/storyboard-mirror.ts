@@ -2,13 +2,22 @@
  * 分镜表节点的结构化镜像（metadata.storyboard）：给程序与 Agent 读的进度数据，
  * 与《项目状态》文本节点（给人看）双写，约定见 storyboard-production 技能的「项目状态与续跑」。
  * 阶段完成度不落盘：deriveStoryboardStages 按产物现状现算，产物被改坏会自动回退、补齐会自动完成。
+ * 镜头的景别/时长/id 由确定性后处理层（storyboard-postprocess）归一与继承，校验路径统一过这一层。
  */
+
+import { normalizeStoryboardShotDuration, normalizeStoryboardShotSize } from "./storyboard-postprocess";
 
 export type StoryboardShotState = "draft" | "ready" | "generating" | "image_done" | "video_done" | "failed";
 
 export type StoryboardShotMirror = {
+    /** 镜头稳定 id：由后处理层分配/继承，改稿时不变（见 storyboard-postprocess）；早期镜像可缺省。 */
+    id?: string;
     no: number;
     title?: string;
+    /** 景别：后处理层归一到规范词表，映射不了的保留原值。 */
+    shotSize?: string;
+    /** 时长（秒）：后处理层解析并钳制到 5–15 的整数。 */
+    duration?: number;
     characterNodeIds?: string[];
     sceneRef?: string;
     imageNodeId?: string;
@@ -81,6 +90,8 @@ export function deriveStoryboardStages(mirror: StoryboardMirror, nodeExists: (id
  * 校验并归一未知数据为 StoryboardMirror；结构坏了返回 null（读取方据此回退读文本状态），不抛错。
  * 严格处：version 必须是 1、shots 必须是数组、每镜必须有数字镜号、state（存在时）必须合法。
  * 宽容处：可选文本字段类型不对时丢弃该字段；confirmedSteps 只保留 0-5 的整数并去重排序；step 夹到 0-5。
+ * 后处理口径：景别过后处理层归一（映射不了保留原值）；时长解析为秒数并钳制到 5–15，
+ * 解析不了丢弃该字段（带计数的完整处理走 postprocessStoryboardShots，校验路径只做无声归一）。
  */
 export function validateStoryboardMirror(value: unknown): StoryboardMirror | null {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -98,8 +109,11 @@ export function validateStoryboardMirror(value: unknown): StoryboardMirror | nul
         if (typeof shot.no !== "number" || !Number.isFinite(shot.no)) return null;
         if (shot.state !== undefined && !SHOT_STATES.includes(shot.state as StoryboardShotState)) return null;
         shots.push({
+            id: text(shot.id),
             no: shot.no,
             title: text(shot.title),
+            shotSize: typeof shot.shotSize === "string" && shot.shotSize ? normalizeStoryboardShotSize(shot.shotSize).value : undefined,
+            duration: normalizeStoryboardShotDuration(shot.duration).seconds,
             characterNodeIds: Array.isArray(shot.characterNodeIds) ? shot.characterNodeIds.filter((id): id is string => typeof id === "string" && !!id) : undefined,
             sceneRef: text(shot.sceneRef),
             imageNodeId: text(shot.imageNodeId),
