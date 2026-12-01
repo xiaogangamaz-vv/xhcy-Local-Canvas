@@ -34,6 +34,24 @@ export type AgentAskQuestion = { id: string; prompt: string; options: AgentAskOp
 export type AgentAskSpec = { prompt: string; options?: AgentAskOption[]; minSelections?: number; maxSelections?: number; allowOther?: boolean; questions?: AgentAskQuestion[] };
 /** 一条等待用户作答的提问（来自 agent_ask 事件或 hello 恢复）。 */
 export type AgentPendingAsk = { askId: string; conversationId?: string; spec: AgentAskSpec };
+/**
+ * 忙时排队的一条待发消息：入队时把发送要素全部快照下来（组装好的 requestPrompt、原文、附件、画布引用、技能名），
+ * 回合结束后可直接按快照重放，不依赖入队之后变化的面板状态。runtime/conversationId 是入队时的上下文绑定，
+ * 自动接续前必须核对仍是同一上下文；failed 为上次重放发送失败的原文（条目留在队列里让用户删或重试）。
+ */
+export type AgentQueuedMessage = {
+    id: string;
+    runtime: "native" | "claude";
+    conversationId: string;
+    requestPrompt: string;
+    rawPrompt: string;
+    files: AgentAttachment[];
+    canvasReferences: CanvasResourceReference[];
+    skillName: string;
+    failed?: string;
+};
+/** 忙时消息队列状态：paused=用户停止或回合失败后暂停接续；contextChanged=队首上下文已变、自动接续被拦下；priorityId=「立即发送」指定的优先条目。 */
+export type AgentMessageQueue = { items: AgentQueuedMessage[]; paused: boolean; contextChanged: boolean; priorityId: string };
 export type AgentCanvasContext = { snapshot: CanvasAgentSnapshot; applyOps: (ops?: CanvasAgentOp[], options?: { transactional?: boolean }) => CanvasAgentSnapshot; validateOps: (ops?: CanvasAgentOp[]) => CanvasAgentSnapshot; beginAgentTurn: () => void; undoOps: () => CanvasAgentSnapshot | null; canUndo: boolean };
 export type AgentThreadSummary = { id: string; preview: string; name?: string | null; cwd?: string; status?: string; source?: unknown; createdAt?: number; updatedAt?: number };
 export type AgentTokenUsage = { input: number; cached: number; output: number };
@@ -99,6 +117,8 @@ type AgentStore = {
     pendingApprovals: AgentPendingApproval[];
     /** 等待用户作答的 ask_user 提问卡（应答/跳过/超时收尾后移除）。 */
     pendingAsks: AgentPendingAsk[];
+    /** 忙时排队（仅 native/claude）：回合进行中提交的消息先进这里，回合结束自动接续。存 store 不存组件 state，面板卸载不丢。 */
+    messageQueue: AgentMessageQueue;
     /** 本回合被 Agent 改过的节点 id（面板按 applyOps 回执写入，画布页渲染短时高亮、6 秒后清空）。 */
     agentTouchedNodeIds: string[];
     setAgentState: (patch: Partial<Omit<AgentStore, "setAgentState" | "connectAgent" | "disconnectAgent" | "addMessage" | "addEventLog" | "clearEventLogs" | "openPanel" | "closePanel" | "togglePanel" | "setCanvasContext">>) => void;
@@ -158,6 +178,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     pendingTool: null,
     pendingApprovals: [],
     pendingAsks: [],
+    messageQueue: { items: [], paused: false, contextChanged: false, priorityId: "" },
     agentTouchedNodeIds: [],
     setAgentState: (patch) => set(patch),
     openPanel: () => set({ panelOpen: true, panelMounted: true, panelClosing: false }),

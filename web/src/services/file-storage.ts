@@ -6,6 +6,8 @@ import { withLocalProxy } from "@/stores/use-config-store";
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
 const store = localforage.createInstance({ name: "xhcy-canvas", storeName: "media_files" });
+const imageLogStore = localforage.createInstance({ name: "xhcy-canvas", storeName: "image_generation_logs" });
+const videoLogStore = localforage.createInstance({ name: "xhcy-canvas", storeName: "video_generation_logs" });
 const objectUrls = new Map<string, string>();
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
@@ -53,6 +55,16 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
 
 export async function cleanupUnusedMedia(usedData: unknown) {
     const usedKeys = collectMediaStorageKeys(usedData);
+    // 与 cleanupUnusedImages 同口径：生成日志里引用的媒体也算在用——视频工作台日志把成品视频的
+    // storageKey 只存在日志库里，不扫日志库会把仅被日志引用的视频误删成死链。
+    await Promise.all([
+        imageLogStore.iterate((value) => {
+            collectMediaStorageKeys(value, usedKeys);
+        }),
+        videoLogStore.iterate((value) => {
+            collectMediaStorageKeys(value, usedKeys);
+        }),
+    ]);
     const unused: string[] = [];
     await store.iterate((_value, key) => {
         if (!usedKeys.has(key)) unused.push(key);

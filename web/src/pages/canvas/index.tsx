@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { App, Button } from "antd";
+import { Alert, App, Button } from "antd";
 import { Download, FileUp, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -9,7 +9,7 @@ import { setMediaBlob } from "@/services/file-storage";
 import { setImageBlob } from "@/services/image-storage";
 import { CanvasDeleteProjectsDialog } from "@/components/canvas/canvas-delete-projects-dialog";
 import { CanvasProjectCard } from "@/components/canvas/canvas-project-card";
-import type { CanvasExportFile } from "@/types/canvas-export";
+import { sanitizeProjectData, summarizeSanitizeReports, validateCanvasExportFile, type SanitizeReport } from "@/lib/canvas/canvas-project-sanitize";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
@@ -23,6 +23,7 @@ export default function CanvasPage() {
     const inputRef = useRef<HTMLInputElement>(null);
     const autoOpenRef = useRef(false);
     const hydrated = useCanvasStore((state) => state.hydrated);
+    const saveError = useCanvasStore((state) => state.saveError);
     const projects = useCanvasStore((state) => state.projects);
     const createProject = useCanvasStore((state) => state.createProject);
     const importProject = useCanvasStore((state) => state.importProject);
@@ -42,25 +43,49 @@ export default function CanvasPage() {
         try {
             const zip = await readZip(file);
             const projectFile = zip.get("projects.json");
-            if (!projectFile) throw new Error("missing projects.json");
-            const data = JSON.parse(await projectFile.text()) as CanvasExportFile;
+            if (!projectFile) throw new Error("压缩包里缺少 projects.json");
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(await projectFile.text());
+            } catch {
+                throw new Error("projects.json 不是有效的 JSON");
+            }
+            const validation = validateCanvasExportFile(parsed);
+            if (!validation.ok) throw new Error(validation.reason);
+            const data = validation.file;
+            const missingMedia: string[] = [];
             await Promise.all(
                 data.projects.flatMap((project) =>
                     project.files.map(async (item) => {
                         const blob = zip.get(item.path);
-                        if (!blob) return;
+                        if (!blob) {
+                            missingMedia.push(item.storageKey);
+                            return;
+                        }
                         const typedBlob = blob.type ? blob : blob.slice(0, blob.size, item.mimeType);
                         await (item.storageKey.startsWith("image:") ? setImageBlob(item.storageKey, typedBlob) : setMediaBlob(item.storageKey, typedBlob));
                     }),
                 ),
             );
-            data.projects.forEach((item) => importProject(item.project));
+            const reports: SanitizeReport[] = [];
+            data.projects.forEach((item) => {
+                const { project, report } = sanitizeProjectData(item.project);
+                reports.push(report);
+                importProject(project);
+            });
             message.success(t("canvas.imported", { count: data.projects.length }));
-        } catch {
-            message.error(t("canvas.importFailed"));
+            const summary = summarizeSanitizeReports(reports);
+            if (summary) message.warning(`导入时已自动处理坏数据：${summary}`);
+            if (missingMedia.length) message.warning(`有 ${missingMedia.length} 个媒体文件在压缩包中缺失，对应节点将显示为空：${missingMedia.join("、")}`);
+        } catch (error) {
+            message.error(`${t("canvas.importFailed")}：${error instanceof Error ? error.message : String(error)}`);
         } finally {
             if (inputRef.current) inputRef.current.value = "";
         }
+    };
+    const exportSelected = async () => {
+        const { missing } = await exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `${t("canvas.title")}-${selectedIds.length}`);
+        if (missing.length) message.warning(`导出完成，但有 ${missing.length} 个媒体文件读取不到、未打包：${missing.map((item) => `${item.projectTitle}（${item.storageKey}）`).join("、")}`);
     };
 
     useEffect(() => {
@@ -82,7 +107,7 @@ export default function CanvasPage() {
                     <div className="flex items-center gap-2">
                         {selectedIds.length ? (
                             <>
-                                <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `${t("canvas.title")}-${selectedIds.length}`)}>
+                                <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportSelected()}>
                                     {t("canvas.exportSelected")}
                                 </Button>
                                 <Button disabled={!hydrated} onClick={() => setDeleteIds(selectedIds)}>
@@ -103,6 +128,8 @@ export default function CanvasPage() {
                         </Button>
                     </div>
                 </header>
+
+                {saveError ? <Alert type="error" showIcon message={`保存失败：本地存储空间不足或不可用，最近的修改可能未保存（${saveError}）`} /> : null}
 
                 {!hydrated ? (
                     <section className="flex min-h-[360px] items-center justify-center border-y border-stone-200 text-sm text-stone-500 dark:border-stone-800">{t("canvas.loading")}</section>

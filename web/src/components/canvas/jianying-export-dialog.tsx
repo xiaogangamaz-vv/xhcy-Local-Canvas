@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { App, Button, Input, Modal, Spin } from "antd";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { App, Button, Input, InputNumber, Modal, Spin } from "antd";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -16,8 +16,8 @@ type Props = {
     onClose: () => void;
 };
 
-/** 按当前片段顺序重建导出工程：宽高取各片段最大值，总时长为各片段时长之和（纯排序时与原始总时长一致）。 */
-function rebuildProject(name: string, clips: JianyingClip[]): JianyingProject {
+/** 按当前片段顺序重建导出工程：宽高取主序列各片段最大值，主序列总时长为各片段时长之和（纯排序时与原始总时长一致）。 */
+function rebuildProject(name: string, clips: JianyingClip[], audioClips: JianyingClip[]): JianyingProject {
     return {
         name,
         fps: 30,
@@ -25,7 +25,22 @@ function rebuildProject(name: string, clips: JianyingClip[]): JianyingProject {
         height: clips.reduce((max, clip) => Math.max(max, clip.height), 0),
         durationSec: clips.reduce((sum, clip) => sum + clip.durationSec, 0),
         clips,
+        audioClips,
     };
+}
+
+function moveItem(setter: Dispatch<SetStateAction<JianyingClip[]>>, index: number, offset: number) {
+    setter((current) => {
+        const target = index + offset;
+        if (target < 0 || target >= current.length) return current;
+        const next = [...current];
+        [next[index], next[target]] = [next[target], next[index]];
+        return next;
+    });
+}
+
+function removeItem(setter: Dispatch<SetStateAction<JianyingClip[]>>, nodeId: string) {
+    setter((current) => current.filter((clip) => clip.nodeId !== nodeId));
 }
 
 export function JianyingExportDialog({ open, nodes, connections, onClose }: Props) {
@@ -35,6 +50,7 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
     const [loading, setLoading] = useState(false);
     const [draftName, setDraftName] = useState("");
     const [clips, setClips] = useState<JianyingClip[]>([]);
+    const [audioClips, setAudioClips] = useState<JianyingClip[]>([]);
     const [skipped, setSkipped] = useState<JianyingSkip[]>([]);
     const [exporting, setExporting] = useState(false);
 
@@ -46,6 +62,7 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
         let cancelled = false;
         setLoading(true);
         setClips([]);
+        setAudioClips([]);
         setSkipped([]);
         setExporting(false);
         const fallbackName = t("canvas.jianying.defaultName");
@@ -53,6 +70,7 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
             .then(({ project, skipped: skippedNodes }) => {
                 if (cancelled) return;
                 setClips(project.clips);
+                setAudioClips(project.audioClips ?? []);
                 setSkipped(skippedNodes);
                 setDraftName(project.clips[0]?.title || project.name || fallbackName);
                 setLoading(false);
@@ -67,23 +85,17 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
         };
     }, [open, message, t]);
 
-    const moveClip = (index: number, offset: number) => {
-        setClips((current) => {
-            const target = index + offset;
-            if (target < 0 || target >= current.length) return current;
-            const next = [...current];
-            [next[index], next[target]] = [next[target], next[index]];
-            return next;
-        });
+    const setClipDuration = (nodeId: string, seconds: number | null) => {
+        if (seconds == null || !Number.isFinite(seconds)) return;
+        setClips((current) => current.map((clip) => (clip.nodeId === nodeId ? { ...clip, durationSec: Math.min(60, Math.max(0.5, seconds)) } : clip)));
     };
-    const removeClip = (nodeId: string) => setClips((current) => current.filter((clip) => clip.nodeId !== nodeId));
 
     const handleExport = async () => {
         if (!clips.length || exporting) return;
         const name = draftName.trim() || t("canvas.jianying.defaultName");
         setExporting(true);
         try {
-            const { exported, droppedTitles } = await exportJianyingDraftZip(rebuildProject(name, clips), name);
+            const { exported, droppedTitles } = await exportJianyingDraftZip(rebuildProject(name, clips, audioClips), name);
             if (droppedTitles.length) {
                 message.warning(t("canvas.jianying.partialSuccess", { count: exported, titles: droppedTitles.join("、") }));
             } else {
@@ -96,6 +108,96 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
             setExporting(false);
         }
     };
+
+    const kindLabel = (clip: JianyingClip) =>
+        clip.kind === "photo" ? t("canvas.jianying.kindImage") : clip.kind === "audio" ? t("canvas.jianying.kindAudio") : t("canvas.jianying.kindVideo");
+
+    const renderRow = (clip: JianyingClip, index: number, list: JianyingClip[], setter: Dispatch<SetStateAction<JianyingClip[]>>) => (
+        <div key={clip.nodeId} className="flex items-center gap-2 px-3 py-2" style={index > 0 ? { borderTop: `1px solid ${theme.node.stroke}` } : undefined}>
+            <span className="w-6 shrink-0 text-xs font-medium" style={{ color: theme.node.faint }}>
+                {index + 1}
+            </span>
+            <span className="shrink-0 rounded border px-1 text-[11px] leading-4" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+                {kindLabel(clip)}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-sm" title={clip.title}>
+                {clip.title}
+            </span>
+            {clip.kind === "photo" ? (
+                <span className="flex shrink-0 items-center gap-1" title={t("canvas.jianying.imageDuration")}>
+                    <InputNumber
+                        size="small"
+                        style={{ width: 72 }}
+                        min={0.5}
+                        max={60}
+                        step={0.5}
+                        value={clip.durationSec}
+                        onChange={(value) => setClipDuration(clip.nodeId, value)}
+                        aria-label={t("canvas.jianying.imageDuration")}
+                    />
+                    <span className="text-xs" style={{ color: theme.node.muted }}>
+                        {t("canvas.jianying.secondsUnit")}
+                    </span>
+                </span>
+            ) : (
+                <span className="shrink-0 text-xs" style={{ color: theme.node.muted }}>
+                    {t("canvas.jianying.duration", { seconds: clip.durationSec.toFixed(1) })}
+                </span>
+            )}
+            {clip.kind !== "audio" ? (
+                <span className="shrink-0 text-xs" style={{ color: theme.node.muted }}>
+                    {t("canvas.jianying.resolution", { width: clip.width, height: clip.height })}
+                </span>
+            ) : null}
+            <span className="flex shrink-0 items-center">
+                <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() => moveItem(setter, index, -1)}
+                    className="grid size-6 place-items-center rounded transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/10"
+                    title={t("canvas.jianying.moveUp")}
+                    aria-label={t("canvas.jianying.moveUp")}
+                >
+                    <ArrowUp className="size-3.5" />
+                </button>
+                <button
+                    type="button"
+                    disabled={index === list.length - 1}
+                    onClick={() => moveItem(setter, index, 1)}
+                    className="grid size-6 place-items-center rounded transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/10"
+                    title={t("canvas.jianying.moveDown")}
+                    aria-label={t("canvas.jianying.moveDown")}
+                >
+                    <ArrowDown className="size-3.5" />
+                </button>
+                <button
+                    type="button"
+                    onClick={() => removeItem(setter, clip.nodeId)}
+                    className="grid size-6 place-items-center rounded transition hover:bg-black/5 dark:hover:bg-white/10"
+                    title={t("canvas.jianying.remove")}
+                    aria-label={t("canvas.jianying.remove")}
+                >
+                    <X className="size-3.5" />
+                </button>
+            </span>
+        </div>
+    );
+
+    const renderSection = (title: string, hint: string, list: JianyingClip[], setter: Dispatch<SetStateAction<JianyingClip[]>>) => (
+        <div>
+            <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                <span className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                    {title}
+                </span>
+                <span className="text-xs" style={{ color: theme.node.faint }}>
+                    {hint}
+                </span>
+            </div>
+            <div className="overflow-hidden rounded-lg border" style={{ borderColor: theme.node.stroke }}>
+                {list.map((clip, index) => renderRow(clip, index, list, setter))}
+            </div>
+        </div>
+    );
 
     return (
         <Modal
@@ -127,74 +229,19 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
                         <Spin size="small" />
                         {t("canvas.jianying.loading")}
                     </div>
-                ) : clips.length ? (
-                    <div>
-                        <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                            <span className="text-xs font-medium" style={{ color: theme.node.muted }}>
-                                {t("canvas.jianying.clipsTitle", { count: clips.length })}
-                            </span>
-                            <span className="text-xs" style={{ color: theme.node.faint }}>
-                                {t("canvas.jianying.orderHint")}
-                            </span>
-                        </div>
-                        <div className="overflow-hidden rounded-lg border" style={{ borderColor: theme.node.stroke }}>
-                            {clips.map((clip, index) => (
-                                <div
-                                    key={clip.nodeId}
-                                    className="flex items-center gap-2 px-3 py-2"
-                                    style={index > 0 ? { borderTop: `1px solid ${theme.node.stroke}` } : undefined}
-                                >
-                                    <span className="w-6 shrink-0 text-xs font-medium" style={{ color: theme.node.faint }}>
-                                        {index + 1}
-                                    </span>
-                                    <span className="min-w-0 flex-1 truncate text-sm" title={clip.title}>
-                                        {clip.title}
-                                    </span>
-                                    <span className="shrink-0 text-xs" style={{ color: theme.node.muted }}>
-                                        {t("canvas.jianying.duration", { seconds: clip.durationSec.toFixed(1) })}
-                                    </span>
-                                    <span className="shrink-0 text-xs" style={{ color: theme.node.muted }}>
-                                        {t("canvas.jianying.resolution", { width: clip.width, height: clip.height })}
-                                    </span>
-                                    <span className="flex shrink-0 items-center">
-                                        <button
-                                            type="button"
-                                            disabled={index === 0}
-                                            onClick={() => moveClip(index, -1)}
-                                            className="grid size-6 place-items-center rounded transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/10"
-                                            title={t("canvas.jianying.moveUp")}
-                                            aria-label={t("canvas.jianying.moveUp")}
-                                        >
-                                            <ArrowUp className="size-3.5" />
-                                        </button>
-                                        <button
-                                            type="button"
-                                            disabled={index === clips.length - 1}
-                                            onClick={() => moveClip(index, 1)}
-                                            className="grid size-6 place-items-center rounded transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/10"
-                                            title={t("canvas.jianying.moveDown")}
-                                            aria-label={t("canvas.jianying.moveDown")}
-                                        >
-                                            <ArrowDown className="size-3.5" />
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => removeClip(clip.nodeId)}
-                                            className="grid size-6 place-items-center rounded transition hover:bg-black/5 dark:hover:bg-white/10"
-                                            title={t("canvas.jianying.remove")}
-                                            aria-label={t("canvas.jianying.remove")}
-                                        >
-                                            <X className="size-3.5" />
-                                        </button>
-                                    </span>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
                 ) : (
-                    <div className="py-8 text-center text-sm" style={{ color: theme.node.muted }}>
-                        {t("canvas.jianying.noClips")}
-                    </div>
+                    <>
+                        {clips.length ? (
+                            renderSection(t("canvas.jianying.clipsTitle", { count: clips.length }), t("canvas.jianying.orderHint"), clips, setClips)
+                        ) : (
+                            <div className="py-8 text-center text-sm" style={{ color: theme.node.muted }}>
+                                {t("canvas.jianying.noClips")}
+                            </div>
+                        )}
+                        {audioClips.length
+                            ? renderSection(t("canvas.jianying.audioTitle", { count: audioClips.length }), t("canvas.jianying.audioHint"), audioClips, setAudioClips)
+                            : null}
+                    </>
                 )}
 
                 {!loading && skipped.length ? (

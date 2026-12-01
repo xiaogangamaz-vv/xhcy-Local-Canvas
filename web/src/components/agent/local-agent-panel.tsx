@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button, Tooltip } from "antd";
 import dayjs from "dayjs";
-import { Bot, Brain, ChevronUp, Clapperboard, Cpu, History, MessageSquare, PanelRightClose, PlugZap, Plus, ShoppingBag, Sparkles, Terminal, TriangleAlert, X } from "lucide-react";
+import { Bot, Brain, ChevronUp, Clapperboard, Cpu, History, MessageSquare, PanelRightClose, Play, PlugZap, Plus, ShoppingBag, Sparkles, Terminal, TriangleAlert, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
@@ -20,7 +20,7 @@ import { uploadImage } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useShallow } from "zustand/react/shallow";
-import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentPendingAsk, type AgentPendingToolCall, type AgentPermissionMode, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
+import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentPendingAsk, type AgentPendingToolCall, type AgentPermissionMode, type AgentQueuedMessage, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
 import { decodeChannelModel, encodeChannelModel, resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
 import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
@@ -68,6 +68,7 @@ import {
     type AgentEventItem,
     type AgentEventPayload,
 } from "./agent-event-formatters";
+import { emptyAgentMessageQueue, enqueueQueuedMessage, markQueuedMessageFailed, planQueueDrain, removeQueuedMessage, takeQueuedMessage, type AgentQueueContext } from "./agent-message-queue";
 import { AgentHistoryView, AgentNativeHistoryView } from "./agent-history-view";
 import { AgentLogView } from "./agent-log-view";
 import { AgentProjectMemoryView } from "./agent-project-memory-view";
@@ -151,7 +152,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     // canvasContext is intentionally excluded because project updates it every frame during dragging and resizing.
     // The panel uses it only for ref synchronization and debounced postState calls, never during rendering.
     // Subscribing here would rerender the panel every frame and amplify the #185 crash, so it is observed imperatively below.
-    const { width, url, token, connected, enabled, prompt, attachments, canvasReferences, sending, waiting, tokenUsage, eventLogs, threads, activeThreadId, workspacePath, loadingThreads, activeTab, runtime, creationMode, confirmTools, permissionMode, models, model, reasoningEffort, activity, conversation, connectError, pendingTool, pendingApprovals, pendingAsks } = useAgentStore(
+    const { width, url, token, connected, enabled, prompt, attachments, canvasReferences, sending, waiting, tokenUsage, eventLogs, threads, activeThreadId, workspacePath, loadingThreads, activeTab, runtime, creationMode, confirmTools, permissionMode, models, model, reasoningEffort, activity, conversation, connectError, pendingTool, pendingApprovals, pendingAsks, messageQueue } = useAgentStore(
         useShallow((state) => ({
             width: state.width,
             url: state.url,
@@ -183,6 +184,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             pendingTool: state.pendingTool,
             pendingApprovals: state.pendingApprovals,
             pendingAsks: state.pendingAsks,
+            messageQueue: state.messageQueue,
         })),
     );
     const setAgentState = useAgentStore((state) => state.setAgentState);
@@ -234,6 +236,10 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     }, [setAgentState]);
     // 一句话工作流指定的技能名：优先于技能面板的当前选择，只对下一轮内置发送生效，发送时消费。
     const workflowSkillNameRef = useRef("");
+    // 忙时队列的接续入口：SSE 监听（agent_done）在组件前部注册、接续逻辑定义在后部，靠这个 ref 转发到最新一次渲染的函数。
+    const drainQueueRef = useRef<() => void>(() => {});
+    // 接续正在执行（已出队、发送函数还没返回）时防重入，避免 agent_done 与「继续」点击叠出双发。
+    const queueDrainingRef = useRef(false);
     const [clientReady, setClientReady] = useState(false);
     // 正在提交应答的 ask_user 提问 id（提交期间卡片禁用，防重复提交）。
     const [askSubmittingId, setAskSubmittingId] = useState("");
@@ -724,7 +730,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         });
         source.addEventListener("agent_error", (event) => {
             // 内置 / Claude 通道没有 codex_state 兜底，错误事件到达即结束本轮等待。
-            if (useAgentStore.getState().runtime === "native" || useAgentStore.getState().runtime === "claude") setAgentState({ sending: false, waiting: false });
+            if (useAgentStore.getState().runtime === "native" || useAgentStore.getState().runtime === "claude") {
+                // 回合以错误收尾：忙时队列暂停接续（不自动把下一条发进一个刚失败的回合），等用户点「继续发送」；
+                // 有「立即发送」的优先意图时不暂停——那是用户显式要求顶着失败也要发，交给随后的 agent_done 接续。
+                const queue = useAgentStore.getState().messageQueue;
+                const pauseQueue = queue.items.length && !queue.paused && !queue.priorityId ? { messageQueue: { ...queue, paused: true } } : {};
+                setAgentState({ sending: false, waiting: false, ...pauseQueue });
+            }
             const data = parseEventData<AgentEventPayload>(event);
             if (!data) return;
             enqueueEvent(() => {
@@ -747,6 +759,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             const failed = typeof code === "number" && code !== 0;
             setAgentState({ sending: false, waiting: false, activity: rt(failed ? "processingFailed" : "completed") });
             void loadNativeConversations();
+            // 忙时队列接续：回合成功结束 → 按 FIFO/优先条目自动发下一条；失败结束 → 暂停保留，等用户处理。
+            if (failed) {
+                const queue = useAgentStore.getState().messageQueue;
+                if (queue.items.length && !queue.paused && !queue.priorityId) setAgentState({ messageQueue: { ...queue, paused: true } });
+            } else {
+                drainQueueRef.current();
+            }
         });
         source.onerror = () => {
             if (disposed || protocolRejected) return;
@@ -870,6 +889,27 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             message.warning(rt(canvasReferences.length ? "someCanvasReferencesMissing" : "canvasReferencesMissing"));
         }
         const requestPrompt = withCreationModePrefix(promptWithCanvasReferences(promptWithAttachments(text, files), canvasReferences), creationMode);
+        // 忙时排队（仅 native/claude，Codex 路径保持原样）：回合进行中（含等审批/等提问卡，waiting 同为 true）再提交，
+        // 不丢弃也不硬发——把发送要素整份快照进队列（组装好的 requestPrompt、原文、附件、画布引用、技能名，
+        // 以及入队时的运行时与会话 id），清掉草稿，回合结束由 agent_done 触发接续按快照重放。
+        if ((currentState.runtime === "native" || currentState.runtime === "claude") && (currentState.sending || currentState.waiting)) {
+            if (!requestPrompt && !files.length) return;
+            const entry: AgentQueuedMessage = {
+                id: createId(),
+                runtime: currentState.runtime,
+                conversationId: currentState.runtime === "claude" ? claudeConversationIdRef.current : nativeConversationIdRef.current,
+                requestPrompt,
+                rawPrompt: prompt,
+                files,
+                canvasReferences,
+                // 技能名按发送同款口径取入队这一刻的有效值（工作流指定优先于面板选择），并消费工作流指定，
+                // 与真正发送时 sendNativePrompt 的消费语义一致，避免之后一轮直发重复套用。
+                skillName: workflowSkillNameRef.current || selectedSkill?.name || "",
+            };
+            workflowSkillNameRef.current = "";
+            setAgentState({ messageQueue: enqueueQueuedMessage(currentState.messageQueue, entry), prompt: "", attachments: [], canvasReferences: [] });
+            return;
+        }
         if (currentState.runtime === "native") {
             await sendNativePrompt(requestPrompt, prompt, files, canvasReferences);
             return;
@@ -983,14 +1023,16 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     // 内置 Agent 发送路径：不走 Codex 会话状态机，只提交 prompt + 站点模型配置，
     // 回合事件（agent_event / agent_error / agent_done）仍走现有 /events 通道渲染。
-    const sendNativePrompt = async (requestPrompt: string, rawPrompt: string, files: AgentAttachment[], canvasReferences: CanvasResourceReference[]) => {
+    // 返回值：true=本轮已成功提交给服务端；false=没发出去（忙碌/配置缺失/视觉门控取消/提交失败）。
+    // 忙时队列的接续靠这个返回值判定失败回队；其余调用方不关心、照旧忽略。
+    const sendNativePrompt = async (requestPrompt: string, rawPrompt: string, files: AgentAttachment[], canvasReferences: CanvasResourceReference[], skillNameOverride?: string): Promise<boolean> => {
         const currentState = useAgentStore.getState();
-        if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting) return;
+        if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting) return false;
         let resolved = resolveModelRequestConfig(useConfigStore.getState().config, nativeModelValue || useConfigStore.getState().config.textModel);
         if (!resolved.baseUrl.trim() || !resolved.apiKey.trim() || !resolved.model) {
             addMessage({ role: "error", title: rt("nativeConfigMissing"), text: rt("nativeConfigMissingDescription") });
             useConfigStore.getState().openConfigDialog();
-            return;
+            return false;
         }
         const text = rawPrompt.trim();
         // 附件先组装再清草稿：上传文件本身带 dataUrl、不带 nodeId；@提及的图片节点解析出 dataUrl 随附，
@@ -1029,7 +1071,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     onCancel: () => resolveDecision("cancel"),
                 });
             });
-            if (decision !== "switch" || !target) return;
+            if (decision !== "switch" || !target) return false;
             setNativeModelValue(target.value);
             resolved = resolveModelRequestConfig(useConfigStore.getState().config, target.value);
             turnContextLimit = visionSupportSync(target.name, target.vision).contextLimit;
@@ -1037,7 +1079,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             if (!resolved.baseUrl.trim() || !resolved.apiKey.trim() || !resolved.model) {
                 addMessage({ role: "error", title: rt("nativeConfigMissing"), text: rt("nativeConfigMissingDescription") });
                 useConfigStore.getState().openConfigDialog();
-                return;
+                return false;
             }
         }
         const messageId = createId();
@@ -1074,8 +1116,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
         if (!nativeConversationIdRef.current) setNativeConversationId(createId());
         // 工作流指定的技能优先于技能面板选择，消费一次后清空；没指定时沿用面板选择。
-        const skillName = workflowSkillNameRef.current || useAgentSkillStore.getState().selectedSkill?.name;
-        workflowSkillNameRef.current = "";
+        // 队列重放时传 skillNameOverride：以入队快照的技能名为准，不读当前面板选择、也不消费工作流指定。
+        const skillName = skillNameOverride !== undefined ? skillNameOverride || undefined : workflowSkillNameRef.current || useAgentSkillStore.getState().selectedSkill?.name;
+        if (skillNameOverride === undefined) workflowSkillNameRef.current = "";
         // 批 C：带上当前画布项目 id，服务端据此把本轮确认的事实写进该项目的项目记忆；不在画布页时取不到就不带。
         const canvasProjectId = currentState.canvasContext?.snapshot.projectId || "";
         // 回合开始标记：本回合首次画布落地才存撤销快照（撤销粒度 = 整回合）。
@@ -1105,15 +1148,18 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             setAgentState({ activity: rt("sendFailed"), sending: false, waiting: false, messages: removeFailedPending(state.messages), ...restoreDraft });
             addMessage({ threadId: state.activeThreadId, turnId: "", role: "error", title: rt("sendFailed"), text: errorText });
             addEventLog(rt("sendFailed"), error);
+            return false;
         }
+        return true;
     };
 
     // Claude Code 发送路径：与内置同款组装（附件、画布截图、技能），但不带站点渠道配置与项目记忆——
     // 会话由服务端按 conversationId 自动续接，技能没有 skillName 字段、把技能名以文本写进提示词，
     // 截图也不套用站点模型的视觉判定（Claude CLI 自带视觉）。回合事件仍走现有 /events 通道渲染。
-    const sendClaudePrompt = async (requestPrompt: string, rawPrompt: string, files: AgentAttachment[], canvasReferences: CanvasResourceReference[]) => {
+    // 返回值语义与 sendNativePrompt 一致：true=已提交，false=没发出去（供忙时队列接续判定失败回队）。
+    const sendClaudePrompt = async (requestPrompt: string, rawPrompt: string, files: AgentAttachment[], canvasReferences: CanvasResourceReference[], skillNameOverride?: string): Promise<boolean> => {
         const currentState = useAgentStore.getState();
-        if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting) return;
+        if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting) return false;
         const text = rawPrompt.trim();
         // 附件组装与内置路径同款：上传文件带 dataUrl；@提及的图片节点解析出 dataUrl 随附。
         // Claude 契约的附件只有 name/type/dataUrl，不带 nodeId（无附件预落，引用关系靠提示词里的 nodeId 说明）。
@@ -1156,8 +1202,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         if (!claudeConversationIdRef.current) setClaudeConversationId(createId());
         // 工作流指定的技能优先于技能面板选择，消费一次后清空；没指定时沿用面板选择。
         // Claude 没有 skillName 字段：把技能名以文本带入提示词，让模型按该技能的流程执行。
-        const skillName = workflowSkillNameRef.current || useAgentSkillStore.getState().selectedSkill?.name;
-        workflowSkillNameRef.current = "";
+        // 队列重放时传 skillNameOverride：以入队快照为准，不读当前面板选择、也不消费工作流指定。
+        const skillName = skillNameOverride !== undefined ? skillNameOverride : workflowSkillNameRef.current || useAgentSkillStore.getState().selectedSkill?.name;
+        if (skillNameOverride === undefined) workflowSkillNameRef.current = "";
         if (skillName) claudePrompt += `\n请按技能「${skillName}」的流程执行本轮任务。`;
         // 回合开始标记：本回合首次画布落地才存撤销快照（撤销粒度 = 整回合）。
         canvasContextRef.current?.beginAgentTurn();
@@ -1180,7 +1227,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             setAgentState({ activity: rt("sendFailed"), sending: false, waiting: false, messages: removeFailedPending(state.messages), ...restoreDraft });
             addMessage({ threadId: state.activeThreadId, turnId: "", role: "error", title: rt("sendFailed"), text: errorText });
             addEventLog(rt("sendFailed"), error);
+            return false;
         }
+        return true;
     };
 
     // 内置会话回退后的本地截断：删掉第 toTurn 轮的 user 消息及其后所有条目（轮次按 user 消息计数，system 摘要不计）。
@@ -1325,9 +1374,17 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
     };
 
+    // 忙时队列转暂停：用户主动停止、或回合失败收尾时调用；队列保留不自动接续，等用户点「继续发送」。
+    const pauseMessageQueue = () => {
+        const queue = useAgentStore.getState().messageQueue;
+        if (queue.items.length && !queue.paused) setAgentState({ messageQueue: { ...queue, paused: true } });
+    };
+
     // 内置回合的停止：按 conversationId 中断，等待态由 agent_error / agent_done 监听统一收尾。
-    const stopNativeTurn = async () => {
+    // pauseQueue=false 供队列「立即发送」内部停回合用——那次停止不暂停队列，随后要接续优先条目。
+    const stopNativeTurn = async (pauseQueue = true) => {
         if (!connected || (!sending && !waiting)) return;
+        if (pauseQueue) pauseMessageQueue();
         setAgentState({ activity: rt("stopping") });
         try {
             await interruptNativeTurn(endpoint, token, nativeConversationIdRef.current);
@@ -1339,8 +1396,10 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     };
 
     // Claude 回合的停止：按 conversationId 中断（不带 id 时服务端停当前回合），等待态由 agent_error / agent_done 监听统一收尾。
-    const stopClaudeTurn = async () => {
+    // pauseQueue 语义同 stopNativeTurn。
+    const stopClaudeTurn = async (pauseQueue = true) => {
         if (!connected || (!sending && !waiting)) return;
+        if (pauseQueue) pauseMessageQueue();
         setAgentState({ activity: rt("stopping") });
         try {
             await interruptClaudeTurn(endpoint, token, claudeConversationIdRef.current || undefined);
@@ -1349,6 +1408,84 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             setAgentState({ activity: rt("stopFailed") });
             addEventLog(rt("stopFailed"), error);
         }
+    };
+
+    // —— 忙时队列状态机（native/claude）：入队在 sendPrompt，自动接续由 agent_done 监听经 drainQueueRef 触发 ——
+    // 当前上下文（与入队快照核对用）：运行时 + 该运行时当前会话 id。
+    const queueContext = (): AgentQueueContext => {
+        const state = useAgentStore.getState();
+        return { runtime: state.runtime, conversationId: state.runtime === "claude" ? claudeConversationIdRef.current : nativeConversationIdRef.current };
+    };
+
+    // 接续一条：先按 planQueueDrain 决策（空/忙/暂停/上下文已变都不发），通过才出队并按快照重放发送。
+    // 发送没成功（发送函数返回 false）→ 条目回队首标错并暂停，留在队列里让用户删或重试，不静默吞；
+    // 但上下文已经不是入队那个（期间新对话/换会话）时不复活条目，发送函数自己的失败提示已经够了。
+    const drainQueue = async () => {
+        if (queueDrainingRef.current) return;
+        const state = useAgentStore.getState();
+        const plan = planQueueDrain(state.messageQueue, queueContext(), state.sending || state.waiting);
+        if (plan.action === "blocked") {
+            if (plan.reason === "context" && !state.messageQueue.contextChanged) setAgentState({ messageQueue: { ...state.messageQueue, contextChanged: true } });
+            return;
+        }
+        const entry = plan.entry;
+        const taken = takeQueuedMessage(state.messageQueue, entry.id);
+        if (!taken.entry) return;
+        queueDrainingRef.current = true;
+        setAgentState({ messageQueue: { ...taken.queue, contextChanged: false } });
+        try {
+            const sent = entry.runtime === "claude"
+                ? await sendClaudePrompt(entry.requestPrompt, entry.rawPrompt, entry.files, entry.canvasReferences, entry.skillName)
+                : await sendNativePrompt(entry.requestPrompt, entry.rawPrompt, entry.files, entry.canvasReferences, entry.skillName);
+            if (!sent) {
+                const current = useAgentStore.getState();
+                const context = queueContext();
+                if (context.runtime === entry.runtime && context.conversationId === entry.conversationId) {
+                    // 发送函数的失败收尾会把草稿原样恢复进输入框；条目既然回了队列，输入框这份就是重复的，清掉。
+                    const draftRestored = current.prompt === entry.rawPrompt && current.attachments === entry.files && current.canvasReferences === entry.canvasReferences;
+                    setAgentState({ messageQueue: markQueuedMessageFailed(current.messageQueue, entry, rt("sendFailed")), ...(draftRestored ? { prompt: "", attachments: [], canvasReferences: [] } : {}) });
+                }
+            }
+        } finally {
+            queueDrainingRef.current = false;
+        }
+    };
+
+    // SSE 监听在组件前部注册，接续逻辑在后部定义：每轮渲染把最新 drainQueue 同步进 ref 供监听调用。
+    useEffect(() => {
+        drainQueueRef.current = () => void drainQueue();
+    });
+
+    // 「继续发送」：解除暂停后立刻尝试接续（上下文仍不对齐时 drain 会再次拦下并标 contextChanged）。
+    const resumeQueue = () => {
+        const queue = useAgentStore.getState().messageQueue;
+        if (!queue.items.length) return;
+        setAgentState({ messageQueue: { ...queue, paused: false } });
+        void drainQueue();
+    };
+
+    // 「立即发送」：把这条设为优先条目并解除暂停；当前有回合在跑时先停它（不暂停队列），
+    // 回合结束的 agent_done 会触发接续并优先发这条，其余条目保留原顺序。
+    // 运行时与入队时不一致的条目不发（发给别的运行时没有意义），只标上下文已变提示用户处理。
+    const sendQueuedNow = (id: string) => {
+        const state = useAgentStore.getState();
+        const entry = state.messageQueue.items.find((item) => item.id === id);
+        if (!entry) return;
+        if (entry.runtime !== state.runtime) {
+            setAgentState({ messageQueue: { ...state.messageQueue, contextChanged: true } });
+            return;
+        }
+        setAgentState({ messageQueue: { ...state.messageQueue, paused: false, priorityId: id, contextChanged: false } });
+        if (state.sending || state.waiting) {
+            if (entry.runtime === "native") void stopNativeTurn(false);
+            else void stopClaudeTurn(false);
+        } else {
+            void drainQueue();
+        }
+    };
+
+    const removeQueuedEntry = (id: string) => {
+        setAgentState({ messageQueue: removeQueuedMessage(useAgentStore.getState().messageQueue, id) });
     };
 
     // 一句话工作流入口：切到内置运行时与工作流的创作模式，指定下一轮内置发送的技能，并把开场白预填进输入框（不自动发送，用户可改后再发）。
@@ -1657,6 +1794,15 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         if (urlAgentAutoConnect && confirmTools) setAgentState({ confirmTools: false });
     }, [confirmTools, setAgentState, urlAgentAutoConnect]);
 
+    // 切换运行时直接清空忙时队列（不弹确认框）：队列条目绑定入队时的运行时与会话，换了运行时无法重放；
+    // 一句话工作流切到内置运行时同理。清空是刻意的轻处理——队列区本就可见，用户切走即视为放弃未发条目。
+    const prevRuntimeRef = useRef(runtime);
+    useEffect(() => {
+        if (prevRuntimeRef.current === runtime) return;
+        prevRuntimeRef.current = runtime;
+        setAgentState({ messageQueue: emptyAgentMessageQueue() });
+    }, [runtime, setAgentState]);
+
     useEffect(() => {
         if ((!autoConnect && !urlAgentAutoConnect) || autoConnectRef.current || enabled || connected) return;
         autoConnectRef.current = true;
@@ -1687,6 +1833,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             fragmentBootstrap: false,
             pendingTool: null,
             pendingApprovals: [],
+            // 新对话/清会话即换上下文：忙时队列绑定旧会话，一并清空（不保留到新会话自动发）。
+            messageQueue: emptyAgentMessageQueue(),
             conversation: { revision: 0, conversationId: "", threadId: "", status: "idle", mcpStatuses: {} },
             bootstrapStatus: null,
             mcpStartupStatuses: {},
@@ -2174,6 +2322,47 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                                     {t("agent.nativeModel.switchTo", { model: firstVisionModelOption.name })}
                                 </button>
                             ) : null}
+                        </div>
+                    ) : null}
+                    {messageQueue.items.length ? (
+                        <div className="mx-3 mb-1.5 rounded-xl border px-2.5 py-2" style={{ borderColor: theme.node.stroke }}>
+                            <div className="flex items-center gap-2 text-[11px]" style={{ color: theme.node.muted }}>
+                                <span className="font-medium" style={{ color: theme.node.text }}>{rt("queueTitle", { count: messageQueue.items.length })}</span>
+                                {messageQueue.contextChanged ? (
+                                    <span className="min-w-0 flex-1 leading-4">{rt("queueContextChanged")}</span>
+                                ) : messageQueue.paused ? (
+                                    <>
+                                        <span>{rt("queuePaused")}</span>
+                                        <button type="button" className="ml-auto flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 transition hover:bg-black/5 dark:hover:bg-white/10" style={{ borderColor: theme.node.stroke, color: theme.node.text }} onClick={resumeQueue}>
+                                            <Play className="size-3" />
+                                            {rt("queueResume")}
+                                        </button>
+                                    </>
+                                ) : (
+                                    <span>{rt("queueWaiting")}</span>
+                                )}
+                            </div>
+                            <div className="mt-1.5 flex flex-col gap-1">
+                                {messageQueue.items.map((entry) => (
+                                    <div key={entry.id} className="flex items-center gap-1.5 text-xs">
+                                        <span className="min-w-0 flex-1 truncate" style={{ color: theme.node.text }} title={entry.rawPrompt}>
+                                            {compactText(entry.rawPrompt.trim()) || (entry.files.length ? rt("attachmentCount", { count: entry.files.length }) : entry.canvasReferences.length ? rt("canvasReferenceCount", { count: entry.canvasReferences.length }) : rt("attachmentsOnly"))}
+                                        </span>
+                                        {entry.failed ? (
+                                            <span className="flex shrink-0 items-center gap-0.5 text-[11px]" style={{ color: theme.node.muted }}>
+                                                <TriangleAlert className="size-3" />
+                                                {rt("sendFailed")}
+                                            </span>
+                                        ) : null}
+                                        <button type="button" className="shrink-0 rounded-full px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} onClick={() => sendQueuedNow(entry.id)}>
+                                            {rt("queueSendNow")}
+                                        </button>
+                                        <button type="button" className="flex size-5 shrink-0 items-center justify-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.muted }} aria-label={rt("queueRemove")} onClick={() => removeQueuedEntry(entry.id)}>
+                                            <X className="size-3" />
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
                         </div>
                     ) : null}
                     <AgentChatComposer

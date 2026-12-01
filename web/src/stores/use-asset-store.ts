@@ -6,11 +6,26 @@ import { localForageStorage } from "@/lib/localforage-storage";
 import { cleanupUnusedImages, ensureImagePreview, previewUrlFor, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { cleanupUnusedMedia, resolveMediaUrl } from "@/services/file-storage";
 
-export type AssetKind = "text" | "image" | "video";
+export type AssetKind = "text" | "image" | "video" | "audio";
 export type TextAsset = AssetBase<"text"> & { data: { content: string } };
 export type ImageAsset = AssetBase<"image"> & { data: { dataUrl: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string } };
 export type VideoAsset = AssetBase<"video"> & { data: { url: string; storageKey?: string; width: number; height: number; bytes: number; mimeType: string } };
-export type Asset = TextAsset | ImageAsset | VideoAsset;
+export type AudioAsset = AssetBase<"audio"> & { data: { url: string; storageKey?: string; bytes: number; mimeType: string; durationMs?: number } };
+export type Asset = TextAsset | ImageAsset | VideoAsset | AudioAsset;
+
+export type NewAsset = Omit<Asset, "id" | "createdAt" | "updatedAt">;
+
+// Duplicate detection is deliberately strict: same kind plus an identical storageKey
+// (media) or identical text content. The same file re-uploaded under a new storageKey,
+// or the same content saved under a different title, is NOT treated as a duplicate.
+export function findDuplicateAsset(assets: Asset[], candidate: NewAsset): Asset | undefined {
+    const candidateData = candidate.data as { content?: string; storageKey?: string };
+    return assets.find((asset) => {
+        if (asset.kind !== candidate.kind) return false;
+        if (candidate.kind === "text") return Boolean(candidateData.content) && (asset as TextAsset).data.content === candidateData.content;
+        return Boolean(candidateData.storageKey) && (asset.data as { storageKey?: string }).storageKey === candidateData.storageKey;
+    });
+}
 
 type AssetBase<T extends AssetKind> = {
     id: string;
@@ -52,6 +67,7 @@ const assetStorage: PersistStorage<AssetStore> = {
         parsed.state.assets = await Promise.all(
             parsed.state.assets.map(async (asset) => {
                 if (asset.kind === "video" && asset.data.storageKey) return { ...asset, data: { ...asset.data, url: await resolveMediaUrl(asset.data.storageKey, asset.data.url) } };
+                if (asset.kind === "audio" && asset.data.storageKey) return { ...asset, data: { ...asset.data, url: await resolveMediaUrl(asset.data.storageKey, asset.data.url) } };
                 if (asset.kind !== "image") return asset;
                 if (asset.data.storageKey) {
                     void ensureImagePreview(asset.data.storageKey);
@@ -78,6 +94,8 @@ export const useAssetStore = create<AssetStore>()(
             hydrated: false,
             assets: [],
             addAsset: (asset) => {
+                const existing = findDuplicateAsset(get().assets, asset as NewAsset);
+                if (existing) return existing.id;
                 const now = new Date().toISOString();
                 const id = nanoid();
                 set((state) => ({ assets: [{ ...asset, id, createdAt: now, updatedAt: now } as Asset, ...state.assets] }));

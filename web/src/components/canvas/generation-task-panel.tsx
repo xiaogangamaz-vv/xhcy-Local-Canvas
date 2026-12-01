@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
-import { AudioLines, ChevronDown, ChevronUp, Crosshair, FileText, Image as ImageIcon, ListTodo, LoaderCircle, RotateCcw, TriangleAlert, Video as VideoIcon, X } from "lucide-react";
+import { AudioLines, ChevronDown, ChevronUp, Crosshair, FileText, Image as ImageIcon, ListTodo, LoaderCircle, RotateCcw, Trash2, TriangleAlert, Video as VideoIcon, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { getGenerationControls } from "@/lib/canvas/generation-controls";
-import { useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
+import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { isGenerationTaskTerminal, useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 const RECENT_WINDOW_MS = 60 * 60 * 1000;
+// The history section renders at most this many finished tasks; the panel says so in plain text.
+const HISTORY_LIMIT = 100;
+
+type HistoryFilter = "all" | "succeeded" | "failed";
 const ERROR_COLOR = "#ef4444";
 const WARNING_COLOR = "#d97706";
 
@@ -23,9 +28,13 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const tasks = useGenerationTaskStore((state) => state.tasks);
+    const clearFinished = useGenerationTaskStore((state) => state.clearFinished);
+    const projects = useCanvasStore((state) => state.projects);
     const [collapsed, setCollapsed] = useState(false);
+    const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
     const [now, setNow] = useState(() => Date.now());
 
+    const projectNames = useMemo(() => new Map(projects.map((project) => [project.id, project.title])), [projects]);
     const active = useMemo(() => tasks.filter((task) => task.status === "queued" || task.status === "running").sort((a, b) => a.createdAt.localeCompare(b.createdAt)), [tasks]);
     const recentProblems = useMemo(
         () =>
@@ -34,13 +43,23 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
                 .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
         [tasks, now],
     );
-    const visible = active.length > 0 || recentProblems.length > 0;
+    // Finished tasks already surfaced as recent problems are not repeated in history.
+    const history = useMemo(() => {
+        const problemIds = new Set(recentProblems.map((task) => task.id));
+        return tasks
+            .filter((task) => isGenerationTaskTerminal(task.status) && !problemIds.has(task.id))
+            .filter((task) => historyFilter === "all" || task.status === historyFilter)
+            .sort((a, b) => (b.finishedAt || b.updatedAt).localeCompare(a.finishedAt || a.updatedAt));
+    }, [tasks, recentProblems, historyFilter]);
+    const visibleHistory = useMemo(() => history.slice(0, HISTORY_LIMIT), [history]);
+    const hasFinished = useMemo(() => tasks.some((task) => isGenerationTaskTerminal(task.status)), [tasks]);
+    const visible = active.length > 0 || recentProblems.length > 0 || hasFinished;
 
     useEffect(() => {
-        if (!visible) return;
+        if (!active.length && !recentProblems.length) return;
         const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
-    }, [visible]);
+    }, [active.length, recentProblems.length]);
 
     if (!visible) return null;
 
@@ -90,14 +109,53 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
             </div>
             <div className="max-h-[min(420px,55vh)] overflow-y-auto">
                 {[...active, ...recentProblems].map((task, index) => (
-                    <TaskRow key={task.id} task={task} now={now} controls={controls} onFocusNode={onFocusNode} theme={theme} first={index === 0} />
+                    <TaskRow key={task.id} task={task} now={now} controls={controls} onFocusNode={onFocusNode} theme={theme} first={index === 0} projectName={task.projectId ? projectNames.get(task.projectId) || task.projectId.slice(0, 8) : undefined} />
                 ))}
+                {hasFinished ? (
+                    <div style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
+                        <div className="flex items-center justify-between px-3 pb-1 pt-2.5">
+                            <span className="text-xs font-medium" style={{ color: theme.node.text }}>
+                                {t("canvas.generationTask.history")}
+                            </span>
+                            <button type="button" className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={clearFinished}>
+                                <Trash2 className="size-3.5" />
+                                {t("canvas.generationTask.clearFinished")}
+                            </button>
+                        </div>
+                        <div className="flex items-center gap-1 px-3 pb-1">
+                            {(["all", "succeeded", "failed"] as HistoryFilter[]).map((filter) => (
+                                <button
+                                    key={filter}
+                                    type="button"
+                                    className="rounded-md px-2 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                                    style={historyFilter === filter ? { background: theme.toolbar.activeBg, color: theme.node.text } : { color: theme.node.muted }}
+                                    onClick={() => setHistoryFilter(filter)}
+                                >
+                                    {t(`canvas.generationTask.filter.${filter}`)}
+                                </button>
+                            ))}
+                            {history.length > HISTORY_LIMIT ? (
+                                <span className="ml-auto text-[11px]" style={{ color: theme.node.muted }}>
+                                    {t("canvas.generationTask.historyLimit", { count: HISTORY_LIMIT })}
+                                </span>
+                            ) : null}
+                        </div>
+                        {visibleHistory.map((task) => (
+                            <TaskRow key={task.id} task={task} now={now} controls={controls} onFocusNode={onFocusNode} theme={theme} first={false} projectName={task.projectId ? projectNames.get(task.projectId) || task.projectId.slice(0, 8) : undefined} />
+                        ))}
+                        {!visibleHistory.length ? (
+                            <div className="px-3 py-2 text-[11px]" style={{ color: theme.node.muted }}>
+                                {t("canvas.generationTask.historyEmpty")}
+                            </div>
+                        ) : null}
+                    </div>
+                ) : null}
             </div>
         </div>
     );
 }
 
-function TaskRow({ task, now, controls, onFocusNode, theme, first }: { task: GenerationTaskRecord; now: number; controls: GenerationControls | null; onFocusNode?: (nodeId: string) => void; theme: CanvasTheme; first: boolean }) {
+function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }: { task: GenerationTaskRecord; now: number; controls: GenerationControls | null; onFocusNode?: (nodeId: string) => void; theme: CanvasTheme; first: boolean; projectName?: string }) {
     const { t } = useTranslation();
     const KindIcon = KIND_ICONS[task.kind];
     const title = task.promptSummary || task.model || t(`canvas.nodeTypes.${task.kind}`);
@@ -123,8 +181,10 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first }: { task: Gen
                     <div className="mt-0.5 text-[11px] leading-4" style={{ color: theme.node.muted }}>
                         {task.status === "queued" ? t("canvas.generationTask.statusQueued") : null}
                         {task.status === "running" ? `${t("canvas.generationTask.statusRunning")} · ${elapsed}` : null}
+                        {task.status === "succeeded" ? t("canvas.generationTask.statusSucceeded") : null}
                         {task.status === "failed" ? t("canvas.generationTask.statusFailed") : null}
                         {task.status === "cancelled" ? t("canvas.generationTask.statusCancelled") : null}
+                        {projectName ? ` · ${projectName}` : null}
                     </div>
                 )}
                 {task.status === "failed" && task.error ? (

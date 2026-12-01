@@ -2,6 +2,7 @@ import type { NavigateFunction } from "react-router-dom";
 
 import i18n from "@/i18n";
 import { fetchPrompts } from "@/services/api/prompts";
+import { uploadMediaFile } from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
 import { imageAspectOptions, imageQualityOptions, imageScaleOptions } from "@/components/image-settings-panel";
 import { videoResolutionOptions, videoSecondsRange, videoSizeOptions } from "@/components/video-settings-panel";
@@ -296,7 +297,7 @@ async function searchPrompts(input: SiteToolInput) {
 function listAssets(input: SiteToolInput) {
     const { assets, hydrated } = useAssetStore.getState();
     if (!hydrated) throw new Error(siteText("assetsLoading"));
-    const kind = input.kind === "text" || input.kind === "image" || input.kind === "video" ? input.kind : "all";
+    const kind = input.kind === "text" || input.kind === "image" || input.kind === "video" || input.kind === "audio" ? input.kind : "all";
     const keyword = String(input.keyword || "").trim().toLowerCase();
     const filtered = assets.filter((asset) => {
         if (kind !== "all" && asset.kind !== kind) return false;
@@ -344,6 +345,19 @@ async function addAsset(input: SiteToolInput) {
         }
         const id = store.addAsset({ kind: "image", title, coverUrl: stored.url, tags, source, note, data: { dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType } });
         return { ok: true, id, kind: "image" };
+    }
+    if (kind === "audio") {
+        // The assets_add schema has no audio-specific URL field; the audio file URL arrives in imageUrl.
+        const audioUrl = String(input.imageUrl || "").trim();
+        if (!audioUrl) throw new Error(siteText("audioUrlRequired"));
+        let stored;
+        try {
+            stored = await uploadMediaFile(audioUrl, "audio");
+        } catch {
+            throw new Error(siteText("audioReadFailed"));
+        }
+        const id = store.addAsset({ kind: "audio", title, coverUrl: "", tags, source, note, data: { url: stored.url, storageKey: stored.storageKey, bytes: stored.bytes, mimeType: stored.mimeType, durationMs: stored.durationMs } });
+        return { ok: true, id, kind: "audio" };
     }
     throw new Error(siteText("assetKindUnsupported"));
 }

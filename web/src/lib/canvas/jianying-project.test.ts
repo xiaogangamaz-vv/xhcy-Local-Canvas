@@ -77,3 +77,66 @@ describe("buildJianyingProject", () => {
         expect(skipped).toEqual([{ nodeId: "a", title: "镜01", reason: "缺少时长或尺寸" }]);
     });
 });
+
+function imageNode(id: string, title: string, x: number, y: number, metadata: CanvasNodeData["metadata"] = {}): CanvasNodeData {
+    return { id, type: CanvasNodeType.Image, title, position: { x, y }, width: 420, height: 236, metadata };
+}
+
+function audioNode(id: string, title: string, x: number, y: number, metadata: CanvasNodeData["metadata"] = {}): CanvasNodeData {
+    return { id, type: CanvasNodeType.Audio, title, position: { x, y }, width: 420, height: 120, metadata };
+}
+
+describe("orderCanvasNodesForExport with mixed media kinds", () => {
+    test("connection chain orders video, image and audio nodes together", () => {
+        const nodes = [imageNode("a", "镜03", 0, 0), videoNode("b", "镜01", 500, 0), audioNode("c", "镜02", 1000, 0)];
+        const ordered = orderCanvasNodesForExport(nodes, [connection("a", "b"), connection("b", "c")]);
+        expect(ids(ordered)).toEqual(["a", "b", "c"]);
+    });
+});
+
+describe("buildJianyingProject with images and audio", () => {
+    test("images join the main sequence as photo clips with the default duration, audio forms its own sequence", async () => {
+        const nodes = [
+            videoNode("v", "镜02", 500, 0, { storageKey: "video:v", durationMs: 6000, naturalWidth: 1920, naturalHeight: 1080 }),
+            imageNode("p", "镜01", 0, 0, { storageKey: "image:p", naturalWidth: 1024, naturalHeight: 768 }),
+            audioNode("a", "旁白", 1000, 0, { storageKey: "audio:a", durationMs: 12500 }),
+        ];
+        const { project, skipped } = await buildJianyingProject(nodes, [], "短片");
+        expect(skipped).toEqual([]);
+        // 主序列按定序混排：图片（镜01）在前、视频（镜02）在后；图片时长取默认 3 秒。
+        expect(project.clips.map((clip) => clip.nodeId)).toEqual(["p", "v"]);
+        expect(project.clips[0]).toEqual({ nodeId: "p", title: "镜01", storageKey: "image:p", durationSec: 3, width: 1024, height: 768, kind: "photo" });
+        expect(project.durationSec).toBe(9);
+        expect(project.width).toBe(1920);
+        expect(project.height).toBe(1080);
+        expect(project.audioClips).toEqual([{ nodeId: "a", title: "旁白", storageKey: "audio:a", durationSec: 12.5, width: 0, height: 0, kind: "audio" }]);
+    });
+
+    test("image clips take the primary image entry's storage key and size", async () => {
+        const nodes = [
+            imageNode("p", "定妆图", 0, 0, {
+                images: [{ id: "i1", status: "success", content: "", storageKey: "image:main", naturalWidth: 800, naturalHeight: 600, bytes: 10, mimeType: "image/png" }],
+                primaryImageId: "i1",
+            }),
+        ];
+        const { project, skipped } = await buildJianyingProject(nodes, [], "短片");
+        expect(skipped).toEqual([]);
+        expect(project.clips[0].storageKey).toBe("image:main");
+        expect(project.clips[0].width).toBe(800);
+        expect(project.clips[0].height).toBe(600);
+    });
+
+    test("images whose size cannot be determined are skipped", async () => {
+        const nodes = [imageNode("p", "镜01", 0, 0, { storageKey: "image:missing" })];
+        const { project, skipped } = await buildJianyingProject(nodes, [], "短片");
+        expect(project.clips).toEqual([]);
+        expect(skipped).toEqual([{ nodeId: "p", title: "镜01", reason: "缺少图片尺寸" }]);
+    });
+
+    test("audio whose duration cannot be determined is skipped instead of assuming one", async () => {
+        const nodes = [audioNode("a", "旁白", 0, 0, { storageKey: "audio:missing" })];
+        const { project, skipped } = await buildJianyingProject(nodes, [], "短片");
+        expect(project.audioClips).toEqual([]);
+        expect(skipped).toEqual([{ nodeId: "a", title: "旁白", reason: "缺少时长" }]);
+    });
+});

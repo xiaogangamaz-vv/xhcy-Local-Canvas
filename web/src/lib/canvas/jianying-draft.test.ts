@@ -86,3 +86,78 @@ describe("buildJianyingDraftFiles", () => {
         ]);
     });
 });
+
+const mixedProject: JianyingProject = {
+    name: "混合工程",
+    fps: 30,
+    width: 1920,
+    height: 1080,
+    durationSec: 7,
+    clips: [
+        { nodeId: "v1", title: "镜一", storageKey: "video:aaa", durationSec: 4, width: 1920, height: 1080 },
+        { nodeId: "p1", title: "定格图", storageKey: "image:bbb", durationSec: 3, width: 1024, height: 768, kind: "photo" },
+    ],
+    audioClips: [{ nodeId: "a1", title: "旁白", storageKey: "audio:ccc", durationSec: 12, width: 0, height: 0, kind: "audio" }],
+};
+const mixedPaths = ["Resources/01-镜一-abc123.mp4", "Resources/02-定格图-def456.png", "Resources/03-旁白-789abc.mp3"];
+
+function mixedFileByName(name: string) {
+    const file = buildJianyingDraftFiles(mixedProject, mixedPaths).find((item) => item.name === name);
+    if (!file) throw new Error(`missing ${name}`);
+    return file.content;
+}
+
+describe("buildJianyingDraftFiles with photo and audio clips", () => {
+    test("photo clips become photo materials on the video track, laid after the video clip", () => {
+        const draft = JSON.parse(mixedFileByName("draft_content.json"));
+        expect(draft.materials.videos.length).toBe(2);
+        expect(draft.materials.videos[0].type).toBe("video");
+        expect(draft.materials.videos[1].type).toBe("photo");
+        expect(draft.materials.videos[1].path).toBe(mixedPaths[1]);
+        expect(draft.materials.videos[1].duration).toBe(3_000_000);
+        const segments = draft.tracks[0].segments;
+        expect(segments.length).toBe(2);
+        expect(segments[1].target_timerange).toEqual({ start: 4_000_000, duration: 3_000_000 });
+        expect(segments[1].material_id).toBe(draft.materials.videos[1].id);
+    });
+
+    test("audio clips become extract_music materials and a second track laid from zero", () => {
+        const draft = JSON.parse(mixedFileByName("draft_content.json"));
+        expect(draft.materials.audios.length).toBe(1);
+        const audio = draft.materials.audios[0];
+        expect(audio.type).toBe("extract_music");
+        expect(audio.name).toBe("旁白");
+        expect(audio.path).toBe(mixedPaths[2]);
+        expect(audio.duration).toBe(12_000_000);
+        expect(audio.check_flag).toBe(1);
+        expect(audio.local_material_id).toBe(audio.id);
+        expect(audio.music_id).toBe(audio.id);
+        expect(draft.tracks.length).toBe(2);
+        expect(draft.tracks[1].type).toBe("audio");
+        const segments = draft.tracks[1].segments;
+        expect(segments.length).toBe(1);
+        expect(segments[0].target_timerange).toEqual({ start: 0, duration: 12_000_000 });
+        expect(segments[0].source_timerange).toEqual({ start: 0, duration: 12_000_000 });
+        expect(segments[0].material_id).toBe(audio.id);
+        expect(segments[0].clip).toBeNull();
+        // 草稿总时长取主序列（7s）与音频序列（12s）的较大值
+        expect(draft.duration).toBe(12_000_000);
+    });
+
+    test("meta lists all three kinds in the local group with matching paths", () => {
+        const meta = JSON.parse(mixedFileByName("draft_meta_info.json"));
+        expect(meta.tm_duration).toBe(12_000_000);
+        const localGroup = meta.draft_materials.find((group: { type: number }) => group.type === 0);
+        expect(localGroup.value.map((entry: { metetype: string }) => entry.metetype)).toEqual(["video", "photo", "music"]);
+        expect(localGroup.value.map((entry: { file_Path: string }) => entry.file_Path)).toEqual(mixedPaths);
+    });
+
+    test("manifest records the kind of every packed asset", () => {
+        const manifest = JSON.parse(mixedFileByName("asset_manifest.json"));
+        expect(manifest.assets).toEqual([
+            { index: 0, type: "video", name: "镜一", nodeId: "v1", packedPath: mixedPaths[0] },
+            { index: 1, type: "photo", name: "定格图", nodeId: "p1", packedPath: mixedPaths[1] },
+            { index: 2, type: "audio", name: "旁白", nodeId: "a1", packedPath: mixedPaths[2] },
+        ]);
+    });
+});
