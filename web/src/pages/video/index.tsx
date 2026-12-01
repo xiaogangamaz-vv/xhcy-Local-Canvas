@@ -11,6 +11,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { acquireGenerationSlot, releaseGenerationSlot } from "@/lib/canvas/generation-scheduler";
 import { clampVideoSeconds } from "@/lib/media-size";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { deleteStoredMedia, resolveMediaUrl } from "@/services/file-storage";
@@ -176,6 +177,17 @@ export default function VideoPage() {
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", error: t("videoWorkbench.invalidParams") });
             return;
         }
+        // Agent-dispatched runs join the global generation queue: the task stays "queued" until
+        // the scheduler grants a slot (which also flips it to "running"). Manual runs carry no
+        // task record and keep the page's own single-run serialization.
+        if (agentTaskId) {
+            try {
+                await acquireGenerationSlot(agentTaskId);
+            } catch {
+                // Cancelled while queued; the scheduler already marked the task cancelled.
+                return;
+            }
+        }
         setElapsedMs(0);
         setRunning(true);
         if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
@@ -195,6 +207,7 @@ export default function VideoPage() {
             await saveLog(buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, durationMs: performance.now() - batchStartedAt, status: "failed", error: errorMessage }));
             message.error(errorMessage);
             setRunning(false);
+            if (agentTaskId) releaseGenerationSlot(agentTaskId);
         }
     };
 
@@ -351,6 +364,9 @@ export default function VideoPage() {
                 setRunning(false);
                 setStartedAt(0);
             }
+            // Only the invocation dispatched from generate() carries a scheduler slot; resumed
+            // pending logs (adoption of an already-submitted task) never acquired one.
+            if (agentTaskId) releaseGenerationSlot(agentTaskId);
         }
     };
 

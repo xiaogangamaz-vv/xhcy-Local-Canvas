@@ -27,6 +27,18 @@ export type StoryboardMirror = {
 
 export type StoryboardStageProgress = { step: number; total: number; ready: number; done: boolean };
 
+/**
+ * 可由用户确认/撤销的 Step：只有 1（剧本）、3（分镜表）、5（交付）的派生完成度读 confirmedSteps，
+ * 0/2/4 纯按产物现状派生，确认位写了也不算数，UI 不要给这三步放确认按钮。
+ */
+export const STORYBOARD_CONFIRMABLE_STEPS: readonly number[] = [1, 3, 5];
+
+export type StoryboardStageView = StoryboardStageProgress & {
+    /** 该 Step 的确认位当前是否已置位（仅 confirmable 的 Step 有意义）。 */
+    confirmed: boolean;
+    confirmable: boolean;
+};
+
 const SHOT_STATES: StoryboardShotState[] = ["draft", "ready", "generating", "image_done", "video_done", "failed"];
 
 /**
@@ -99,4 +111,62 @@ export function validateStoryboardMirror(value: unknown): StoryboardMirror | nul
     const step = typeof raw.step === "number" && Number.isFinite(raw.step) ? Math.min(5, Math.max(0, Math.round(raw.step))) : 0;
     const confirmedSteps = [...new Set((Array.isArray(raw.confirmedSteps) ? raw.confirmedSteps : []).filter((s): s is number => typeof s === "number" && Number.isInteger(s) && s >= 0 && s <= 5))].sort((a, b) => a - b);
     return { version: 1, step, confirmedSteps, shots };
+}
+
+/** 某个 Step 的确认位是否已置位；脏数据只降级为未确认，不抛错。 */
+export function isStoryboardStepConfirmed(mirror: StoryboardMirror, step: number): boolean {
+    return Array.isArray(mirror?.confirmedSteps) && mirror.confirmedSteps.includes(step);
+}
+
+/**
+ * confirmedSteps 的唯一写入 API（用户确认事件专用，Agent 不得调用）：
+ * 置位/撤销某个 Step 的确认，返回归一后的新镜像——结果必过 validateStoryboardMirror，
+ * 与落盘口径一致（只保留 0-5 整数、去重、升序）。step 非法或确认位无变化时原样返回入参（同引用，调用方可据此跳过写回）。
+ */
+export function setStoryboardStepConfirmed(mirror: StoryboardMirror, step: number, confirmed: boolean): StoryboardMirror {
+    if (!mirror || !Number.isInteger(step) || step < 0 || step > 5) return mirror;
+    if (isStoryboardStepConfirmed(mirror, step) === confirmed) return mirror;
+    const next = confirmed ? [...(Array.isArray(mirror.confirmedSteps) ? mirror.confirmedSteps : []), step] : mirror.confirmedSteps.filter((s) => s !== step);
+    return validateStoryboardMirror({ ...mirror, confirmedSteps: next }) ?? mirror;
+}
+
+/** 面板用的阶段视图：派生进度 + 确认位 + 是否可确认，一次算齐，组件只渲染不判断。 */
+export function deriveStoryboardStageViews(mirror: StoryboardMirror, nodeExists: (id: string) => boolean): StoryboardStageView[] {
+    return deriveStoryboardStages(mirror, nodeExists).map((stage) => ({
+        ...stage,
+        confirmed: isStoryboardStepConfirmed(mirror, stage.step),
+        confirmable: STORYBOARD_CONFIRMABLE_STEPS.includes(stage.step),
+    }));
+}
+
+/** 读节点上的镜像：metadata.storyboard 校验不过（缺失/版本不对/结构坏）返回 null，读取方据此当作无分镜节点。 */
+export function readNodeStoryboardMirror(node: { metadata?: { storyboard?: unknown } | null } | null | undefined): StoryboardMirror | null {
+    return validateStoryboardMirror(node?.metadata?.storyboard);
+}
+
+/** 从节点列表里挑出带有效镜像的分镜表节点（通常只有一个；多个时全返回，顺序同节点列表）。 */
+export function findStoryboardMirrorNodes<N extends { metadata?: { storyboard?: unknown } | null }>(nodes: readonly N[]): { node: N; mirror: StoryboardMirror }[] {
+    const found: { node: N; mirror: StoryboardMirror }[] = [];
+    for (const node of nodes || []) {
+        const mirror = readNodeStoryboardMirror(node);
+        if (mirror) found.push({ node, mirror });
+    }
+    return found;
+}
+
+/**
+ * 镜像回写：把某个分镜表节点的确认位变更写回节点列表，返回新数组（只替换目标节点，其余节点同引用，
+ * 目标节点的其它 metadata 字段原样保留）。节点不存在、镜像无效或确认位无变化时原样返回入参数组（同引用）。
+ */
+export function applyStoryboardStepConfirmation<N extends { id: string; metadata?: { storyboard?: unknown } | null }>(nodes: readonly N[], nodeId: string, step: number, confirmed: boolean): N[] {
+    const index = (nodes || []).findIndex((node) => node?.id === nodeId);
+    if (index < 0) return nodes as N[];
+    const node = nodes[index];
+    const mirror = readNodeStoryboardMirror(node);
+    if (!mirror) return nodes as N[];
+    const next = setStoryboardStepConfirmed(mirror, step, confirmed);
+    if (next === mirror) return nodes as N[];
+    const copy = [...nodes];
+    copy[index] = { ...node, metadata: { ...node.metadata, storyboard: next } };
+    return copy;
 }

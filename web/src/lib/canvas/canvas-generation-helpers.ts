@@ -2,13 +2,33 @@ import { defaultConfig, resolveModelForCapability, type AiConfig } from "@/store
 import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import i18n from "@/i18n";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { resolveMediaUrl } from "@/services/file-storage";
-import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
+import { resolveMediaUrl, type UploadedFile } from "@/services/file-storage";
+import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
+import { imageMetadata, referenceUrl, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import type { ReferenceImage } from "@/types/image";
 import { CanvasNodeType, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
+
+export const NODE_STATUS_IDLE = "idle" as const;
+export const NODE_STATUS_LOADING = "loading" as const;
+export const NODE_STATUS_SUCCESS = "success" as const;
+export const NODE_STATUS_ERROR = "error" as const;
+
+export const VIDEO_NODE_MAX_WIDTH = 420;
+export const VIDEO_NODE_MAX_HEIGHT = 420;
+
+export function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: CanvasNodeData["metadata"] = {}): CanvasNodeData {
+    const videoSize = fitNodeSize(video.width || item.width, video.height || item.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+    return {
+        ...item,
+        width: videoSize.width,
+        height: videoSize.height,
+        position: { x: item.position.x + item.width / 2 - videoSize.width / 2, y: item.position.y + item.height / 2 - videoSize.height / 2 },
+        metadata: { ...item.metadata, ...videoMetadata(video), ...extra },
+    };
+}
 
 export function imageExtension(dataUrl: string) {
     return dataUrl.match(/^data:image[/]([^;]+)/)?.[1] || dataUrl.match(/image[/]([^;]+)/)?.[1] || "png";

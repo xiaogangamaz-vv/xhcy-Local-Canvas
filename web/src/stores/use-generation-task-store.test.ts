@@ -23,6 +23,12 @@ describe("useGenerationTaskStore", () => {
         expect(store().tasks[0]?.id).toBe(task.id);
     });
 
+    test("startTask honors an explicit queued status (scheduler-managed tasks)", () => {
+        const task = store().startTask({ source: "canvas", kind: "video", nodeId: "node-2", status: "queued" });
+        expect(task.status).toBe("queued");
+        expect(task.finishedAt).toBeUndefined();
+    });
+
     test("startTask truncates long prompt summaries like compactPrompt", () => {
         const task = store().startTask({ source: "canvas", kind: "text", promptSummary: "x".repeat(250) });
         expect(task.promptSummary).toBe(`${"x".repeat(200)}...`);

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { getGenerationControls } from "@/lib/canvas/generation-controls";
+import { getGenerationQueuePosition } from "@/lib/canvas/generation-scheduler";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { isGenerationTaskTerminal, useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -161,6 +162,9 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
     const title = task.promptSummary || task.model || t(`canvas.nodeTypes.${task.kind}`);
     const isActive = task.status === "queued" || task.status === "running";
     const canRetry = (task.status === "failed" || task.status === "cancelled") && Boolean(controls);
+    // Tasks waiting on the generation scheduler show their 1-based queue position; records that
+    // are only labelled "queued" (e.g. an unconsumed workbench command) have no position.
+    const queuePosition = task.status === "queued" ? getGenerationQueuePosition(task.id) : 0;
     const elapsedSeconds = Math.max(0, Math.floor((now - new Date(task.createdAt).getTime()) / 1000));
     const elapsed = elapsedSeconds >= 60 ? t("canvas.generationTask.elapsedMinutes", { minutes: Math.floor(elapsedSeconds / 60), seconds: elapsedSeconds % 60 }) : t("canvas.generationTask.elapsed", { seconds: elapsedSeconds });
     const actionButtonClass = "flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10";
@@ -179,7 +183,7 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                     </div>
                 ) : (
                     <div className="mt-0.5 text-[11px] leading-4" style={{ color: theme.node.muted }}>
-                        {task.status === "queued" ? t("canvas.generationTask.statusQueued") : null}
+                        {task.status === "queued" ? `${t("canvas.generationTask.statusQueued")}${queuePosition ? ` · ${t("canvas.generationTask.queuePosition", { position: queuePosition })}` : ""}` : null}
                         {task.status === "running" ? `${t("canvas.generationTask.statusRunning")} · ${elapsed}` : null}
                         {task.status === "succeeded" ? t("canvas.generationTask.statusSucceeded") : null}
                         {task.status === "failed" ? t("canvas.generationTask.statusFailed") : null}

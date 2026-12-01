@@ -1,7 +1,17 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { deriveStoryboardStages, validateStoryboardMirror, type StoryboardMirror, type StoryboardShotMirror } from "./storyboard-mirror";
+import {
+    applyStoryboardStepConfirmation,
+    deriveStoryboardStages,
+    deriveStoryboardStageViews,
+    findStoryboardMirrorNodes,
+    isStoryboardStepConfirmed,
+    setStoryboardStepConfirmed,
+    validateStoryboardMirror,
+    type StoryboardMirror,
+    type StoryboardShotMirror,
+} from "./storyboard-mirror";
 
 const shot = (partial: Partial<StoryboardShotMirror> & { no: number }): StoryboardShotMirror => ({ state: "draft", ...partial });
 const mirror = (partial: Partial<StoryboardMirror> = {}): StoryboardMirror => ({ version: 1, step: 0, confirmedSteps: [], shots: [], ...partial });
@@ -108,5 +118,97 @@ describe("validateStoryboardMirror", () => {
                 { no: 2, title: undefined, characterNodeIds: undefined, sceneRef: undefined, imageNodeId: undefined, videoNodeId: undefined, state: "draft" },
             ],
         });
+    });
+});
+
+describe("setStoryboardStepConfirmed", () => {
+    test("confirms and revokes a step, keeping confirmedSteps sorted and deduplicated", () => {
+        const start = mirror({ confirmedSteps: [3] });
+        const confirmed = setStoryboardStepConfirmed(start, 1, true);
+        expect(confirmed.confirmedSteps).toEqual([1, 3]);
+        expect(confirmed).not.toBe(start);
+        expect(start.confirmedSteps).toEqual([3]);
+        const again = setStoryboardStepConfirmed(confirmed, 1, true);
+        expect(again).toBe(confirmed);
+        const revoked = setStoryboardStepConfirmed(confirmed, 3, false);
+        expect(revoked.confirmedSteps).toEqual([1]);
+        expect(setStoryboardStepConfirmed(revoked, 3, false)).toBe(revoked);
+    });
+
+    test("the result always passes validation and preserves the rest of the mirror", () => {
+        const start = mirror({ step: 2, shots: [shot({ no: 1, title: "开场" })] });
+        const next = setStoryboardStepConfirmed(start, 5, true);
+        expect(validateStoryboardMirror(next)).toEqual(next);
+        expect(next.step).toBe(2);
+        expect(next.shots).toEqual(start.shots);
+    });
+
+    test("invalid steps are a no-op returning the same reference", () => {
+        const start = mirror();
+        expect(setStoryboardStepConfirmed(start, 6, true)).toBe(start);
+        expect(setStoryboardStepConfirmed(start, -1, true)).toBe(start);
+        expect(setStoryboardStepConfirmed(start, 1.5, true)).toBe(start);
+        expect(setStoryboardStepConfirmed(start, Number.NaN, true)).toBe(start);
+    });
+
+    test("confirming step 1 flips the derived stage 1 to done", () => {
+        const next = setStoryboardStepConfirmed(mirror(), 1, true);
+        expect(isStoryboardStepConfirmed(next, 1)).toBe(true);
+        expect(deriveStoryboardStages(next, allExist)[1].done).toBe(true);
+    });
+});
+
+describe("deriveStoryboardStageViews", () => {
+    test("only steps 1/3/5 are confirmable and confirmed mirrors the bits", () => {
+        const views = deriveStoryboardStageViews(mirror({ confirmedSteps: [3] }), allExist);
+        expect(views.map((v) => v.confirmable)).toEqual([false, true, false, true, false, true]);
+        expect(views.map((v) => v.confirmed)).toEqual([false, false, false, true, false, false]);
+        expect(views[3]).toMatchObject({ step: 3, total: 0, ready: 0, done: false });
+    });
+});
+
+type FakeNode = { id: string; title: string; metadata?: { storyboard?: unknown; status?: string } };
+
+const boardNode = (id: string, m: StoryboardMirror): FakeNode => ({ id, title: "分镜表", metadata: { storyboard: m, status: "success" } });
+
+describe("findStoryboardMirrorNodes", () => {
+    test("picks only nodes whose storyboard metadata validates", () => {
+        const good = boardNode("sb-1", mirror({ step: 2 }));
+        const nodes: FakeNode[] = [good, { id: "t-1", title: "文本" }, { id: "sb-bad", title: "坏镜像", metadata: { storyboard: { version: 2, shots: [] } } }];
+        const found = findStoryboardMirrorNodes(nodes);
+        expect(found).toHaveLength(1);
+        expect(found[0].node).toBe(good);
+        expect(found[0].mirror.step).toBe(2);
+        expect(findStoryboardMirrorNodes([])).toEqual([]);
+    });
+});
+
+describe("applyStoryboardStepConfirmation", () => {
+    test("writes the confirmation back into the target node's mirror only", () => {
+        const other = boardNode("sb-2", mirror());
+        const nodes: FakeNode[] = [boardNode("sb-1", mirror()), { id: "img-1", title: "图" }, other];
+        const next = applyStoryboardStepConfirmation(nodes, "sb-1", 3, true);
+        expect(next).not.toBe(nodes);
+        expect(next[1]).toBe(nodes[1]);
+        expect(next[2]).toBe(other);
+        const written = next[0].metadata?.storyboard as StoryboardMirror;
+        expect(written.confirmedSteps).toEqual([3]);
+        expect(validateStoryboardMirror(written)).toEqual(written);
+        // Untouched sibling metadata fields survive the write-back.
+        expect(next[0].metadata?.status).toBe("success");
+        // The derived stage reflects the write-back once shots leave draft.
+        const withShots = applyStoryboardStepConfirmation([boardNode("sb-1", mirror({ shots: [shot({ no: 1, state: "ready" })] }))], "sb-1", 3, true);
+        const m2 = withShots[0].metadata?.storyboard as StoryboardMirror;
+        expect(deriveStoryboardStages(m2, allExist)[3].done).toBe(true);
+    });
+
+    test("revoking writes back too; unknown node, invalid mirror and no-change return the same array", () => {
+        const nodes: FakeNode[] = [boardNode("sb-1", mirror({ confirmedSteps: [1] }))];
+        const revoked = applyStoryboardStepConfirmation(nodes, "sb-1", 1, false);
+        expect((revoked[0].metadata?.storyboard as StoryboardMirror).confirmedSteps).toEqual([]);
+        expect(applyStoryboardStepConfirmation(nodes, "missing", 1, true)).toBe(nodes);
+        expect(applyStoryboardStepConfirmation(nodes, "sb-1", 1, true)).toBe(nodes);
+        const broken: FakeNode[] = [{ id: "sb-x", title: "坏", metadata: { storyboard: { version: 9 } } }];
+        expect(applyStoryboardStepConfirmation(broken, "sb-x", 1, true)).toBe(broken);
     });
 });
