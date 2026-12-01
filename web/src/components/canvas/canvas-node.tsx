@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
+import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Lock, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
@@ -25,6 +25,8 @@ type CanvasNodeProps = {
     isSelected: boolean;
     isRelated: boolean;
     isFocusRelated: boolean;
+    /** 刚被 Agent 本回合改过：短时 ring 高亮标示来源（面板侧 6 秒后清除）。 */
+    isAgentTouched?: boolean;
     isConnectionTarget: boolean;
     isConnecting: boolean;
     referenceSelectionState?: "target" | "disabled" | "available";
@@ -93,6 +95,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     isSelected,
     isRelated,
     isFocusRelated,
+    isAgentTouched = false,
     isConnectionTarget,
     isConnecting,
     referenceSelectionState,
@@ -368,7 +371,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                     background: isGroup ? "transparent" : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
                     borderColor: isGroup ? (isGroupDropTarget || isActive ? selectionBlue : theme.node.stroke) : hasImageContent ? imageBorderColor : isActive ? selectionBlue : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
                     borderStyle: isGroup ? "dashed" : "solid",
-                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${selectionBlue}66, inset 0 0 0 999px ${selectionBlue}10` : isActive ? `0 0 0 1px ${selectionBlue}55` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : undefined,
+                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${selectionBlue}66, inset 0 0 0 999px ${selectionBlue}10` : isActive ? `0 0 0 1px ${selectionBlue}55` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
                 }}
                 onMouseDown={(event) => {
                     if (!referenceSelectionState) onMouseDown(event, data.id);
@@ -433,6 +436,23 @@ export const CanvasNode = React.memo(function CanvasNode({
                 </div>
 
                 {showImageInfo && hasImageContent ? <ImageInfoBar node={data} /> : null}
+
+                {data.metadata?.locked || data.metadata?.finalized ? (
+                    <div className="pointer-events-none absolute right-2 top-2 z-[55] flex items-center gap-1">
+                        {data.metadata?.locked ? (
+                            <span className="flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium shadow-sm" style={{ background: theme.toolbar.panel, color: theme.node.text }}>
+                                <Lock className="size-3" />
+                                {t("canvas.nodeToolbar.lockedBadge")}
+                            </span>
+                        ) : null}
+                        {data.metadata?.finalized ? (
+                            <span className="flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium shadow-sm" style={{ background: theme.toolbar.panel, color: theme.node.activeStroke }}>
+                                <Star className="size-3" />
+                                {t("canvas.nodeToolbar.finalizedBadge")}
+                            </span>
+                        ) : null}
+                    </div>
+                ) : null}
 
                 {!isGroup && !hasImageContent && !hasVideoContent && !hasAudioContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
 

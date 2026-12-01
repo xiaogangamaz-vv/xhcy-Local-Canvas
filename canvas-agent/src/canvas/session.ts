@@ -1,12 +1,13 @@
 import crypto from "node:crypto";
 import type { ServerResponse } from "node:http";
 
+import { appendOpsAuditEntry, extractOpsAuditIds } from "../agent/ops-audit.js";
 import { getDefaultProjectMemoryStore, type ProjectMemoryStore } from "../agent/project-memory.js";
 import type { AgentAttachment } from "../agent/types.js";
 import { logger } from "../utils/logger.js";
 import { buildCanvasToolRequest, findProjectStatusNode, fitAttachmentNodeSize } from "./operations.js";
 import type { ToolName } from "./schemas.js";
-import { compactCanvasState, compactNode, fullCanvasNode, isToolName, nextCanvasX, parseToolInput } from "./tools.js";
+import { compactCanvasState, compactNode, findLockedTargets, fullCanvasNode, isToolName, nextCanvasX, parseToolInput, validateToolCall } from "./tools.js";
 import type { CanvasSnapshot } from "./types.js";
 
 type PendingRequest = { clientId: string; resolve: (value: unknown) => void; reject: (error: Error) => void };
@@ -63,9 +64,14 @@ export class CanvasSession {
     private conversationPrepareTimer: ReturnType<typeof setTimeout> | null = null;
     /** 项目记忆存储覆盖（测试注入临时目录实例）；不传时用配置目录的默认单例。 */
     private readonly projectMemoryStoreOverride?: ProjectMemoryStore;
+    /** 操作审计文件所在目录覆盖（测试注入临时目录）；不传时用配置目录。 */
+    private readonly opsAuditDir?: string;
+    /** 当前回合上下文（native 回合入口登记、结束清除）：审计与归属都从这里取，与 turnAttachments 同为单回合槽位。 */
+    private turnContext: { txnId?: string; conversationId?: string } | null = null;
 
-    constructor(activeThreadId = "", projectMemoryStore?: ProjectMemoryStore) {
+    constructor(activeThreadId = "", projectMemoryStore?: ProjectMemoryStore, opsAuditDir?: string) {
         this.projectMemoryStoreOverride = projectMemoryStore;
+        this.opsAuditDir = opsAuditDir;
         this.conversationState = {
             revision: 1,
             conversationId: activeThreadId || crypto.randomUUID(),
@@ -370,6 +376,16 @@ export class CanvasSession {
         logger.debug("Canvas client released from turn", { clientId });
     }
 
+    /** 登记当前回合上下文（native 回合入口铸好 txnId 后调用，回合结束传 null 清除）；操作审计靠它给每条记录打归属。 */
+    setTurnContext(context: { txnId?: string; conversationId?: string } | null) {
+        this.turnContext = context;
+    }
+
+    /** 读取当前目标网页的画布快照（native 定稿强确认门禁等需要在 Agent 侧看快照的场景用）；无画布时为 null。 */
+    currentCanvasSnapshot() {
+        return this.canvasState;
+    }
+
     /** 保存当前 turn 可用的图片附件并返回安全引用。 */
     setTurnAttachments(clientId: string, attachments: AgentAttachment[]) {
         this.turnAttachments.clear();
@@ -476,11 +492,14 @@ export class CanvasSession {
         if (!isToolName(name)) throw new Error(`未知工具：${String(name)}`);
         logger.info("MCP tool called", { name, input: rawInput, targetClientId: this.targetClientId });
         const input = parseToolInput(name, rawInput) as Record<string, unknown>;
+        // 硬校验层：zod 只验形状，这里再验批量上限、坐标合法性与目标节点存在性；违规以工具级错误回给模型，不执行、不落盘。
+        const validationError = validateToolCall(name, input, this.canvasState);
+        if (validationError) throw new Error(validationError);
         // 项目记忆由本地 Agent 直接处理（读写配置目录的项目记忆存储），不经过画布网页，也不需要网页已连接。
         if (name === "project_memory_update") return this.updateProjectMemory(input);
         if (SITE_TOOLS.has(name)) {
             if (!this.clients.size) throw new Error("当前没有已连接网页");
-            return await this.requestCanvasTool(name, input);
+            return await this.forwardWithAudit(name, input);
         }
         const readTool = ["canvas_get_state", "canvas_get_node", "canvas_get_selection", "canvas_export_snapshot"].includes(name);
         if (readTool && (!this.clients.size || !this.canvasState)) throw new Error("当前没有已连接画布");
@@ -504,7 +523,38 @@ export class CanvasSession {
         }
         if (!this.clients.size) throw new Error("当前没有已连接画布");
         const request = buildCanvasToolRequest(name, input, this.canvasState);
-        return await this.requestCanvasTool(request.name, request.input);
+        // locked 硬拒绝：ops 翻译完成后、转发页面之前拦截——以 locked 节点为写改目标的整次调用直接拒绝并说明原因，
+        // 不让锁定节点被 Agent 改动；快照缺失时 findLockedTargets 返回空、行为与此前一致。与《项目状态》去重同层。
+        const lockedTargets = findLockedTargets((request.input as { ops?: unknown }).ops, this.canvasState);
+        if (lockedTargets.length) {
+            throw new Error(`节点已锁定，Agent 只读、不能修改：${lockedTargets.map((node) => `「${node.title || "未命名节点"}」（${node.id}）`).join("、")}。请让用户先在画布上解锁这些节点，再重新操作。`);
+        }
+        return await this.forwardWithAudit(request.name, request.input, name);
+    }
+
+    /** 转发工具请求到网页，拿到回执（或确认失败）后写一条操作审计——只有真正执行过的调用才落审计。 */
+    private async forwardWithAudit(requestName: ToolName, input: Record<string, unknown>, auditTool: string = requestName) {
+        try {
+            const result = await this.requestCanvasTool(requestName, input);
+            this.recordOpsAudit(auditTool, true, result);
+            return result;
+        } catch (error) {
+            this.recordOpsAudit(auditTool, false);
+            throw error;
+        }
+    }
+
+    /** 写一条操作审计：归属取当前回合上下文（无回合时为 null），受影响节点 id 从 ops 回执提取，非 ops 类结果只有 tool 与 ok。 */
+    private recordOpsAudit(tool: string, ok: boolean, result?: unknown) {
+        const ids = ok ? extractOpsAuditIds(result) : { createdNodeIds: [], updatedNodeIds: [], deletedNodeIds: [] };
+        appendOpsAuditEntry({
+            ts: new Date().toISOString(),
+            txnId: this.turnContext?.txnId ?? null,
+            conversationId: this.turnContext?.conversationId ?? null,
+            tool,
+            ok,
+            ...ids,
+        }, this.opsAuditDir);
     }
 
     /**
@@ -559,7 +609,13 @@ export class CanvasSession {
             offset += (direction === "row" ? size.width : size.height) + gap;
             return node;
         });
-        await this.requestCanvasTool("canvas_create_attachment_nodes", { nodes });
+        try {
+            await this.requestCanvasTool("canvas_create_attachment_nodes", { nodes });
+            this.recordOpsAudit("canvas_create_attachment_nodes", true, { createdNodes: nodes });
+        } catch (error) {
+            this.recordOpsAudit("canvas_create_attachment_nodes", false);
+            throw error;
+        }
         return { nodes: nodes.map(({ id, attachmentId, title }) => ({ id, attachmentId, title })), missingAttachmentIds };
     }
 

@@ -93,6 +93,9 @@ export type CanvasNodeMetadata = {
     storyboard?: StoryboardMirror;
     groupId?: string;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
+    // 用户手动标记：locked 后 Agent 的写改类操作会被拒绝（用户本人仍可编辑）；finalized 表示已定稿，Agent 删除/覆盖前需强确认。
+    locked?: boolean;
+    finalized?: boolean;
 };
 
 export type CanvasNodeData = {

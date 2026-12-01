@@ -6,36 +6,69 @@ import type { CanvasNode, CanvasNodeType, CanvasSnapshot } from "./types.js";
 
 export type CanvasToolRequest = { name: "canvas_apply_ops"; input: Record<string, unknown> };
 
+/** 稳定序列化：对象键递归排序后 JSON 化，同一份入参不论键序都得到同一字符串（创建幂等 id 派生用）。 */
+function stableStringify(value: unknown): string {
+    if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+    if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(",")}]`;
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableStringify(item)}`).join(",")}}`;
+}
+
+/**
+ * 创建类 op 的确定性 id：由「调用种子（工具名+规范化入参）+ 节点角色 + 批内序号」哈希派生。
+ * 语义：完全相同的创建调用视为同一次——同一次调用被重放（网络重试、回合恢复重发）时派生出同一个 id，
+ * web 侧按「id 已存在则返回既有节点」处理，不会重复建节点；入参有任何不同则 id 不同，照常新建。
+ */
+function deriveCreateId(seed: string, role: string, index: number) {
+    const hash = crypto.createHash("sha256").update(`${seed}\n${role}\n${index}`).digest("hex").slice(0, 16);
+    return `${role}-${hash}`;
+}
+
 /** 将上层画布工具调用转换为前端可执行的批量操作。 */
 export function buildCanvasToolRequest(name: ToolName, input: Record<string, unknown>, state: CanvasSnapshot | null): CanvasToolRequest {
-    if (name === "canvas_apply_ops") return { name, input };
+    /** 本次调用的幂等种子：同一工具、同份入参的重复调用得到同一种子，派生出的节点 id 也相同。 */
+    const callSeed = `${name}\n${stableStringify(input)}`;
+    if (name === "canvas_apply_ops") {
+        const ops = Array.isArray(input.ops) ? input.ops : [];
+        return {
+            name,
+            input: {
+                ...input,
+                ops: ops.map((raw, index) => {
+                    const op = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
+                    if (!op || op.type !== "add_node" || op.id) return raw;
+                    return { ...op, id: deriveCreateId(`${name}\n${stableStringify(op)}`, typeof op.nodeType === "string" ? op.nodeType : "node", index) };
+                }),
+            },
+        };
+    }
     if (name === "canvas_create_node") {
         const data = input as { nodeType: CanvasNodeType; title?: string; x?: number; y?: number; width?: number; height?: number; metadata?: Record<string, unknown> };
-        return applyOps([{ type: "add_node", nodeType: data.nodeType, title: data.title, position: { x: data.x ?? nextCanvasX(state), y: data.y ?? 0 }, width: data.width, height: data.height, metadata: data.metadata }]);
+        return applyOps([{ type: "add_node", id: deriveCreateId(callSeed, data.nodeType, 0), nodeType: data.nodeType, title: data.title, position: { x: data.x ?? nextCanvasX(state), y: data.y ?? 0 }, width: data.width, height: data.height, metadata: data.metadata }]);
     }
     if (name === "canvas_create_text_node") {
         const data = input as { text?: string; x?: number; y?: number; title?: string; width?: number; height?: number };
-        return applyOps([textNodeOp(data, data.x ?? nextCanvasX(state), data.y ?? 0)]);
+        return applyOps([textNodeOp({ ...data, id: deriveCreateId(callSeed, "text", 0) }, data.x ?? nextCanvasX(state), data.y ?? 0)]);
     }
     if (name === "canvas_create_text_nodes") {
         const data = input as { items: Array<{ text: string; title?: string; x?: number; y?: number; width?: number; height?: number }>; x?: number; y?: number; gap?: number; direction?: "row" | "column" };
         const x = Number(data.x ?? nextCanvasX(state));
         const y = Number(data.y ?? 0);
         const gap = Number(data.gap ?? 40);
-        return applyOps(data.items.map((item, index) => textNodeOp(item, item.x ?? (data.direction === "row" ? x + index * (340 + gap) : x), item.y ?? (data.direction === "row" ? y : y + index * (240 + gap)))));
+        return applyOps(data.items.map((item, index) => textNodeOp({ ...item, id: deriveCreateId(callSeed, "text", index) }, item.x ?? (data.direction === "row" ? x + index * (340 + gap) : x), item.y ?? (data.direction === "row" ? y : y + index * (240 + gap)))));
     }
-    if (name === "canvas_create_image_prompt_flow") return applyOps(generationFlowOps({ ...input, mode: "image" }, state));
+    if (name === "canvas_create_image_prompt_flow") return applyOps(generationFlowOps({ ...input, mode: "image" }, state, callSeed));
     if (name === "canvas_create_config_node") {
         const x = Number(input.x ?? nextCanvasX(state));
         const y = Number(input.y ?? 0);
-        const configId = `config-${crypto.randomUUID()}`;
+        const configId = deriveCreateId(callSeed, "config", 0);
         const mode = generationMode(input.mode);
         const prompt = String(input.prompt || "");
         return applyOps([configNodeOp(configId, input, x, y), ...(input.autoRun ? [runGenerationOp(configId, mode, prompt)] : [])]);
     }
-    if (name === "canvas_create_generation_flow") return applyOps(generationFlowOps(input, state));
+    if (name === "canvas_create_generation_flow") return applyOps(generationFlowOps(input, state, callSeed));
     if (name === "canvas_generate_text" || name === "canvas_generate_image" || name === "canvas_generate_video" || name === "canvas_generate_audio") {
-        return applyOps(generationFlowOps({ ...input, mode: name.replace("canvas_generate_", ""), autoRun: true }, state));
+        return applyOps(generationFlowOps({ ...input, mode: name.replace("canvas_generate_", ""), autoRun: true }, state, callSeed));
     }
     if (name === "canvas_update_node") {
         const data = input as { id: string; patch?: Record<string, unknown>; metadata?: Record<string, unknown> };
@@ -120,14 +153,14 @@ function configNodeOp(id: string, input: Record<string, unknown>, x: number, y: 
     };
 }
 
-/** 创建包含提示词、配置节点和引用连线的生成流程。 */
-function generationFlowOps(input: Record<string, unknown>, state: CanvasSnapshot | null) {
+/** 创建包含提示词、配置节点和引用连线的生成流程。节点 id 按调用种子确定性派生：同一次调用重放不重复建节点。 */
+function generationFlowOps(input: Record<string, unknown>, state: CanvasSnapshot | null, callSeed: string) {
     const mode = generationMode(input.mode);
     const prompt = String(input.prompt || "");
     const x = Number(input.x ?? nextCanvasX(state));
     const y = Number(input.y ?? 0);
-    const textId = `text-${crypto.randomUUID()}`;
-    const configId = `config-${crypto.randomUUID()}`;
+    const textId = deriveCreateId(callSeed, "text", 0);
+    const configId = deriveCreateId(callSeed, "config", 1);
     const referenceNodeIds = Array.isArray(input.referenceNodeIds) ? input.referenceNodeIds.filter((id): id is string => typeof id === "string") : [];
     // When the prompt only @-mentions nodes already passed as references, reuse them instead of minting a duplicate text node.
     const mentionedIds = [...prompt.matchAll(/@\[node:([\w-]+)\]/g)].map((match) => match[1]);

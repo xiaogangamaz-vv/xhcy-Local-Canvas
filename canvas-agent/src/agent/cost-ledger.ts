@@ -20,6 +20,8 @@ export type CostLedgerEntry = {
     type: "call" | "turn";
     ts: string;
     conversationId: string | null;
+    /** 本轮事务 id（native 回合入口铸造）：与操作审计 ops-audit.jsonl 共用的关联键，按它能把一轮的费用与画布操作对上。 */
+    txnId?: string;
     model: string;
     promptTokens: number | null;
     completionTokens: number | null;

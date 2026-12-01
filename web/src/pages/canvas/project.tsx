@@ -193,6 +193,14 @@ function InfiniteCanvasPage() {
     const localAgentEnabled = useAgentStore((state) => state.enabled);
     const fragmentBootstrap = useAgentStore((state) => state.fragmentBootstrap);
     const agentPanelOpen = useAgentStore((state) => state.panelOpen);
+    // 本回合被 Agent 改过的节点：渲染短时 ring 高亮，每批刷新后 6 秒自动清除（单个定时器随集合变化重置）。
+    const agentTouchedNodeIds = useAgentStore((state) => state.agentTouchedNodeIds);
+    const agentTouchedNodeIdSet = useMemo(() => new Set(agentTouchedNodeIds), [agentTouchedNodeIds]);
+    useEffect(() => {
+        if (!agentTouchedNodeIds.length) return;
+        const timer = setTimeout(() => useAgentStore.setState({ agentTouchedNodeIds: [] }), 6000);
+        return () => clearTimeout(timer);
+    }, [agentTouchedNodeIds]);
     const toggleAgentPanel = useAgentStore((state) => state.togglePanel);
     const openAgentPanel = useAgentStore((state) => state.openPanel);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -3348,6 +3356,7 @@ function InfiniteCanvasPage() {
                             isSelected={selectedNodeIds.has(node.id)}
                             isRelated={relatedHighlight.nodeIds.has(node.id)}
                             isFocusRelated={activeNodeId === node.id}
+                            isAgentTouched={agentTouchedNodeIdSet.has(node.id)}
                             isConnectionTarget={connectionTargetNodeId === node.id}
                             isConnecting={Boolean(connectingParams)}
                             referenceSelectionState={!referencePickerNodeId ? undefined : node.id === referencePickerNodeId ? "target" : referenceConnectedNodeIds.has(node.id) || !isCanvasReferenceNode(node, nodes) ? "disabled" : "available"}
@@ -3511,6 +3520,8 @@ function InfiniteCanvasPage() {
                         canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
                         canGroup={contextMenu.type === "node" && canGroupSelection}
                         canUngroup={contextMenu.type === "node" && canUngroupSelection}
+                        nodeLocked={contextMenuNode?.metadata?.locked === true}
+                        nodeFinalized={contextMenuNode?.metadata?.finalized === true}
                         onClose={() => setContextMenu(null)}
                         onCaptureVideoFrame={(position) => {
                             if (contextMenu.type !== "node") return;
@@ -3523,6 +3534,16 @@ function InfiniteCanvasPage() {
                         }}
                         onGroup={groupSelection}
                         onUngroup={ungroupSelection}
+                        onToggleLock={() => {
+                            if (contextMenu.type !== "node" || !contextMenuNode) return;
+                            handleNodeMetadataChange(contextMenu.nodeId, { locked: contextMenuNode.metadata?.locked !== true });
+                            setContextMenu(null);
+                        }}
+                        onToggleFinalized={() => {
+                            if (contextMenu.type !== "node" || !contextMenuNode) return;
+                            handleNodeMetadataChange(contextMenu.nodeId, { finalized: contextMenuNode.metadata?.finalized !== true });
+                            setContextMenu(null);
+                        }}
                         onDelete={() => {
                             if (contextMenu.type === "node") {
                                 deleteNodes(new Set([contextMenu.nodeId]));

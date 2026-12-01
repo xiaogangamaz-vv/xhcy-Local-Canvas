@@ -468,7 +468,7 @@ export function startHttpServer() {
             }
         }
         const effectivePrompt = attachmentRefs.length ? withAttachmentContext(prompt, attachmentRefs) : prompt;
-        const turnPromise = runNativeTurn(effectivePrompt, emit, { callTool: (name, input) => session.callTool(name, input), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, projectId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) });
+        const turnPromise = runNativeTurn(effectivePrompt, emit, { callTool: (name, input) => session.callTool(name, input), setTurnContext: (context) => session.setTurnContext(context), getCanvasSnapshot: () => session.currentCanvasSnapshot(), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, projectId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) });
         if (registeredClientId) {
             void turnPromise.finally(() => {
                 session.clearTurnAttachments(registeredClientId);

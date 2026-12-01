@@ -237,6 +237,7 @@ export function AgentApprovalCard({ approval, theme, onDecision }: { approval: A
                     <div className="text-[13px] font-medium">{title}</div>
                     {approval.reason ? <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>{approval.reason}</div> : null}
                     {target ? <div className="mt-1.5 break-all rounded-lg px-2.5 py-2 font-mono text-[11px] leading-4" style={{ background: theme.toolbar.panel, color: theme.node.text }}>{target}</div> : null}
+                    {approval.detail ? <div className="mt-1.5 whitespace-pre-wrap break-words rounded-lg px-2.5 py-2 text-[11px] leading-4" style={{ background: theme.toolbar.panel, color: theme.node.text }}>{approval.detail}</div> : null}
                 </div>
             </div>
             <div className="mt-3 flex flex-wrap justify-end gap-1.5 border-t pt-3" style={{ borderColor: theme.node.stroke }}>

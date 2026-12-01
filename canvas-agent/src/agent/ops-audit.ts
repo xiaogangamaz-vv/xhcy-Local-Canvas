@@ -1,0 +1,54 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import { CONFIG_DIR } from "../config.js";
+import { logger } from "../utils/logger.js";
+
+/**
+ * 操作审计一行：一次真正转发到画布网页执行的工具调用。
+ * 只记工具名、归属（txnId/会话）与受影响的节点 id，不记提示词与节点内容；
+ * 归属靠 native 回合入口铸造的 txnId，同一回合的操作与费用记录能按它串起来对账。
+ */
+export type OpsAuditEntry = {
+    ts: string;
+    txnId: string | null;
+    conversationId: string | null;
+    tool: string;
+    ok: boolean;
+    createdNodeIds: string[];
+    updatedNodeIds: string[];
+    deletedNodeIds: string[];
+};
+
+const AUDIT_FILE_NAME = "ops-audit.jsonl";
+
+/** 追加一行操作审计（与成本账本同一套 JSONL 落盘纪律）。写入失败只记日志，不影响工具执行。 */
+export function appendOpsAuditEntry(entry: OpsAuditEntry, dir: string = CONFIG_DIR) {
+    try {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.appendFileSync(path.join(dir, AUDIT_FILE_NAME), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    } catch (error) {
+        logger.warn("操作审计写入失败", { error });
+    }
+}
+
+/**
+ * 从画布工具结果里提取受影响节点 id：ops 类工具的结果顶层展开着 web 侧 applyCanvasAgentOps 的回执
+ * （createdNodes 为 {id,...} 数组、updatedNodeIds/deletedNodeIds 为 id 数组），也兼容回执挂在 receipt 子字段的形态；
+ * 非 ops 类结果没有这些字段，返回三个空数组。
+ */
+export function extractOpsAuditIds(result: unknown): { createdNodeIds: string[]; updatedNodeIds: string[]; deletedNodeIds: string[] } {
+    const empty = { createdNodeIds: [] as string[], updatedNodeIds: [] as string[], deletedNodeIds: [] as string[] };
+    if (!result || typeof result !== "object") return empty;
+    const record = result as Record<string, unknown>;
+    const receipt = (record.receipt && typeof record.receipt === "object" ? record.receipt : record) as Record<string, unknown>;
+    const createdNodeIds = Array.isArray(receipt.createdNodes)
+        ? receipt.createdNodes.flatMap((node) => {
+            if (typeof node === "string") return node ? [node] : [];
+            const id = node && typeof node === "object" ? (node as { id?: unknown }).id : undefined;
+            return typeof id === "string" && id ? [id] : [];
+        })
+        : [];
+    const idList = (value: unknown) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && Boolean(id)) : []);
+    return { createdNodeIds, updatedNodeIds: idList(receipt.updatedNodeIds), deletedNodeIds: idList(receipt.deletedNodeIds) };
+}

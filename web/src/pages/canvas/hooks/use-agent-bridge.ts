@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
 import i18n from "@/i18n";
 import { useAgentStore } from "@/stores/use-agent-store";
+import { layoutAgentCreatedNodes } from "@/lib/canvas/agent-layout";
 import { applyCanvasAgentOps, type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
-import type { CanvasConnection, CanvasNodeData, ContextMenuState, ViewportTransform } from "@/types/canvas";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ContextMenuState, type ViewportTransform } from "@/types/canvas";
 
 type GenerateNodeRef = MutableRefObject<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => Promise<void>) | null>;
 
@@ -28,6 +29,45 @@ type AgentBridgeParams = {
     setContextMenu: Dispatch<SetStateAction<ContextMenuState | null>>;
 };
 
+function currentFocusNodeIds() {
+    return Array.from(new Set(useAgentStore.getState().canvasReferences.map((ref) => ref.nodeId).filter(Boolean)));
+}
+
+/**
+ * 本批自动布局（只动本批新建节点）：新建 ≥3 个时对新建子图跑 dagre 布局后改写 position。
+ * 例外：本批每个建节点 op 都带了两两不同的显式坐标时视为刻意摆放，跳过布局；
+ * 幂等命中的既有节点不算新建，position 一律不写。
+ */
+function applyAutoLayout(before: CanvasAgentSnapshot, next: CanvasAgentSnapshot, stateOps: CanvasAgentOp[]): CanvasAgentSnapshot {
+    const receipt = next.receipt;
+    if (!receipt) return next;
+    const beforeIds = new Set(before.nodes.map((node) => node.id));
+    const fresh = receipt.createdNodes.filter((node) => !beforeIds.has(node.id) && node.type !== CanvasNodeType.Group);
+    if (fresh.length < 3) return next;
+    const creatingOps = stateOps.filter((op) => op.type === "add_node" || op.type === "insert_between");
+    const explicitPositions = creatingOps.map((op) => (op.position ? `${op.position.x},${op.position.y}` : op.x !== undefined && op.y !== undefined ? `${op.x},${op.y}` : null));
+    if (creatingOps.length === receipt.createdNodes.length && explicitPositions.every((position) => position !== null) && new Set(explicitPositions).size === explicitPositions.length) return next;
+    const freshIds = new Set(fresh.map((node) => node.id));
+    const layoutNodes = next.nodes.filter((node) => freshIds.has(node.id)).map((node) => ({ id: node.id, width: node.width, height: node.height, x: node.position.x, y: node.position.y }));
+    const layoutEdges = next.connections.filter((conn) => freshIds.has(conn.fromNodeId) && freshIds.has(conn.toNodeId));
+    const positions = layoutAgentCreatedNodes(layoutNodes, layoutEdges);
+    if (!positions.size) return next;
+    return {
+        ...next,
+        nodes: next.nodes.map((node) => {
+            const position = positions.get(node.id);
+            return position ? { ...node, position } : node;
+        }),
+        receipt: {
+            ...receipt,
+            createdNodes: receipt.createdNodes.map((node) => {
+                const position = positions.get(node.id);
+                return position ? { ...node, x: position.x, y: position.y } : node;
+            }),
+        },
+    };
+}
+
 /**
  * Bridge between the canvas and local Agent: publish the current snapshot and apply/undo capabilities
  * to the Agent store for the local Codex panel. All members except applyAgentOps are internal.
@@ -36,24 +76,44 @@ export function useAgentBridge(params: AgentBridgeParams) {
     const { projectId, title, nodes, connections, selectedNodeIds, viewport, nodesRef, connectionsRef, selectedNodeIdsRef, viewportRef, generateNodeRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setViewport, setContextMenu } =
         params;
     const setAgentCanvasContext = useAgentStore((state) => state.setCanvasContext);
+    const canvasReferences = useAgentStore((state) => state.canvasReferences);
     const [agentUndoSnapshot, setAgentUndoSnapshot] = useState<CanvasAgentSnapshot | null>(null);
+    // 回合级撤销：beginAgentTurn 后，本回合首次真正落地的 apply 才存撤销快照，同回合后续 apply 不覆盖。
+    const turnBegunRef = useRef(false);
+    const turnSnapshotTakenRef = useRef(false);
     const projectTitle = title || i18n.t("canvas.project.untitled");
 
-    const agentSnapshot = useMemo<CanvasAgentSnapshot>(() => ({ projectId, title: projectTitle, nodes, connections, selectedNodeIds: Array.from(selectedNodeIds), viewport }), [connections, projectTitle, nodes, projectId, selectedNodeIds, viewport]);
+    const focusNodeIds = useMemo(() => Array.from(new Set(canvasReferences.map((ref) => ref.nodeId).filter(Boolean))), [canvasReferences]);
+    const agentSnapshot = useMemo<CanvasAgentSnapshot>(() => ({ projectId, title: projectTitle, nodes, connections, selectedNodeIds: Array.from(selectedNodeIds), viewport, focusNodeIds }), [connections, focusNodeIds, projectTitle, nodes, projectId, selectedNodeIds, viewport]);
+
+    const beginAgentTurn = useCallback(() => {
+        turnBegunRef.current = true;
+        turnSnapshotTakenRef.current = false;
+    }, []);
+
     const applyAgentOps = useCallback(
-        (ops?: CanvasAgentOp[]) => {
+        (ops?: CanvasAgentOp[], options?: { transactional?: boolean }) => {
             const safeOps = Array.isArray(ops) ? ops.filter((op) => op?.type) : [];
-            const before = { projectId, title: projectTitle, nodes: nodesRef.current, connections: connectionsRef.current, selectedNodeIds: Array.from(selectedNodeIdsRef.current), viewport: viewportRef.current };
+            const before: CanvasAgentSnapshot = { projectId, title: projectTitle, nodes: nodesRef.current, connections: connectionsRef.current, selectedNodeIds: Array.from(selectedNodeIdsRef.current), viewport: viewportRef.current, focusNodeIds: currentFocusNodeIds() };
             const generationOps = safeOps.filter((op): op is Extract<CanvasAgentOp, { type: "run_generation" }> => op.type === "run_generation" && Boolean(op.nodeId));
-            const next = applyCanvasAgentOps(
-                before,
-                safeOps.filter((op) => op.type !== "run_generation"),
-            );
+            const stateOps = safeOps.filter((op) => op.type !== "run_generation");
+            // 事务化（仅 canvas_apply_ops 经面板显式开启）：先干跑，全过才真跑；真跑仍失败则整体回滚（不提交）。
+            // run_generation 不进事务：它沿用下面的拆分异步路径，生成一旦提交上游可能已扣费、不可回滚。
+            if (options?.transactional && stateOps.length) {
+                const trial = applyCanvasAgentOps(before, stateOps);
+                if (trial.receipt?.failed.length) return { ...trial, projectId, title: projectTitle };
+            }
+            let next: CanvasAgentSnapshot = applyCanvasAgentOps(before, stateOps);
+            if (options?.transactional && next.receipt?.failed.length) return { ...before, receipt: next.receipt, projectId, title: projectTitle };
+            next = applyAutoLayout(before, next, stateOps);
             nodesRef.current = next.nodes;
             connectionsRef.current = next.connections;
             selectedNodeIdsRef.current = new Set(next.selectedNodeIds);
             viewportRef.current = next.viewport;
-            setAgentUndoSnapshot(before);
+            if (!turnBegunRef.current || !turnSnapshotTakenRef.current) {
+                setAgentUndoSnapshot(before);
+                if (turnBegunRef.current) turnSnapshotTakenRef.current = true;
+            }
             setNodes(next.nodes);
             setConnections(next.connections);
             setSelectedNodeIds(new Set(next.selectedNodeIds));
@@ -92,7 +152,7 @@ export function useAgentBridge(params: AgentBridgeParams) {
     // 干跑校验：在当前快照上试算 ops 并返回逐条回执，不改动真实画布（applyCanvasAgentOps 是纯函数，试算结果直接丢弃）。
     const validateAgentOps = useCallback(
         (ops?: CanvasAgentOp[]) => {
-            const current = { projectId, title: projectTitle, nodes: nodesRef.current, connections: connectionsRef.current, selectedNodeIds: Array.from(selectedNodeIdsRef.current), viewport: viewportRef.current };
+            const current = { projectId, title: projectTitle, nodes: nodesRef.current, connections: connectionsRef.current, selectedNodeIds: Array.from(selectedNodeIdsRef.current), viewport: viewportRef.current, focusNodeIds: currentFocusNodeIds() };
             const safeOps = (Array.isArray(ops) ? ops : []).filter((op) => op?.type !== "run_generation");
             return applyCanvasAgentOps(current, safeOps);
         },
@@ -100,9 +160,9 @@ export function useAgentBridge(params: AgentBridgeParams) {
     );
 
     useEffect(() => {
-        setAgentCanvasContext({ snapshot: agentSnapshot, applyOps: applyAgentOps, validateOps: validateAgentOps, undoOps: undoAgentOps, canUndo: Boolean(agentUndoSnapshot) });
+        setAgentCanvasContext({ snapshot: agentSnapshot, applyOps: applyAgentOps, validateOps: validateAgentOps, beginAgentTurn, undoOps: undoAgentOps, canUndo: Boolean(agentUndoSnapshot) });
         return () => setAgentCanvasContext(null);
-    }, [agentSnapshot, applyAgentOps, validateAgentOps, agentUndoSnapshot, setAgentCanvasContext, undoAgentOps]);
+    }, [agentSnapshot, applyAgentOps, validateAgentOps, beginAgentTurn, agentUndoSnapshot, setAgentCanvasContext, undoAgentOps]);
 
     return { applyAgentOps };
 }

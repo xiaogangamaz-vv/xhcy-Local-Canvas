@@ -13,6 +13,7 @@ import { upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { imageMetadata } from "@/lib/canvas/canvas-node-factory";
 import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { captureCanvasView, selectionScreenRect } from "@/lib/canvas/canvas-screenshot";
 import { readImageMeta } from "@/lib/image-utils";
 import { randomId } from "@/lib/utils";
 import { uploadImage } from "@/services/image-storage";
@@ -255,6 +256,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         };
     }, [runtime, effectiveNativeModelName, effectiveNativeChannelVision]);
     const firstVisionModelOption = nativeTextModelOptions.find((option) => visionSupportSync(option.name, option.vision).vision);
+    // 画布侧「可撤销本回合 Agent 操作」状态（布尔订阅，变化才重渲染，不随画布帧更新）。
+    const agentCanUndo = useAgentStore((state) => state.canvasContext?.canUndo ?? false);
     const loadThreadsSequenceRef = useRef(0);
     const threadMessagesRef = useRef(new Map<string, AgentChatItem[]>());
     const authoritativeHistoryTurnsRef = useRef(new Set<string>());
@@ -845,6 +848,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             addMessage({ role: "error", title: rt("imageTooLarge"), text: rt("imagePayloadTooLarge") });
             return;
         }
+        // 回合开始标记：本回合首次画布落地才存撤销快照（撤销粒度 = 整回合）。
+        canvasContextRef.current?.beginAgentTurn();
         const messageId = createId();
         const userText = text || rt(files.length ? "imagesSent" : "canvasReferencesSent", { count: files.length || canvasReferences.length });
         const messageReferences: AgentCanvasReference[] = await Promise.all(canvasReferences.map(async ({ nodeId, label, title, kind, previewUrl, text }) => {
@@ -954,6 +959,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }));
         const nativeAttachments = [...files.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })), ...referenceAttachments.filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))].slice(0, MAX_ATTACHMENTS);
         let turnContextLimit = nativeVision?.contextLimit;
+        // 「明确不可用视觉」= 判定来源为渠道标注/注册表且结论为不能看图；截图回读与硬门控共用这个口径。
+        let visionBlocked = Boolean(nativeVision && !nativeVision.vision && (nativeVision.source === "channel" || nativeVision.source === "registry"));
         // 视觉硬门控：判定来源（渠道人工标注 / models.dev 注册表）明确说当前模型不能看图、且本轮带图时，先弹窗拦下；
         // 判定为「未确认」（启发式疑似或无任何信号）时不拦截。取消时直接返回——草稿与附件都还没清，原样保留。
         if (nativeAttachments.length && nativeVision && !nativeVision.vision && (nativeVision.source === "channel" || nativeVision.source === "registry")) {
@@ -973,6 +980,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             setNativeModelValue(target.value);
             resolved = resolveModelRequestConfig(useConfigStore.getState().config, target.value);
             turnContextLimit = visionSupportSync(target.name, target.vision).contextLimit;
+            visionBlocked = false;
             if (!resolved.baseUrl.trim() || !resolved.apiKey.trim() || !resolved.model) {
                 addMessage({ role: "error", title: rt("nativeConfigMissing"), text: rt("nativeConfigMissingDescription") });
                 useConfigStore.getState().openConfigDialog();
@@ -989,12 +997,36 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         let nativePrompt = requestPrompt;
         if (!referenceImages.length) nativePrompt = nativePrompt.replace("\n其中图片素材的实际内容已作为本轮图片附件提供，可直接查看；nodeId 用于后续画布操作。", "");
         if (nativeAttachments.length && !referenceImages.length) nativePrompt += "\n本轮已随附图片附件，可直接查看。";
+        // 截图视觉回读（仅内置路径，Codex 不做）：模型明确不可用视觉时不截图、只在提示词里明示降级；
+        // 否则把当前画布截图（有选区截选区包围盒、否则整个视口）作为一条附件随附，与结构数据同区域对齐；
+        // 截图失败不静默，原因写进提示词。附件满额时跳过截图并说明。
+        if (visionBlocked) {
+            nativePrompt += "\n当前模型不可用视觉，本轮仅提供结构数据（无画布截图）。";
+        } else {
+            const snapshot = canvasContextRef.current?.snapshot;
+            const container = document.querySelector<HTMLElement>("[data-canvas-container]");
+            if (snapshot && container) {
+                const shot = await captureCanvasView(container, selectionScreenRect(snapshot.nodes, snapshot.selectedNodeIds, snapshot.viewport));
+                if (shot.ok) {
+                    if (nativeAttachments.length < MAX_ATTACHMENTS) {
+                        nativeAttachments.push({ name: "canvas-view.png", type: "image/png", dataUrl: shot.dataUrl });
+                        nativePrompt += "\n附带一张当前画布（选区/视口）截图，与 canvas_get_state 返回的结构为同一区域。";
+                    } else {
+                        nativePrompt += "\n本轮附件已达上限，未附画布截图，仅提供结构数据。";
+                    }
+                } else {
+                    nativePrompt += `\n本轮画布截图生成失败，仅附结构数据：${shot.reason}`;
+                }
+            }
+        }
         if (!nativeConversationIdRef.current) setNativeConversationId(createId());
         // 工作流指定的技能优先于技能面板选择，消费一次后清空；没指定时沿用面板选择。
         const skillName = workflowSkillNameRef.current || useAgentSkillStore.getState().selectedSkill?.name;
         workflowSkillNameRef.current = "";
         // 批 C：带上当前画布项目 id，服务端据此把本轮确认的事实写进该项目的项目记忆；不在画布页时取不到就不带。
         const canvasProjectId = currentState.canvasContext?.snapshot.projectId || "";
+        // 回合开始标记：本回合首次画布落地才存撤销快照（撤销粒度 = 整回合）。
+        canvasContextRef.current?.beginAgentTurn();
         try {
             await postNativeTurn(endpoint, token, {
                 prompt: nativePrompt,
@@ -1224,6 +1256,25 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         setAgentState({ attachments: attachments.filter((item) => item.id !== id) });
     };
 
+    // 把一次 applyOps 回执里新建/更新的节点记进高亮集合（画布页渲染 ring、6 秒后自动清除）。
+    const recordAgentTouched = (snapshot: CanvasAgentSnapshot) => {
+        const receipt = snapshot.receipt;
+        if (!receipt) return;
+        const ids = [...receipt.createdNodes.map((node) => node.id), ...receipt.updatedNodeIds];
+        if (!ids.length) return;
+        const current = useAgentStore.getState().agentTouchedNodeIds;
+        setAgentState({ agentTouchedNodeIds: Array.from(new Set([...current, ...ids])) });
+    };
+
+    // 「撤销这次 Agent 操作」：恢复本回合首次 apply 前的画布快照，并把恢复后的状态回同步给 Agent 端。
+    const undoLastAgentTurn = () => {
+        const context = canvasContextRef.current;
+        if (!context) return;
+        const restored = context.undoOps();
+        setAgentState({ agentTouchedNodeIds: [] });
+        if (restored) void postState(endpoint, token, clientIdRef.current, restored);
+    };
+
     const handleToolCall = async (endpoint: string, token: string, payload: AgentPendingToolCall) => {
         if (confirmToolsRef.current && isCanvasWriteTool(payload.name)) {
             if (pendingToolRef.current) {
@@ -1268,8 +1319,10 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     const trial = context.validateOps(appliedOps) as CanvasAgentSnapshot;
                     result = { ok: !(trial.receipt?.failed.length), validateOnly: true, ...(trial.receipt || { applied: 0, failed: [] }) };
                 } else {
-                    const applied = context.applyOps(appliedOps) as CanvasAgentSnapshot;
+                    // 事务化：bridge 内先干跑、全过才真跑、真跑失败整体回滚；回滚/干跑失败时画布没变，高亮不记。
+                    const applied = context.applyOps(appliedOps, { transactional: true }) as CanvasAgentSnapshot;
                     void postState(endpoint, token, clientIdRef.current, applied);
+                    if (!applied.receipt?.failed.length) recordAgentTouched(applied);
                     result = { ok: !(applied.receipt?.failed.length), ...(applied.receipt || { applied: appliedOps.length, failed: [] }), projectId: applied.projectId, title: applied.title };
                 }
             } else if (payload.name === "canvas_create_attachment_nodes") {
@@ -1278,6 +1331,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 appliedOps = await attachmentNodeOps(endpoint, token, clientIdRef.current, payload.input?.nodes);
                 const applied = context.applyOps(appliedOps) as CanvasAgentSnapshot;
                 await postState(endpoint, token, clientIdRef.current, applied);
+                recordAgentTouched(applied);
                 result = { ok: !(applied.receipt?.failed.length), ...(applied.receipt || { applied: appliedOps.length, failed: [] }) };
             } else {
                 const snapshot = canvasContextRef.current?.snapshot;
@@ -1335,9 +1389,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         decideApprovalRef.current = decideApproval;
     });
     // 内置运行时在「本会话自动 / 始终自动」下不再逐个弹卡：待审批项一出现就自动通过（decideApproval 内部用 deciding 防重）。
+    // 例外：定稿强确认（approvalKind === "finalized"，删除/覆盖已定稿节点）绕过审批模式，永远等用户人工点卡决定。
     useEffect(() => {
         if (runtime !== "native" || permissionMode === "request") return;
         pendingApprovals.forEach((approval) => {
+            if (approval.approvalKind === "finalized") return;
             if (!approval.deciding) void decideApprovalRef.current(approval, "acceptForSession");
         });
     }, [pendingApprovals, runtime, permissionMode]);
@@ -1911,6 +1967,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         <span className="min-w-0 truncate" style={{ color: theme.node.muted }}>{activity}</span>
                         <span className="ml-auto shrink-0" style={{ color: theme.node.muted }}>{t(runtime === "native" ? "agent.runtimeSelect.native" : "agent.runtimeSelect.codex")}</span>
                     </div>
+                    {agentCanUndo ? (
+                        <div className="flex px-4 pt-1">
+                            <button type="button" className="text-[11px] underline underline-offset-2 transition-opacity hover:opacity-70" style={{ color: theme.node.muted }} onClick={undoLastAgentTurn}>
+                                {t("agent.panel.undoTurnOps")}
+                            </button>
+                        </div>
+                    ) : null}
                     <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationId ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn, onResendError: resendFailedNativeTurn } : undefined} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}

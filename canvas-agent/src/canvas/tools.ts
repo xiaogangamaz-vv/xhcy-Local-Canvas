@@ -12,30 +12,98 @@ export function parseToolInput(name: ToolName, input: unknown) {
 }
 
 /**
- * 分层压缩画布快照：选中节点与当前视口内的节点给压缩版（含元数据摘要），
- * 视口外的远处节点只给位置与尺寸（省 token 又不丢布局信息），要细节再用 canvas_get_node 读单个节点。
- * 视口按 1600×1000 屏幕估算世界矩形（viewport 为平移+缩放变换）。
+ * 三级分层压缩画布快照（禁止全量 JSON 一次塞给模型）：
+ * - 全量档：被选中或被 @ 引用的节点（快照 focusNodeIds），给完整内容（同 canvas_get_node）；
+ * - 摘要档：视口内节点，给状态/锁定/定稿标记与正文摘要，大体积字段（images 数组）只给计数；
+ * - 聚类档：视口外节点，有分组关系的按分组聚类给计数与标题列表，无分组的只给位置与尺寸瘦身条目。
+ * 另附 generationSummary 生成状态摘要段；连线只保留至少一端在全量/摘要档的，其余只给计数。
+ * 视口按 1600×1000 屏幕估算世界矩形（viewport 为平移+缩放变换），口径不变。
  */
 export function compactCanvasState(state: CanvasSnapshot | null) {
     if (!state) throw new Error("当前没有已连接画布");
     const viewport = state.viewport;
     const view = viewport && viewport.k > 0 ? { left: -viewport.x / viewport.k, top: -viewport.y / viewport.k, right: (-viewport.x + 1600) / viewport.k, bottom: (-viewport.y + 1000) / viewport.k } : null;
-    const selected = new Set(state.selectedNodeIds || []);
+    const allNodes = state.nodes || [];
+    const focus = new Set([...(state.selectedNodeIds || []), ...(state.focusNodeIds || [])]);
+    const groupById = new Map(allNodes.filter((node) => node.type === "group").map((node) => [node.id, node]));
+    const visibleIds = new Set<string>();
+    const clusters = new Map<string, { groupId: string; groupTitle?: string; titles: string[] }>();
     let distantNodeCount = 0;
-    const nodes = (state.nodes || []).map((node) => {
-        const inView = !view || selected.has(node.id) || (node.position.x < view.right && node.position.x + node.width > view.left && node.position.y < view.bottom && node.position.y + node.height > view.top);
-        if (inView) return compactNode(node);
+    const nodes: unknown[] = [];
+    for (const node of allNodes) {
+        if (focus.has(node.id)) {
+            visibleIds.add(node.id);
+            nodes.push(fullCanvasNode(node));
+            continue;
+        }
+        const inView = !view || (node.position.x < view.right && node.position.x + node.width > view.left && node.position.y < view.bottom && node.position.y + node.height > view.top);
+        if (inView) {
+            visibleIds.add(node.id);
+            nodes.push(compactNode(node));
+            continue;
+        }
         distantNodeCount += 1;
-        return { id: node.id, type: node.type, title: node.title, position: node.position, width: node.width, height: node.height };
-    });
-    return { ...state, nodes, ...(distantNodeCount ? { distantNodeCount } : {}) };
+        const groupId = typeof node.metadata?.groupId === "string" ? node.metadata.groupId : "";
+        const group = groupId && groupId !== node.id ? groupById.get(groupId) : undefined;
+        if (group) {
+            let cluster = clusters.get(group.id);
+            if (!cluster) clusters.set(group.id, (cluster = { groupId: group.id, groupTitle: group.title, titles: [] }));
+            cluster.titles.push(node.title || node.id);
+            continue;
+        }
+        nodes.push({ id: node.id, type: node.type, title: node.title, position: node.position, width: node.width, height: node.height });
+    }
+    const groups = [...clusters.values()].map((cluster) => ({ groupId: cluster.groupId, groupTitle: cluster.groupTitle, count: cluster.titles.length, titles: cluster.titles.slice(0, 20), ...(cluster.titles.length > 20 ? { remainingTitles: cluster.titles.length - 20 } : {}) }));
+    const allConnections = state.connections || [];
+    const connections = allConnections.filter((connection) => visibleIds.has(connection.fromNodeId) || visibleIds.has(connection.toNodeId));
+    const byStatus = { idle: 0, loading: 0, success: 0, error: 0 };
+    const generatingTitles: string[] = [];
+    let finalizedCount = 0;
+    let lockedCount = 0;
+    for (const node of allNodes) {
+        const status = node.metadata?.status;
+        const key = status === "loading" || status === "success" || status === "error" ? status : "idle";
+        byStatus[key] += 1;
+        if (key === "loading" && generatingTitles.length < 10) generatingTitles.push(node.title || node.id);
+        if (node.metadata?.finalized === true) finalizedCount += 1;
+        if (node.metadata?.locked === true) lockedCount += 1;
+    }
+    const generationSummary = { total: allNodes.length, byStatus, generatingTitles, finalizedCount, lockedCount };
+    return {
+        ...state,
+        nodes,
+        connections,
+        generationSummary,
+        ...(groups.length ? { groups } : {}),
+        ...(distantNodeCount ? { distantNodeCount } : {}),
+        ...(allConnections.length > connections.length ? { distantConnectionCount: allConnections.length - connections.length } : {}),
+    };
 }
 
-/** 压缩单个画布节点的元数据内容。 */
+/**
+ * 摘要档：单个视口内节点的摘要。status/locked/finalized 提升为节点级字段（不再放 metadata），
+ * 正文沿用既有截断规则；images 数组只保留 imageCount 计数；storyboard 字段只出现在分镜节点上、原样保留；
+ * 其余 metadata 字符串字段超 500 字符截断并注明原长度。
+ */
 export function compactNode(node: CanvasNode) {
     const metadata = { ...(node.metadata || {}) };
     if (typeof metadata.content === "string" && metadata.content.length > 240) metadata.content = `${metadata.content.slice(0, 120)}...`;
-    return { id: node.id, type: node.type, title: node.title, position: node.position, width: node.width, height: node.height, metadata };
+    if (Array.isArray(metadata.images)) {
+        metadata.imageCount = metadata.images.length;
+        delete metadata.images;
+    }
+    for (const key of Object.keys(metadata)) {
+        if (key === "content") continue;
+        const value = metadata[key];
+        if (typeof value === "string" && value.length > 500) metadata[key] = `${value.slice(0, 500)}…（已截断，原 ${value.length} 字符）`;
+    }
+    const status = typeof metadata.status === "string" ? metadata.status : "idle";
+    const locked = metadata.locked === true;
+    const finalized = metadata.finalized === true;
+    delete metadata.status;
+    delete metadata.locked;
+    delete metadata.finalized;
+    return { id: node.id, type: node.type, title: node.title, position: node.position, width: node.width, height: node.height, status, locked, finalized, metadata };
 }
 
 /** 返回单个画布节点的完整内容（不截断），供 canvas_get_node 读回长文本节点。 */
@@ -47,4 +115,186 @@ export function fullCanvasNode(node: CanvasNode) {
 export function nextCanvasX(state: CanvasSnapshot | null) {
     const nodes = state?.nodes || [];
     return nodes.length ? Math.max(...nodes.map((node) => node.position.x + node.width)) + 80 : 0;
+}
+
+/** 工具入参硬校验的边界值（已在变更说明中告知用户）：单批 ops 上限、单个数组字段上限、坐标绝对值上限。 */
+export const MAX_OPS_PER_BATCH = 100;
+export const MAX_TOOL_ARRAY_ITEMS = 50;
+export const MAX_CANVAS_COORDINATE = 100_000;
+
+/** 把未知值收成普通对象（非对象返回空对象），供 op/入参字段读取。 */
+function recordOf(value: unknown): Record<string, unknown> {
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/** 校验单个坐标值：未提供（undefined）视为合法；不是有限数或绝对值超限时返回带字段名的可读原因。 */
+function coordinateError(label: string, value: unknown): string | null {
+    if (value === undefined) return null;
+    if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > MAX_CANVAS_COORDINATE) {
+        return `${label} 不合法：${String(value)}（坐标必须是有限数，且绝对值不超过 ${MAX_CANVAS_COORDINATE}）`;
+    }
+    return null;
+}
+
+/** 校验 position 对象里的 x/y。 */
+function positionError(label: string, value: unknown): string | null {
+    if (value === undefined) return null;
+    const position = recordOf(value);
+    return coordinateError(`${label}.x`, position.x) ?? coordinateError(`${label}.y`, position.y);
+}
+
+/**
+ * 工具入参硬校验（zod 形状校验之后、任何执行之前）：批量上限、坐标合法性、目标节点存在性。
+ * 合法返回 null；违规返回一句可读原因，由调用方以工具级错误回给模型（不抛协议错误）。
+ * 快照缺失时跳过存在性检查（后续流程会按「没有已连接画布」报错）；同一批 ops 里先 add_node 建出的 id 视为已存在，避免同批「建了又改/连」被误拦。
+ */
+export function validateToolCall(name: ToolName, input: Record<string, unknown>, snapshot: CanvasSnapshot | null): string | null {
+    const nodeIds = snapshot?.nodes ? new Set(snapshot.nodes.map((node) => node.id)) : null;
+    const missing: string[] = [];
+    const noteTarget = (id: unknown, batchCreated?: Set<string>) => {
+        if (!nodeIds || typeof id !== "string" || !id) return;
+        if (!nodeIds.has(id) && !batchCreated?.has(id) && !missing.includes(id)) missing.push(id);
+    };
+    const arrayError = (label: string, value: unknown) => (Array.isArray(value) && value.length > MAX_TOOL_ARRAY_ITEMS
+        ? `${label}数量超限：本次 ${value.length} 项，单次上限 ${MAX_TOOL_ARRAY_ITEMS} 项，请拆批执行`
+        : null);
+    const xyError = (label: string, source: Record<string, unknown>) => coordinateError(`${label}.x`, source.x) ?? coordinateError(`${label}.y`, source.y);
+
+    if (name === "canvas_apply_ops") {
+        const ops = Array.isArray(input.ops) ? input.ops : [];
+        if (ops.length > MAX_OPS_PER_BATCH) return `批量操作数量超限：本次提交了 ${ops.length} 条 ops，单批上限 ${MAX_OPS_PER_BATCH} 条，请拆批执行`;
+        const batchCreated = new Set<string>();
+        for (let index = 0; index < ops.length; index++) {
+            const op = recordOf(ops[index]);
+            const label = `第 ${index + 1} 条 op`;
+            const coordError = xyError(label, op) ?? positionError(`${label} 的 position`, op.position)
+                ?? (op.type === "update_node" ? positionError(`${label} 的 patch.position`, recordOf(op.patch).position) : null);
+            if (coordError) return coordError;
+            if (op.type === "add_node") {
+                if (typeof op.id === "string" && op.id) batchCreated.add(op.id);
+                continue;
+            }
+            if (op.type === "delete_node" || op.type === "align_nodes" || op.type === "distribute_nodes") {
+                const capError = arrayError(`${label} 的 ids `, op.ids);
+                if (capError) return capError;
+            }
+            if (op.type === "update_node" || op.type === "delete_node") noteTarget(op.id, batchCreated);
+            if (Array.isArray(op.ids) && ["delete_node", "align_nodes", "distribute_nodes"].includes(String(op.type))) op.ids.forEach((id) => noteTarget(id, batchCreated));
+            if (op.type === "connect_nodes" || op.type === "insert_between") {
+                noteTarget(op.fromNodeId, batchCreated);
+                noteTarget(op.toNodeId, batchCreated);
+            }
+            if (op.type === "run_generation") noteTarget(op.nodeId, batchCreated);
+        }
+    } else if (name === "canvas_create_text_nodes") {
+        const capError = arrayError("批量创建文本节点的 items ", input.items);
+        if (capError) return capError;
+        const coordError = xyError("入参", input);
+        if (coordError) return coordError;
+        const items = Array.isArray(input.items) ? input.items : [];
+        for (let index = 0; index < items.length; index++) {
+            const itemError = xyError(`第 ${index + 1} 个 item`, recordOf(items[index]));
+            if (itemError) return itemError;
+        }
+    } else if (name === "canvas_delete_nodes") {
+        const capError = arrayError("删除的 ids ", input.ids);
+        if (capError) return capError;
+        if (Array.isArray(input.ids)) input.ids.forEach((id) => noteTarget(id));
+    } else if (name === "canvas_move_nodes") {
+        const capError = arrayError("移动的 items ", input.items);
+        if (capError) return capError;
+        const items = Array.isArray(input.items) ? input.items : [];
+        for (let index = 0; index < items.length; index++) {
+            const item = recordOf(items[index]);
+            const itemError = xyError(`第 ${index + 1} 个 item`, item)
+                ?? coordinateError(`第 ${index + 1} 个 item.dx`, item.dx) ?? coordinateError(`第 ${index + 1} 个 item.dy`, item.dy);
+            if (itemError) return itemError;
+            noteTarget(item.id);
+        }
+    } else if (name === "canvas_connect_nodes") {
+        const capError = arrayError("连接的 connections ", input.connections);
+        if (capError) return capError;
+        const connections = Array.isArray(input.connections) ? input.connections : [];
+        connections.forEach((raw) => {
+            const connection = recordOf(raw);
+            noteTarget(connection.fromNodeId);
+            noteTarget(connection.toNodeId);
+        });
+    } else if (name === "canvas_select_nodes") {
+        const capError = arrayError("选中的 ids ", input.ids);
+        if (capError) return capError;
+    } else if (name === "canvas_create_attachment_nodes") {
+        const capError = arrayError("附件 attachmentIds ", input.attachmentIds);
+        if (capError) return capError;
+        const coordError = xyError("入参", input);
+        if (coordError) return coordError;
+    } else if (name === "canvas_update_node" || name === "canvas_update_node_text" || name === "canvas_resize_node") {
+        noteTarget(input.id);
+    } else if (name === "canvas_run_generation") {
+        noteTarget(input.nodeId);
+    } else if (name === "canvas_set_viewport") {
+        const viewportError = xyError("viewport", recordOf(input.viewport));
+        if (viewportError) return viewportError;
+    } else if (["canvas_create_node", "canvas_create_text_node", "canvas_create_config_node", "canvas_create_image_prompt_flow", "canvas_create_generation_flow", "canvas_generate_text", "canvas_generate_image", "canvas_generate_video", "canvas_generate_audio"].includes(name)) {
+        const coordError = xyError("入参", input);
+        if (coordError) return coordError;
+    }
+    if (missing.length) return `目标节点不存在：${missing.join("、")}（可能已被删除或 id 有误，请先用 canvas_get_state 确认当前节点后再操作）`;
+    return null;
+}
+
+/** 会改动既有节点的 op 类型（locked 硬拒绝的判定范围）：改/删/移动对齐/在既有节点上执行生成。新建连线（connect_nodes）与插入新节点（insert_between）不改目标节点本身，不在内。 */
+const LOCKED_WRITE_OP_TYPES = new Set(["update_node", "delete_node", "run_generation", "align_nodes", "distribute_nodes"]);
+
+/** 找出 ops 里以 locked 节点为写改目标的节点清单（按出现顺序去重）；快照缺失或无命中返回空数组。 */
+export function findLockedTargets(ops: unknown, snapshot: CanvasSnapshot | null): CanvasNode[] {
+    if (!Array.isArray(ops) || !snapshot?.nodes?.length) return [];
+    const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
+    const found: CanvasNode[] = [];
+    const seen = new Set<string>();
+    const check = (id: unknown) => {
+        if (typeof id !== "string" || seen.has(id)) return;
+        const node = byId.get(id);
+        if (node?.metadata?.locked === true) {
+            seen.add(id);
+            found.push(node);
+        }
+    };
+    for (const raw of ops) {
+        const op = recordOf(raw);
+        if (!LOCKED_WRITE_OP_TYPES.has(String(op.type))) continue;
+        if (op.type === "update_node") check(op.id);
+        else if (op.type === "run_generation") check(op.nodeId);
+        else {
+            check(op.id);
+            if (Array.isArray(op.ids)) op.ids.forEach(check);
+        }
+    }
+    return found;
+}
+
+/** 找出 ops 里被删除/覆盖的已定稿（finalized）节点及影响面（关联连线数）；快照缺失或无命中返回空数组。 */
+export function findFinalizedTargets(ops: unknown, snapshot: CanvasSnapshot | null): Array<{ node: CanvasNode; action: "删除" | "覆盖"; connectionCount: number }> {
+    if (!Array.isArray(ops) || !snapshot?.nodes?.length) return [];
+    const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
+    const connections = snapshot.connections || [];
+    const found: Array<{ node: CanvasNode; action: "删除" | "覆盖"; connectionCount: number }> = [];
+    const seen = new Set<string>();
+    const add = (id: unknown, action: "删除" | "覆盖") => {
+        if (typeof id !== "string" || seen.has(id)) return;
+        const node = byId.get(id);
+        if (node?.metadata?.finalized !== true) return;
+        seen.add(id);
+        found.push({ node, action, connectionCount: connections.filter((connection) => connection.fromNodeId === id || connection.toNodeId === id).length });
+    };
+    for (const raw of ops) {
+        const op = recordOf(raw);
+        if (op.type === "delete_node") {
+            add(op.id, "删除");
+            if (Array.isArray(op.ids)) op.ids.forEach((id) => add(id, "删除"));
+        } else if (op.type === "update_node") {
+            add(op.id, "覆盖");
+        }
+    }
+    return found;
 }

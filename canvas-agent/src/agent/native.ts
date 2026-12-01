@@ -3,7 +3,10 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
-import { toolDescriptions, toolInputSchemas, toolNames } from "../canvas/schemas.js";
+import { buildCanvasToolRequest } from "../canvas/operations.js";
+import { toolDescriptions, toolInputSchemas, toolNames, type ToolName } from "../canvas/schemas.js";
+import { findFinalizedTargets } from "../canvas/tools.js";
+import type { CanvasSnapshot } from "../canvas/types.js";
 import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
 import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
@@ -29,8 +32,12 @@ export type NativeDeps = {
     idleTimeoutMs?: number;
     /** 上游可重试失败的退避间隔（毫秒）；默认 [1000, 3000]（最多再试 2 次），测试可注入更小值。 */
     retryDelaysMs?: number[];
-    /** 跳过生成类工具的付费确认关卡；默认不跳过（关卡开启），仅测试等无面板场景显式设置。 */
+    /** 跳过生成类工具的付费确认关卡；默认不跳过（关卡开启），仅测试等无面板场景显式设置。只影响生成审批，不影响已定稿节点的强确认门。 */
     skipGenerationApproval?: boolean;
+    /** 回合上下文登记（HTTP 层把 session.setTurnContext 接进来）：回合入口登记 txnId 与会话、结束清除，操作审计靠它打归属。 */
+    setTurnContext?: (context: { txnId: string; conversationId?: string } | null) => void;
+    /** 读取当前画布快照（HTTP 层接 session.currentCanvasSnapshot）；已定稿强确认门按快照判定目标节点，未接或无画布时门禁跳过。 */
+    getCanvasSnapshot?: () => CanvasSnapshot | null;
     /** 单轮预算上限覆盖；默认 TURN_BUDGET_CAPS，测试可注入更小值。 */
     budgetCaps?: TurnBudgetCaps;
 };
@@ -227,6 +234,9 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
     const controller = new AbortController();
     const registryKey = conversationId || crypto.randomUUID();
     activeNativeTurns.set(registryKey, controller);
+    /** 本轮事务 id：回合入口铸造，登记到 session 的回合上下文里，本轮全部画布操作审计与费用记录共用它作关联键。 */
+    const txnId = `txn-${crypto.randomUUID()}`;
+    deps.setTurnContext?.({ txnId, ...(conversationId ? { conversationId } : {}) });
     const historyStore = deps.historyStore ?? getDefaultNativeHistoryStore();
     const entry = conversationId ? historyStore.getEntry(conversationId) : undefined;
     let history = sanitizeHistoryTail(entry?.messages ?? []);
@@ -355,6 +365,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 type: "call",
                 ts: new Date().toISOString(),
                 conversationId: conversationId || null,
+                txnId,
                 model: deps.modelConfig.model,
                 promptTokens: reply.usage?.promptTokens ?? null,
                 completionTokens: reply.usage?.completionTokens ?? null,
@@ -435,6 +446,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 type: "turn",
                 ts: new Date().toISOString(),
                 conversationId: conversationId || null,
+                txnId,
                 model: deps.modelConfig.model,
                 promptTokens: cost.hasUsage ? cost.promptTokens : null,
                 completionTokens: cost.hasUsage ? cost.completionTokens : null,
@@ -442,6 +454,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 generationCalls: cost.generationCalls,
             }, deps.costLedgerDir);
         }
+        deps.setTurnContext?.(null);
         if (activeNativeTurns.get(registryKey) === controller) activeNativeTurns.delete(registryKey);
     }
 }
@@ -565,10 +578,11 @@ function generationApprovalSummary(name: string, input: unknown): string {
 }
 
 /**
- * 生成类工具执行前向面板发确认请求并原地等待决定（复用 Codex 审批卡通道）。
- * 拒绝/超时/被停止都按「跳过本次生成」处理并把原因回给模型收尾，不算工具失败；关卡自身异常一律按拒绝处理（fail-closed）。
+ * 工具执行前向面板发确认请求并原地等待决定（复用 Codex 审批卡通道，生成审批与已定稿强确认共用）。
+ * options.detail 是随载荷带给面板渲染的影响清单文本（如已定稿节点的删除/覆盖清单），面板会展示给用户看。
+ * 拒绝/超时/被停止都由调用方按「跳过本次调用」处理，不算工具失败；关卡自身异常一律按拒绝处理（fail-closed）。
  */
-function requestNativeApproval(call: NativeToolCall, input: unknown, emit: AgentEmit, signal?: AbortSignal): Promise<string> {
+function requestNativeApproval(call: NativeToolCall, input: unknown, emit: AgentEmit, signal?: AbortSignal, options: { reason?: string; detail?: string; approvalKind?: string } = {}): Promise<string> {
     const requestId = crypto.randomUUID();
     return new Promise((resolve) => {
         let settled = false;
@@ -584,12 +598,45 @@ function requestNativeApproval(call: NativeToolCall, input: unknown, emit: Agent
         timer.unref?.();
         pendingNativeApprovals.set(requestId, finish);
         signal?.addEventListener("abort", () => finish("cancel"), { once: true });
-        emit("codex_approval", { requestId, method: "native_generation", reason: generationApprovalSummary(call.function.name, input), agent: "native" });
+        emit("codex_approval", { requestId, method: "native_generation", reason: options.reason ?? generationApprovalSummary(call.function.name, input), ...(options.detail ? { detail: options.detail } : {}), ...(options.approvalKind ? { approvalKind: options.approvalKind } : {}), agent: "native" });
     });
 }
 
 /** 一次工具调用的结果：回填给模型的内容、失败时的原始错误（供回合熔断判定）、调用指纹。 */
 type NativeToolOutcome = { content: string; error?: string; fingerprint: string };
+
+/**
+ * 已定稿节点强确认门（仅 native）：本次调用翻译出的 ops 若包含对已定稿节点的删除/覆盖，
+ * 先按快照算影响清单（标题、动作、关联连线数），走审批通道请用户确认后才放行。
+ * 此门不受审批模式影响：不查「本会话已自动」的生成豁免集合，acceptForSession 也只对本次生效、不记录；
+ * 拒绝/超时（300 秒，沿用审批通道的 fail-closed 语义）返回一条跳过说明回给模型，不算工具失败。
+ * 无快照来源（deps 未接 getCanvasSnapshot）、无快照或无定稿目标时返回 null，行为与此前一致。
+ */
+async function requestFinalizedApproval(call: NativeToolCall, input: unknown, emit: AgentEmit, deps: NativeDeps, signal: AbortSignal | undefined, fingerprint: string): Promise<NativeToolOutcome | null> {
+    const snapshot = deps.getCanvasSnapshot?.() ?? null;
+    if (!snapshot) return null;
+    let ops: unknown;
+    try {
+        ops = (buildCanvasToolRequest(call.function.name as ToolName, input as Record<string, unknown>, snapshot).input as { ops?: unknown }).ops;
+    } catch {
+        return null; // 非 ops 类工具（站点/读取/记忆等）翻译不出 ops，本门不适用。
+    }
+    const targets = findFinalizedTargets(ops, snapshot);
+    if (!targets.length) return null;
+    const describe = targets.map(({ node, action, connectionCount }) => `${action}「${node.title || "未命名节点"}」（${node.id}）${connectionCount ? `，关联连线 ${connectionCount} 条` : ""}`);
+    const detail = `以下节点已被用户标记为已定稿，受保护：\n${describe.map((line) => `- ${line}`).join("\n")}\n请确认是否继续。`;
+    let decision = "decline";
+    try {
+        decision = await requestNativeApproval(call, input, emit, signal, { reason: `即将删除/覆盖 ${targets.length} 个已定稿节点，需要你确认`, detail, approvalKind: "finalized" });
+    } catch {
+        decision = "decline";
+    }
+    if (decision === "accept" || decision === "acceptForSession") return null;
+    const note = `用户未确认对已定稿节点的操作，已跳过本次调用。受影响的已定稿节点：${describe.join("；")}。请勿重试这次操作，向用户说明情况并等待下一步指示。`;
+    emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: call.function.name, arguments: input } });
+    emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: call.function.name, arguments: input, result: note } });
+    return { content: note, fingerprint };
+}
 
 /** 执行一次工具调用，广播工具活动事件，并返回回填给模型的结果文本。生成类工具先过付费确认关卡。 */
 async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: NativeDeps, gate: { conversationId?: string; signal?: AbortSignal; budget?: { caps: TurnBudgetCaps; counters: { toolSteps: number; generations: number } } } = {}): Promise<NativeToolOutcome> {
@@ -612,6 +659,9 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
         gate.budget.counters.toolSteps += 1;
         if (GENERATION_TOOL_NAMES.has(name) && gate.budget.counters.generations >= gate.budget.caps.generations) return skipWithNote(`本轮生成次数已达上限 ${gate.budget.caps.generations}，已跳过本次生成。请基于已有结果向用户收尾汇报。`);
     }
+    // 已定稿强确认门排在生成审批之前：先护内容资产（删/覆盖定稿）再谈付费（生成），且此门独立于生成审批的模式与跳过开关。
+    const finalizedSkip = await requestFinalizedApproval(call, input, emit, deps, gate.signal, fingerprint);
+    if (finalizedSkip) return finalizedSkip;
     if (!deps.skipGenerationApproval && GENERATION_TOOL_NAMES.has(name) && !(gate.conversationId && generationApprovedConversations.has(gate.conversationId))) {
         let decision = "decline";
         try {

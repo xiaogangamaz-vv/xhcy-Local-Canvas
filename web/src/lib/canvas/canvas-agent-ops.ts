@@ -59,6 +59,8 @@ export type CanvasAgentSnapshot = {
     connections: CanvasConnection[];
     selectedNodeIds: string[];
     viewport: ViewportTransform;
+    /** 本轮 @ 引用的节点 id（面板发送回合前随快照上报，Agent 侧据此给这些节点全量信息）。 */
+    focusNodeIds?: string[];
     receipt?: CanvasAgentOpReceipt;
 };
 
@@ -91,6 +93,8 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
     let viewport = snapshot.viewport;
     const receipt: CanvasAgentOpReceipt = { applied: 0, failed: [], createdNodes: [], updatedNodeIds: [], deletedNodeIds: [], createdConnections: [], deletedConnectionIds: [] };
     const fail = (index: number, type: string, error: string) => receipt.failed.push({ index, type, error });
+    // locked 第二道防线：目标节点被用户锁定时写改类 op 直接记失败（整批拒绝在 Agent 侧，这里只兜底逐条拦）。
+    const lockedNode = (id: string) => nodes.find((node) => node.id === id && node.metadata?.locked === true);
 
     (Array.isArray(ops) ? ops : []).forEach((rawOp, index) => {
         const op = sanitizeCanvasAgentOp(rawOp);
@@ -104,7 +108,22 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
         }
         if (op.type === "run_generation") return;
         if (op.type === "add_node") {
-            const nodeType = op.nodeType && isRegisteredNodeType(op.nodeType) ? op.nodeType : CanvasNodeType.Text;
+            // 幂等：带确定性 id 且节点已存在时不重复建，把既有节点计入回执（Agent 重试同一调用不会建出副本）。
+            if (op.id) {
+                const existing = nodes.find((node) => node.id === op.id);
+                if (existing) {
+                    selectedNodeIds = [existing.id];
+                    receipt.applied += 1;
+                    receipt.createdNodes.push({ id: existing.id, type: existing.type, title: existing.title, x: existing.position.x, y: existing.position.y, width: existing.width, height: existing.height });
+                    return;
+                }
+            }
+            // 类型白名单：未注册的类型直接回执失败，不再静默降级成文本节点。
+            if (op.nodeType && !isRegisteredNodeType(op.nodeType)) {
+                fail(index, op.type, `未知节点类型：${op.nodeType}`);
+                return;
+            }
+            const nodeType = op.nodeType || CanvasNodeType.Text;
             const spec = getNodeSpec(nodeType);
             const node: CanvasNodeData = {
                 id: op.id || `${nodeType}-${Date.now()}-${index}`,
@@ -129,6 +148,10 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 fail(index, op.type, `节点不存在：${op.id}`);
                 return;
             }
+            if (lockedNode(op.id)) {
+                fail(index, op.type, `节点已锁定，无法修改：${op.id}`);
+                return;
+            }
             nodes = nodes.map((node) => (node.id === op.id ? { ...node, ...op.patch, metadata: { ...node.metadata, ...op.patch?.metadata, ...op.metadata } } : node));
             receipt.applied += 1;
             receipt.updatedNodeIds.push(op.id);
@@ -138,6 +161,13 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             const ids = new Set(explicitIds.length ? explicitIds : op.nodeType ? nodes.filter((node) => node.type === op.nodeType).map((node) => node.id) : []);
             explicitIds.forEach((id) => {
                 if (!nodes.some((node) => node.id === id)) fail(index, op.type, `节点不存在：${id}`);
+            });
+            // 锁定节点不删：逐个记失败并从待删集合里剔除，其余节点照常删。
+            ids.forEach((id) => {
+                if (lockedNode(id)) {
+                    fail(index, op.type, `节点已锁定，无法删除：${id}`);
+                    ids.delete(id);
+                }
             });
             const removed = nodes.filter((node) => ids.has(node.id)).map((node) => node.id);
             nodes = nodes.filter((node) => !ids.has(node.id));
@@ -242,6 +272,11 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             const targets = nodes.filter((node) => (op.ids || []).includes(node.id));
             const missing = (op.ids || []).filter((id) => !nodes.some((node) => node.id === id));
             if (missing.length) fail(index, op.type, `节点不存在：${missing.join("、")}`);
+            const lockedTargets = targets.filter((node) => node.metadata?.locked === true);
+            if (lockedTargets.length) {
+                fail(index, op.type, `节点已锁定，无法移动：${lockedTargets.map((node) => node.id).join("、")}`);
+                return;
+            }
             if (targets.length < 2) {
                 if (!missing.length) fail(index, op.type, "对齐至少需要 2 个存在的节点");
                 return;
@@ -268,6 +303,11 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             const targets = nodes.filter((node) => (op.ids || []).includes(node.id));
             const missing = (op.ids || []).filter((id) => !nodes.some((node) => node.id === id));
             if (missing.length) fail(index, op.type, `节点不存在：${missing.join("、")}`);
+            const lockedTargets = targets.filter((node) => node.metadata?.locked === true);
+            if (lockedTargets.length) {
+                fail(index, op.type, `节点已锁定，无法移动：${lockedTargets.map((node) => node.id).join("、")}`);
+                return;
+            }
             if (targets.length < 3) {
                 if (!missing.length) fail(index, op.type, "分布至少需要 3 个存在的节点");
                 return;
