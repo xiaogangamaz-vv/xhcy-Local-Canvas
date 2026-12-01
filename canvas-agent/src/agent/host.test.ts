@@ -80,13 +80,13 @@ function testNativeDeps(baseUrl: string): NativeDeps {
     };
 }
 
-test("registry holds native, codex and claude in order, and descriptors keep the diagnostics shape", async () => {
-    assert.deepEqual(listProviders().map((provider) => provider.id), ["native", "codex", "claude"]);
+test("registry holds native, codex, claude and qwen in order, and descriptors keep the diagnostics shape", async () => {
+    assert.deepEqual(listProviders().map((provider) => provider.id), ["native", "codex", "claude", "qwen", "opencode"]);
     assert.equal(getProvider("native")?.label, "内置 Agent");
     assert.equal(getProvider("missing"), undefined);
 
     const descriptors = listProviderDescriptors();
-    assert.deepEqual(descriptors.map((descriptor) => descriptor.id), ["native", "codex", "claude"]);
+    assert.deepEqual(descriptors.map((descriptor) => descriptor.id), ["native", "codex", "claude", "qwen", "opencode"]);
     // 与 /agent/diagnostics 相同的投影方式：{id,label,status,capabilities}，形状不许变。
     const projected = await Promise.all(descriptors.map(async (descriptor) => ({ id: descriptor.id, label: descriptor.label, status: await descriptor.probe(), capabilities: descriptor.capabilities() })));
     assert.equal(projected[0].status.available, true);

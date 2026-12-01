@@ -6,6 +6,8 @@ import { claudeProvider } from "./claude.js";
 import { interruptCodexTurn, listCodexModels, runCodexTurn } from "./codex.js";
 import { listProviders, registerProvider, type AgentProvider, type AgentProviderDescriptor, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
 import { interruptNativeTurn, isCodexAvailable, runNativeTurn, type NativeDeps } from "./native.js";
+import { opencodeProvider } from "./opencode.js";
+import { qwenProvider } from "./qwen.js";
 import type { AgentEmit } from "./types.js";
 
 export type { AgentProviderCapabilities, AgentProviderDescriptor, AgentProviderStatus } from "./host.js";
@@ -195,3 +197,5 @@ async function stopCodexTurn(handle: TurnHandle) {
 registerProvider(nativeProvider);
 registerProvider(codexProvider);
 registerProvider(claudeProvider);
+registerProvider(qwenProvider);
+registerProvider(opencodeProvider);

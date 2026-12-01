@@ -7,7 +7,7 @@ import { answerPendingAsk, cancelPendingAsk, hasPendingAsk } from "../agent/asks
 import { interruptClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
 import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval } from "../agent/native.js";
-import { createTurnHandle, getProvider } from "../agent/host.js";
+import { createTurnHandle, getProvider, type TurnHandle } from "../agent/host.js";
 import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
@@ -20,6 +20,61 @@ import { DEFAULT_PORT, ensureSiteWorkspace, loadConfig, saveConfig, updateSiteWo
 import { logger } from "../utils/logger.js";
 import { checkVersions } from "../version-check.js";
 import { SkillStore, SkillStoreError } from "../skills/store.js";
+
+/** 通用 provider 回合的在途句柄登记：key = providerId + conversationId，供 provider-interrupt 按 provider（可再按会话）定位停止。 */
+const providerTurnHandles = new Map<string, Set<TurnHandle>>();
+
+/**
+ * 通用 provider 回合路由（qwen 起的新 provider 共用这一条，不再逐个加专属路由）：
+ * POST /agent/provider-turn 经宿主注册表分发一轮对话，事件走既有 SSE 通道（agent 字段 = providerId）；
+ * POST /agent/provider-interrupt 按 provider（可选 conversationId）停止在途回合，口径与 /agent/claude/interrupt 同款（有回合 200、无回合 409、未知 provider 404）。
+ * 既有 /agent/claude/turn 等专属路由保持不动，面板老路径不回退。
+ */
+export function registerProviderTurnRoutes(app: express.Express, emit: (type: string, payload: unknown) => void) {
+    app.post("/agent/provider-turn", (req, res) => {
+        const providerId = String(req.body?.providerId || "").trim();
+        const prompt = String(req.body?.prompt || "");
+        if (!prompt.trim()) return res.status(400).json({ ok: false, error: "请输入任务内容" });
+        const provider = providerId ? getProvider(providerId) : undefined;
+        if (!provider) return res.status(404).json({ ok: false, error: `未知运行时：${providerId || "(未提供 providerId)"}` });
+        const attachments = Array.isArray(req.body?.attachments) ? (req.body.attachments as AgentAttachment[]) : undefined;
+        if (attachments?.length && !provider.capabilities().attachments) return res.status(400).json({ ok: false, error: `${provider.label} 不支持附件输入，请去掉附件后重试` });
+        const conversationId = String(req.body?.conversationId || "").trim();
+        const resumeToken = String(req.body?.resumeToken || "").trim() || undefined;
+        const model = String(req.body?.model || "").trim() || undefined;
+        const handle = createTurnHandle();
+        const key = `${providerId}\0${conversationId}`;
+        let handles = providerTurnHandles.get(key);
+        if (!handles) {
+            handles = new Set();
+            providerTurnHandles.set(key, handles);
+        }
+        handles.add(handle);
+        void provider
+            .send({ conversationId, userText: prompt, resumeToken, model, attachments }, emit, handle)
+            .finally(() => {
+                handles.delete(handle);
+                if (!handles.size && providerTurnHandles.get(key) === handles) providerTurnHandles.delete(key);
+            });
+        res.json({ ok: true });
+    });
+    app.post("/agent/provider-interrupt", (req, res) => {
+        const providerId = String(req.body?.providerId || "").trim();
+        const provider = providerId ? getProvider(providerId) : undefined;
+        if (!provider) return res.status(404).json({ ok: false, error: `未知运行时：${providerId || "(未提供 providerId)"}` });
+        const conversationId = String(req.body?.conversationId || "").trim();
+        const targets: TurnHandle[] = [];
+        for (const [key, handles] of providerTurnHandles) {
+            const separator = key.indexOf("\0");
+            if (key.slice(0, separator) !== providerId) continue;
+            if (conversationId && key.slice(separator + 1) !== conversationId) continue;
+            targets.push(...handles);
+        }
+        if (!targets.length) return res.status(409).json({ ok: false, error: "当前没有可停止的任务" });
+        void Promise.all(targets.map((handle) => provider.stop(handle))).catch(() => {});
+        res.json({ ok: true });
+    });
+}
 
 /** 启动仅监听本机的 Canvas Agent HTTP 服务。 */
 export function startHttpServer() {
@@ -472,6 +527,8 @@ export function startHttpServer() {
         const ok = interruptClaudeTurn(String(req.body?.conversationId || "").trim() || undefined);
         res.status(ok ? 200 : 409).json({ ok, ...(ok ? {} : { error: "当前没有可停止的任务" }) });
     });
+    // 通用 provider 回合路由：qwen 起的新 provider 统一走这一条分发/中断，不再逐个加专属路由。
+    registerProviderTurnRoutes(app, emit);
     app.post("/agent/native/turn", (req, res) => {
         const prompt = String(req.body?.prompt || "");
         const baseUrl = String(req.body?.baseUrl || "").trim();
