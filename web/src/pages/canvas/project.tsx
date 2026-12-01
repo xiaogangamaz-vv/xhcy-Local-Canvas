@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 
 import { requestEdit, requestGeneration, requestImageQuestion } from "@/services/api/image";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
-import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
+import { createVideoGenerationTask, isVideoTaskFailed, isVideoTaskLost, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { ensureImagePreview, uploadImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
@@ -360,11 +360,8 @@ function InfiniteCanvasPage() {
             try {
                 const generationConfig = buildGenerationConfig(effectiveConfig, node, "video");
                 if (!isAiConfigReady(generationConfig, generationConfig.model)) {
-                    if (silent) {
-                        setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: t("workbench.configFirst") } } : item)));
-                        return;
-                    }
-                    openConfigDialog(true);
+                    // 静默领养时配置还没配好：不标错、不动节点（videoTaskId 保留），等配置就绪后由领养扫描补跑；手动触发才弹配置框。
+                    if (!silent) openConfigDialog(true);
                     return;
                 }
                 setRunningNodeId(node.id);
@@ -405,7 +402,7 @@ function InfiniteCanvasPage() {
                                       ...item.metadata,
                                       status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
                                       errorDetails: item.metadata?.content ? undefined : errorDetails,
-                                      ...(isVideoTaskFailed(error) ? { videoTaskId: undefined } : {}),
+                                      ...(isVideoTaskFailed(error) || isVideoTaskLost(error) ? { videoTaskId: undefined } : {}),
                                   },
                               }
                             : item,
@@ -509,12 +506,15 @@ function InfiniteCanvasPage() {
         void restore();
     }, [hydrated, navigate, openProject, projectId]);
 
+    // 领养扫描的补跑触发口径：项目打开时跑一次；之后任一渠道的地址/密钥/模型名单实际变化时再补跑一次
+    // （字符串签名只随这些内容变，不随配置对象身份抖动）。已在轮询或已完成的节点会被 pollVideoNodeTask
+    // 的守卫跳过，补跑不会造成重复轮询；配置从未就绪变就绪时，先前静默跳过的节点在这里被重新领养。
+    const channelReadinessSignature = effectiveConfig.channels.map((channel) => `${channel.id}:${channel.baseUrl.trim() ? 1 : 0}:${channel.apiKey.trim() ? 1 : 0}:${channel.models.map((model) => model.name).join(",")}`).join("|");
     useEffect(() => {
         if (!projectLoaded) return;
         nodesRef.current.filter(hasResumableVideoTask).forEach((node) => void pollVideoNodeTask(node, true));
-        // Resume once after the current canvas is restored, not on later config identity changes.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [projectLoaded]);
+    }, [projectLoaded, channelReadinessSignature]);
 
     useEffect(() => {
         if (!projectLoaded || !["new", "recent", "choose"].includes(searchParams.get("mode") || "")) return;
@@ -2830,7 +2830,7 @@ function InfiniteCanvasPage() {
                                           ...node.metadata,
                                           status: NODE_STATUS_ERROR,
                                           errorDetails,
-                                          ...(isVideoTaskFailed(error) && node.type === CanvasNodeType.Video ? { videoTaskId: undefined } : {}),
+                                          ...((isVideoTaskFailed(error) || isVideoTaskLost(error)) && node.type === CanvasNodeType.Video ? { videoTaskId: undefined } : {}),
                                       },
                                   }
                             : node,
@@ -3008,7 +3008,7 @@ function InfiniteCanvasPage() {
                                       status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
                                       errorDetails: item.metadata?.content ? undefined : errorDetails,
                                       images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)),
-                                      ...(isVideoTaskFailed(error) && item.type === CanvasNodeType.Video ? { videoTaskId: undefined } : {}),
+                                      ...((isVideoTaskFailed(error) || isVideoTaskLost(error)) && item.type === CanvasNodeType.Video ? { videoTaskId: undefined } : {}),
                                   },
                               }
                             : item,

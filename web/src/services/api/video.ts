@@ -49,16 +49,7 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
 
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
     try {
-        // 240 次 × 2.5s = 10 分钟上限；慢视频任务常常超过 5 分钟，改大避免误报超时。
-        for (let attempt = 0; attempt < 240; attempt += 1) {
-            if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-            const state = await pollVideoGenerationTask(config, task, options);
-            if (state.status === "completed") return state.result;
-            if (state.status === "failed") throw videoTaskFailed(state.error);
-            if (attempt === 239) throw new Error(apiText("videoTimeout", { provider: "" }));
-            await delay(2500, options?.signal);
-        }
-        throw new Error(apiText("videoTimeout", { provider: "" }));
+        return await waitForVideoPoll(() => pollVideoGenerationTask(config, task, options), options);
     } catch (error) {
         // 用户点了停止：本地中断 + 通知上游取消，避免任务继续计费
         if (task.provider === "openai" && options?.signal?.aborted) {
@@ -68,13 +59,83 @@ export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGe
     }
 }
 
+/** 轮询容错阈值：连续查不到（404）≥3 次判任务丢失；连续其它错误 ≥5 次才放弃并抛原错误。任一正常返回（pending/completed/failed）清零两个计数。 */
+export const VIDEO_POLL_MISS_LIMIT = 3;
+export const VIDEO_POLL_TRANSIENT_LIMIT = 5;
+
+type VideoPollWaitOptions = RequestOptions & {
+    maxAttempts?: number;
+    /** 测试注入点：默认按 2.5s 节奏等待。 */
+    sleep?: (signal?: AbortSignal) => Promise<void>;
+};
+
+/**
+ * 反复轮询直到任务完成/失败。单次查询出错不立即判死：任务刚提交时上游可能还没落库（404）、
+ * 网络也可能抖动，按上面的阈值容忍连续错误；任务自身报 failed 仍立即抛出，不被容错吞掉。
+ * 240 次 × 2.5s = 10 分钟上限；慢视频任务常常超过 5 分钟，改大避免误报超时。
+ */
+export async function waitForVideoPoll(poll: () => Promise<VideoGenerationTaskState>, options?: VideoPollWaitOptions): Promise<VideoGenerationResult> {
+    const maxAttempts = options?.maxAttempts ?? 240;
+    const sleep = options?.sleep ?? ((signal?: AbortSignal) => delay(2500, signal));
+    let misses = 0;
+    let transients = 0;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        let state: VideoGenerationTaskState;
+        try {
+            state = await poll();
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            if (isVideoTaskNotFound(error)) {
+                misses += 1;
+                transients = 0;
+                if (misses >= VIDEO_POLL_MISS_LIMIT) throw videoTaskLost();
+            } else {
+                transients += 1;
+                misses = 0;
+                if (transients >= VIDEO_POLL_TRANSIENT_LIMIT) throw error;
+            }
+            if (attempt === maxAttempts - 1) break;
+            await sleep(options?.signal);
+            continue;
+        }
+        misses = 0;
+        transients = 0;
+        if (state.status === "completed") return state.result;
+        if (state.status === "failed") throw videoTaskFailed(state.error);
+        if (attempt === maxAttempts - 1) break;
+        await sleep(options?.signal);
+    }
+    throw new Error(apiText("videoTimeout", { provider: "" }));
+}
+
 export function isVideoTaskFailed(error: unknown) {
     return error instanceof Error && error.name === "VideoTaskFailed";
+}
+
+export function isVideoTaskLost(error: unknown) {
+    return error instanceof Error && error.name === "VideoTaskLost";
+}
+
+function isVideoTaskNotFound(error: unknown) {
+    return error instanceof Error && error.name === "VideoTaskNotFound";
 }
 
 function videoTaskFailed(message: string) {
     const error = new Error(message);
     error.name = "VideoTaskFailed";
+    return error;
+}
+
+function videoTaskNotFound(message: string) {
+    const error = new Error(message);
+    error.name = "VideoTaskNotFound";
+    return error;
+}
+
+function videoTaskLost() {
+    const error = new Error(apiText("videoTaskLost"));
+    error.name = "VideoTaskLost";
     return error;
 }
 
@@ -225,6 +286,9 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         if (VIDEO_FAILED_STATUS.has(status)) return { status: "failed", error: apiText("videoGenerationFailed") };
         return { status: "pending" };
     } catch (error) {
+        // 404 在这一层标记：原始 axios 错误的 response.status 到这里还完整，再往外 readAxiosError 会把状态压成文案，
+        // 等待层就分不清「任务还没落库/已丢失」和普通瞬时错误了。
+        if (axios.isAxiosError(error) && error.response?.status === 404) throw videoTaskNotFound(readAxiosError(error, apiText("videoTaskQueryFailed")));
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
 }
@@ -291,6 +355,8 @@ async function pollGeminiVideoTask(config: AiConfig, task: VideoGenerationTask, 
         const url = uri.includes("key=") ? uri : `${uri}${uri.includes("?") ? "&" : "?"}key=${config.apiKey}`;
         return { status: "completed", result: await videoResultFromUrl(url, options) };
     } catch (error) {
+        // 同 pollOpenAIVideoTask：404 在状态最可靠的这一层标记成具名错误，交给等待层计数判丢失。
+        if (axios.isAxiosError(error) && error.response?.status === 404) throw videoTaskNotFound(readAxiosError(error, apiText("videoTaskQueryFailed")));
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
 }
