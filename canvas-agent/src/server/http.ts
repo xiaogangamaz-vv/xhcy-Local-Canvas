@@ -5,13 +5,14 @@ import express, { type NextFunction, type Request, type Response } from "express
 
 import { runClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
-import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval, runNativeTurn } from "../agent/native.js";
+import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval } from "../agent/native.js";
+import { createTurnHandle, getProvider } from "../agent/host.js";
 import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
 import { messageMetadataStore } from "../agent/message-metadata.js";
 import { getDefaultProjectMemoryStore } from "../agent/project-memory.js";
-import { listProviderDescriptors } from "../agent/providers.js";
+import { bindNativeProviderDeps, listProviderDescriptors } from "../agent/providers.js";
 import type { AgentAttachment, AgentPermissionMode } from "../agent/types.js";
 import { AGENT_PROTOCOL_VERSION, CanvasSession } from "../canvas/session.js";
 import { DEFAULT_PORT, ensureSiteWorkspace, loadConfig, saveConfig, updateSiteWorkspace, type CanvasAgentConfig } from "../config.js";
@@ -30,6 +31,13 @@ export function startHttpServer() {
     const initialWorkspace = ensureSiteWorkspace(config);
     const session = new CanvasSession(initialWorkspace.activeThreadId || "");
     const skillStore = new SkillStore(initialWorkspace.workspacePath);
+    // 内置 Agent 的会话级依赖在启动时绑给 native provider；逐轮变化的模型配置随请求经 TurnRequest.modelConfig 传入。
+    bindNativeProviderDeps({
+        callTool: (name, input) => session.callTool(name, input),
+        setTurnContext: (context) => session.setTurnContext(context),
+        getCanvasSnapshot: () => session.currentCanvasSnapshot(),
+        workspacePath: initialWorkspace.workspacePath,
+    });
     /** 将 Agent 事件广播到所属线程或全部网页。 */
     const emit = (type: string, payload: unknown) => {
         const value = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : { value: payload };
@@ -468,7 +476,14 @@ export function startHttpServer() {
             }
         }
         const effectivePrompt = attachmentRefs.length ? withAttachmentContext(prompt, attachmentRefs) : prompt;
-        const turnPromise = runNativeTurn(effectivePrompt, emit, { callTool: (name, input) => session.callTool(name, input), setTurnContext: (context) => session.setTurnContext(context), getCanvasSnapshot: () => session.currentCanvasSnapshot(), modelConfig: { baseUrl, apiKey, model }, workspacePath: initialWorkspace.workspacePath }, { conversationId, projectId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) });
+        // 经宿主注册表取 native provider 执行本轮；请求/响应形状与此前直调 runNativeTurn 时一致。
+        const nativeProvider = getProvider("native");
+        const turnPromise = nativeProvider
+            ? nativeProvider.send({ conversationId: conversationId || "", userText: effectivePrompt, model, modelConfig: { baseUrl, apiKey, model }, projectId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) }, emit, createTurnHandle())
+            : Promise.resolve().then(() => {
+                  emit("agent_error", { message: "内置 Agent 运行时未注册" });
+                  emit("agent_done", { agent: "native", code: 1 });
+              });
         if (registeredClientId) {
             void turnPromise.finally(() => {
                 session.clearTurnAttachments(registeredClientId);

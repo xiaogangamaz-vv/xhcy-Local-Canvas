@@ -8,7 +8,14 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { fetchAgentCosts, fetchAgentJson, setAgentExternalGeneration, type AgentCostsResponse } from "@/services/api/canvas-agent";
 import type { AgentRuntime } from "@/stores/use-agent-store";
 
-type AgentDiagnostics = { ok?: boolean; uptimeMs?: number; workspacePath?: string; skillsCount?: number; codexAvailable?: boolean; externalGeneration?: boolean };
+type AgentProviderDiagnostics = {
+    id: string;
+    label: string;
+    status: { available: boolean; version: string | null; loggedIn: boolean | null; detail?: string };
+    capabilities: { stateful: boolean; tools: string; attachments: boolean; contextWindow: number | null };
+};
+
+type AgentDiagnostics = { ok?: boolean; uptimeMs?: number; workspacePath?: string; skillsCount?: number; codexAvailable?: boolean; externalGeneration?: boolean; providers?: AgentProviderDiagnostics[] };
 
 // 白标：默认不展示任何上游安装命令。需要恢复时用 VITE_AGENT_COMMAND 指定自己的
 // 启动命令、VITE_AGENT_PLUGIN_ID 指定自己的 Codex 插件 ID。
@@ -270,6 +277,7 @@ export function AgentConnectView({
                             {t("agent.diagnostics.loading")}
                         </div>
                     ) : (
+                        <>
                         <div className="mt-2 grid gap-1.5 text-xs leading-5">
                             <div className="flex items-baseline justify-between gap-3">
                                 <span style={{ color: theme.node.muted }}>{t("agent.diagnostics.service")}</span>
@@ -298,6 +306,42 @@ export function AgentConnectView({
                                 </div>
                             ) : null}
                         </div>
+                        {diagnostics.providers?.length ? (
+                            <div className="mt-3 border-t pt-2.5" style={{ borderColor: theme.node.stroke }}>
+                                <div className="text-xs font-medium leading-5">{t("agent.diagnostics.providers")}</div>
+                                <div className="mt-1.5 grid gap-2.5">
+                                    {diagnostics.providers.map((provider) => {
+                                        const loginText = provider.status.loggedIn === null ? t("agent.diagnostics.providerLoginUnknown") : provider.status.loggedIn ? t("agent.diagnostics.providerLoggedIn") : t("agent.diagnostics.providerLoggedOut");
+                                        const rows: Array<[string, string]> = [
+                                            ...(provider.status.version ? [[t("agent.diagnostics.providerVersion"), provider.status.version] as [string, string]] : []),
+                                            [t("agent.diagnostics.providerLogin"), loginText],
+                                            [t("agent.diagnostics.providerSession"), provider.capabilities.stateful ? t("agent.diagnostics.providerStateful") : t("agent.diagnostics.providerStateless")],
+                                            [t("agent.diagnostics.providerTools"), provider.capabilities.tools],
+                                            [t("agent.diagnostics.providerAttachments"), provider.capabilities.attachments ? t("agent.diagnostics.providerSupported") : t("agent.diagnostics.providerUnsupported")],
+                                            [t("agent.diagnostics.providerContext"), provider.capabilities.contextWindow === null ? t("agent.diagnostics.providerContextByModel") : t("agent.diagnostics.providerContextTokens", { count: provider.capabilities.contextWindow.toLocaleString() })],
+                                        ];
+                                        return (
+                                            <div key={provider.id} className="grid gap-1.5 text-xs leading-5">
+                                                <div className="flex items-baseline justify-between gap-3">
+                                                    <span className="font-medium" style={{ color: theme.node.text }}>
+                                                        {provider.label}
+                                                    </span>
+                                                    <span style={{ color: provider.status.available ? theme.node.text : "#d97706" }}>{provider.status.available ? t("agent.diagnostics.providerAvailable") : t("agent.diagnostics.providerUnavailable")}</span>
+                                                </div>
+                                                {provider.status.detail ? <div style={{ color: theme.node.muted }}>{provider.status.detail}</div> : null}
+                                                {rows.map(([label, value]) => (
+                                                    <div key={label} className="flex items-baseline justify-between gap-3">
+                                                        <span style={{ color: theme.node.muted }}>{label}</span>
+                                                        <span style={{ color: theme.node.text }}>{value}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        ) : null}
+                        </>
                     )}
                     <div className="mt-3 border-t pt-2.5" style={{ borderColor: theme.node.stroke }}>
                         <div className="flex items-center justify-between gap-3">

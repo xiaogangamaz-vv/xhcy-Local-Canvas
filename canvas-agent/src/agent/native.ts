@@ -10,6 +10,7 @@ import type { CanvasSnapshot } from "../canvas/types.js";
 import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
 import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
+import type { TurnResult, TurnUsage } from "./host.js";
 import { getDefaultNativeHistoryStore, sanitizeHistoryTail, stripHistoryImages, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
 import { buildProjectMemoryInjection, getDefaultProjectMemoryStore, type ProjectMemoryStore } from "./project-memory.js";
 import type { AgentEmit } from "./types.js";
@@ -227,9 +228,9 @@ function buildUserContent(prompt: string, attachments: NativeAttachment[] | unde
     return images.length ? [{ type: "text", text: prompt }, ...images] : prompt;
 }
 
-/** 使用用户自己的 OpenAI 兼容模型执行一轮带画布工具的 Agent 任务。 */
-export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: NativeDeps, options: NativeTurnOptions = {}) {
-    if (!prompt.trim()) return;
+/** 使用用户自己的 OpenAI 兼容模型执行一轮带画布工具的 Agent 任务；返回值是宿主层归一的 TurnResult（事件通道保持不变）。 */
+export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: NativeDeps, options: NativeTurnOptions = {}): Promise<TurnResult> {
+    if (!prompt.trim()) return { error: "", aborted: false };
     const conversationId = String(options.conversationId || "").trim();
     const controller = new AbortController();
     const registryKey = conversationId || crypto.randomUUID();
@@ -242,8 +243,24 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
     let history = sanitizeHistoryTail(entry?.messages ?? []);
     let summaryText = entry?.summary?.text;
     let summaryCovers = entry?.summary?.coversMessages ?? 0;
-    /** 本轮成本累计：每收到一次模型回复记一行 call，整轮结束再记一行 turn 汇总。 */
-    const cost = { modelCalls: 0, promptTokens: 0, completionTokens: 0, hasUsage: false, toolCalls: 0, generationCalls: 0 };
+    /** 本轮成本累计：每收到一次模型回复记一行 call，整轮结束再记一行 turn 汇总。cached/reasoning 只有上游报告过才非 null。 */
+    const cost: { modelCalls: number; promptTokens: number; completionTokens: number; cachedTokens: number | null; reasoningTokens: number | null; hasUsage: boolean; toolCalls: number; generationCalls: number } = { modelCalls: 0, promptTokens: 0, completionTokens: 0, cachedTokens: null, reasoningTokens: null, hasUsage: false, toolCalls: 0, generationCalls: 0 };
+    /** 把成本累计归一成宿主层 TurnResult：resumeToken 就是会话 id，usage 只在上游报告过用量时出现。 */
+    const buildResult = (error: string, aborted = false): TurnResult => ({
+        ...(conversationId ? { resumeToken: conversationId } : {}),
+        error,
+        aborted,
+        ...(cost.hasUsage
+            ? {
+                  usage: {
+                      input_tokens: cost.promptTokens,
+                      output_tokens: cost.completionTokens,
+                      ...(cost.cachedTokens !== null ? { cache_read_input_tokens: cost.cachedTokens } : {}),
+                      ...(cost.reasoningTokens !== null ? { reasoning_output_tokens: cost.reasoningTokens } : {}),
+                  } satisfies TurnUsage,
+              }
+            : {}),
+    });
     /** 本轮预算计数（内存即可：进程崩溃时预算随回合消失，防重复扣费靠付费确认与逐步落盘，不靠预算文件）。 */
     const caps = deps.budgetCaps ?? TURN_BUDGET_CAPS;
     const budget = { requests: 0, toolSteps: 0, generations: 0 };
@@ -350,11 +367,15 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         for (let round = 0; round < MAX_ROUNDS; round++) {
             if (controller.signal.aborted) throw new Error("已被用户停止");
             const itemId = `${turnKey}-message-${round}`;
+            const reasoningItemId = `${turnKey}-reasoning-${round}`;
             const reply = await requestChatCompletion(deps.modelConfig, messages, (delta) => {
                 emit("agent_event", { agent: "native", type: "item.updated", item: { type: "agent_message", id: itemId, delta } });
             }, controller.signal, deps.idleTimeoutMs, deps.retryDelaysMs, (attempt, error) => {
                 emit("agent_log", { text: `模型服务暂时不可用（${errorMessage(error)}），正在进行第 ${attempt} 次重试…` });
-            }, countRequestAttempt);
+            }, countRequestAttempt, (reasoningDelta) => {
+                // 思考增量走与 Codex 同形的 reasoning item 通道（item.updated 带 delta，完成时另发 item.completed 带 summary）。
+                emit("agent_event", { agent: "native", type: "item.updated", item: { type: "reasoning", id: reasoningItemId, delta: reasoningDelta } });
+            });
             const callGenerationCalls = reply.toolCalls.filter((call) => GENERATION_TOOL_NAMES.has(call.function.name)).length;
             cost.modelCalls += 1;
             cost.toolCalls += reply.toolCalls.length;
@@ -363,6 +384,8 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 cost.hasUsage = true;
                 cost.promptTokens += reply.usage.promptTokens || 0;
                 cost.completionTokens += reply.usage.completionTokens || 0;
+                if (reply.usage.cachedTokens != null) cost.cachedTokens = (cost.cachedTokens ?? 0) + reply.usage.cachedTokens;
+                if (reply.usage.reasoningTokens != null) cost.reasoningTokens = (cost.reasoningTokens ?? 0) + reply.usage.reasoningTokens;
             }
             appendCostEntry({
                 type: "call",
@@ -376,11 +399,12 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 generationCalls: callGenerationCalls,
             }, deps.costLedgerDir);
             messages.push({ role: "assistant", content: reply.content || null, ...(reply.toolCalls.length ? { tool_calls: reply.toolCalls } : {}) });
+            if (reply.reasoning) emit("agent_event", { agent: "native", type: "item.completed", item: { type: "reasoning", id: reasoningItemId, summary: reply.reasoning } });
             if (reply.content) emit("agent_event", { agent: "native", type: "item.completed", item: { type: "agent_message", id: itemId, text: reply.content } });
             if (!reply.toolCalls.length) {
                 if (conversationId) historyStore.set(conversationId, stripHistoryImages([...history, ...messages.slice(turnStart)]), { model: deps.modelConfig.model });
                 emit("agent_done", { agent: "native", code: 0 });
-                return;
+                return buildResult("");
             }
             for (const call of reply.toolCalls) {
                 let stopMessage = "";
@@ -421,8 +445,10 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 if (stopMessage) throw new Error(stopMessage);
             }
         }
-        emit("agent_error", { message: `已达到单轮最大工具调用轮数（${MAX_ROUNDS} 轮），本次任务已停止` });
+        const maxRoundsMessage = `已达到单轮最大工具调用轮数（${MAX_ROUNDS} 轮），本次任务已停止`;
+        emit("agent_error", { message: maxRoundsMessage });
         emit("agent_done", { agent: "native", code: 1 });
+        return buildResult(maxRoundsMessage);
     } catch (error) {
         // 失败收尾落盘：把本轮已走完的部分（清理未完成工具往返的残尾后）加一条失败占位存回会话。
         // 否则在首个工具步完成前就失败的回合（典型是上游鉴权/网络错误）从不落盘，会话在历史里根本不存在，
@@ -437,13 +463,19 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 /* 落盘失败不掩盖原始错误，照常走下面的报错通道。 */
             }
         }
-        if (controller.signal.aborted) {
+        const aborted = controller.signal.aborted;
+        if (aborted) {
             emit("agent_error", { message: "已被用户停止" });
         } else {
             emit("agent_error", { message: errorMessage(error) });
         }
         emit("agent_done", { agent: "native", code: 1 });
+        return buildResult(aborted ? "已被用户停止" : errorMessage(error), aborted);
     } finally {
+        // 用量通道：回合结束时把本轮累计以与 Codex 同形的 usage.updated 发给面板（字段名对齐 Codex 的前端字段）。
+        if (cost.hasUsage) {
+            emit("agent_event", { agent: "native", type: "usage.updated", usage: { input_tokens: cost.promptTokens, output_tokens: cost.completionTokens, ...(cost.cachedTokens !== null ? { cached_input_tokens: cost.cachedTokens } : {}), ...(cost.reasoningTokens !== null ? { reasoning_output_tokens: cost.reasoningTokens } : {}) } });
+        }
         if (cost.modelCalls > 0) {
             appendCostEntry({
                 type: "turn",
@@ -739,26 +771,31 @@ function sleepWithAbort(ms: number, signal: AbortSignal) {
  * 上游可重试失败（限流/5xx/网络抖动）且本轮尚未产出任何文本时，按退避间隔重试流式请求；
  * 已产出文本绝不重试（会重复输出、可能重复执行工具）；流式重试用尽后仍走一次非流式回退。
  */
-async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs?: number, retryDelaysMs: number[] = UPSTREAM_RETRY_DELAYS_MS, onRetry?: (attempt: number, error: unknown) => void, onAttempt?: () => void) {
+async function requestChatCompletion(config: NativeModelConfig, messages: NativeMessage[], onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs?: number, retryDelaysMs: number[] = UPSTREAM_RETRY_DELAYS_MS, onRetry?: (attempt: number, error: unknown) => void, onAttempt?: () => void, onReasoningDelta?: (text: string) => void) {
     let emitted = false;
     const trackingDelta = (text: string) => {
         if (text) emitted = true;
         onDelta(text);
     };
+    // 思考增量同样算「已产出」：已经流出思考内容后再重试会重复输出，与正文同规则处理。
+    const trackingReasoningDelta = (text: string) => {
+        if (text) emitted = true;
+        onReasoningDelta?.(text);
+    };
     for (let attempt = 0; ; attempt++) {
         try {
             onAttempt?.();
-            return await postChatCompletion(config, messages, true, trackingDelta, signal, idleTimeoutMs);
+            return await postChatCompletion(config, messages, true, trackingDelta, signal, idleTimeoutMs, trackingReasoningDelta);
         } catch (error) {
             if (error instanceof TurnBudgetError) throw error;
             if (error instanceof StreamFallbackError && !signal.aborted) {
                 onAttempt?.();
-                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs);
+                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs, trackingReasoningDelta);
             }
             if (emitted || signal.aborted || !isRetryableUpstreamError(error)) throw error;
             if (attempt >= retryDelaysMs.length) {
                 onAttempt?.();
-                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs);
+                return postChatCompletion(config, messages, false, trackingDelta, signal, idleTimeoutMs, trackingReasoningDelta);
             }
             onRetry?.(attempt + 1, error);
             await sleepWithAbort(retryDelaysMs[attempt] + Math.floor(Math.random() * 500), signal);
@@ -766,13 +803,21 @@ async function requestChatCompletion(config: NativeModelConfig, messages: Native
     }
 }
 
-/** 模型服务返回的 token 用量；服务不给 usage 时为 null。 */
-type NativeUsage = { promptTokens: number | null; completionTokens: number | null };
+/** 模型服务返回的 token 用量；服务不给 usage 时为 null。cached/reasoning 来自 usage 的 details 子字段，服务不给时为 null。 */
+type NativeUsage = { promptTokens: number | null; completionTokens: number | null; cachedTokens: number | null; reasoningTokens: number | null };
 
-/** 把 OpenAI 形状的 usage 字段转成内部记录；两个字段都没有时返回 null。 */
-function toNativeUsage(usage: { prompt_tokens?: number; completion_tokens?: number } | undefined): NativeUsage | null {
+/** 上游 usage 原始形状（OpenAI 兼容）。 */
+type RawUsage = { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } };
+
+/** 把 OpenAI 形状的 usage 字段转成内部记录；两个主字段都没有时返回 null。 */
+function toNativeUsage(usage: RawUsage | undefined): NativeUsage | null {
     if (!usage || (typeof usage.prompt_tokens !== "number" && typeof usage.completion_tokens !== "number")) return null;
-    return { promptTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : null, completionTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null };
+    return {
+        promptTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : null,
+        completionTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null,
+        cachedTokens: typeof usage.prompt_tokens_details?.cached_tokens === "number" ? usage.prompt_tokens_details.cached_tokens : null,
+        reasoningTokens: typeof usage.completion_tokens_details?.reasoning_tokens === "number" ? usage.completion_tokens_details.reasoning_tokens : null,
+    };
 }
 
 /**
@@ -851,7 +896,7 @@ export async function listUpstreamModels(baseUrl: string, apiKey: string): Promi
 }
 
 /** 向 {baseUrl}/chat/completions 发送一次请求并解析回复；上游长时间无响应时中断并给出可读原因，不再无限等待。 */
-async function postChatCompletion(config: NativeModelConfig, messages: NativeMessage[], stream: boolean, onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs = UPSTREAM_IDLE_TIMEOUT_MS) {
+async function postChatCompletion(config: NativeModelConfig, messages: NativeMessage[], stream: boolean, onDelta: (text: string) => void, signal: AbortSignal, idleTimeoutMs = UPSTREAM_IDLE_TIMEOUT_MS, onReasoningDelta?: (text: string) => void) {
     const idle = createIdleAbort(signal, idleTimeoutMs);
     const url = chatCompletionsUrl(config);
     try {
@@ -867,9 +912,9 @@ async function postChatCompletion(config: NativeModelConfig, messages: NativeMes
             throw new UpstreamHttpError(response.status, detail);
         }
         if (stream && response.headers.get("content-type")?.includes("text/event-stream") && response.body) {
-            return await readStreamingCompletion(response.body, onDelta, idle.poke);
+            return await readStreamingCompletion(response.body, onDelta, idle.poke, onReasoningDelta);
         }
-        let data: { choices?: Array<{ message?: { content?: string | null; tool_calls?: NativeToolCall[] } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+        let data: { choices?: Array<{ message?: { content?: string | null; reasoning_content?: string | null; tool_calls?: NativeToolCall[] } }>; usage?: RawUsage };
         try {
             data = (await response.json()) as typeof data;
         } catch {
@@ -877,8 +922,10 @@ async function postChatCompletion(config: NativeModelConfig, messages: NativeMes
         }
         const message = data.choices?.[0]?.message;
         const content = message?.content || "";
+        const reasoning = message?.reasoning_content || "";
+        if (reasoning) onReasoningDelta?.(reasoning);
         if (content) onDelta(content);
-        return { content, toolCalls: message?.tool_calls || [], usage: toNativeUsage(data.usage) };
+        return { content, toolCalls: message?.tool_calls || [], usage: toNativeUsage(data.usage), reasoning };
     } catch (error) {
         if (idle.timedOut()) {
             throw new Error(`模型服务连续 ${Math.round(idleTimeoutMs / 1000)} 秒没有任何响应，已中断本次请求；请检查网络与模型配置（例如纯文本模型收到图片输入时，上游可能直接不响应）`);
@@ -889,19 +936,20 @@ async function postChatCompletion(config: NativeModelConfig, messages: NativeMes
     }
 }
 
-/** 解析 SSE 流式补全，累积文本增量与分片到达的工具调用；每收到一块数据回调 onChunk 以重置空闲超时。 */
-async function readStreamingCompletion(body: ReadableStream<Uint8Array>, onDelta: (text: string) => void, onChunk?: () => void) {
+/** 解析 SSE 流式补全，累积文本增量、思考增量与分片到达的工具调用；每收到一块数据回调 onChunk 以重置空闲超时。 */
+async function readStreamingCompletion(body: ReadableStream<Uint8Array>, onDelta: (text: string) => void, onChunk?: () => void, onReasoningDelta?: (text: string) => void) {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     let content = "";
+    let reasoning = "";
     let usage: NativeUsage | null = null;
     const toolCalls = new Map<number, NativeToolCall>();
     const consume = (line: string) => {
         if (!line.startsWith("data:")) return;
         const data = line.slice(5).trim();
         if (!data || data === "[DONE]") return;
-        let chunk: { choices?: Array<{ delta?: { content?: string | null; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+        let chunk: { choices?: Array<{ delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }>; usage?: RawUsage };
         try {
             chunk = JSON.parse(data);
         } catch {
@@ -910,6 +958,12 @@ async function readStreamingCompletion(body: ReadableStream<Uint8Array>, onDelta
         if (chunk.usage) usage = toNativeUsage(chunk.usage) ?? usage;
         const delta = chunk.choices?.[0]?.delta;
         if (!delta) return;
+        // 思考字段各家命名不一：DeepSeek 系用 reasoning_content，另一些网关用 reasoning，两者都收。
+        const reasoningDelta = typeof delta.reasoning_content === "string" ? delta.reasoning_content : typeof delta.reasoning === "string" ? delta.reasoning : "";
+        if (reasoningDelta) {
+            reasoning += reasoningDelta;
+            onReasoningDelta?.(reasoningDelta);
+        }
         if (delta.content) {
             content += delta.content;
             onDelta(delta.content);
@@ -937,5 +991,5 @@ async function readStreamingCompletion(body: ReadableStream<Uint8Array>, onDelta
     calls.forEach((call, index) => {
         if (!call.id) call.id = `native-tool-${index}`;
     });
-    return { content, toolCalls: calls, usage };
+    return { content, toolCalls: calls, usage, reasoning };
 }

@@ -2,27 +2,12 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-import { listCodexModels } from "./codex.js";
-import { isCodexAvailable } from "./native.js";
+import { interruptCodexTurn, listCodexModels, runCodexTurn } from "./codex.js";
+import { listProviders, registerProvider, type AgentProvider, type AgentProviderDescriptor, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
+import { interruptNativeTurn, isCodexAvailable, runNativeTurn, type NativeDeps } from "./native.js";
+import type { AgentEmit } from "./types.js";
 
-/** 运行时探测结果：探不到的字段填 null，不猜测。 */
-export type AgentProviderStatus = { available: boolean; version: string | null; loggedIn: boolean | null; detail?: string };
-
-/** 运行时能力声明：contextWindow 为 null 表示由模型/面板侧决定，运行时本身不固定。 */
-export type AgentProviderCapabilities = { stateful: boolean; tools: string; attachments: boolean; contextWindow: number | null };
-
-/**
- * 宿主运行时只读描述符：只承载探测、能力与模型列表，供诊断接口与面板自检统一读取。
- * 回合执行（send/stop）暂不收进这层抽象——两种运行时的审批、历史与事件方言差异都在回合内部，
- * 等真正接入第三家运行时再按同一形状补齐。
- */
-export type AgentProviderDescriptor = {
-    id: string;
-    label: string;
-    probe: () => Promise<AgentProviderStatus>;
-    capabilities: () => AgentProviderCapabilities;
-    listModels: () => Promise<string[]>;
-};
+export type { AgentProviderCapabilities, AgentProviderDescriptor, AgentProviderStatus } from "./host.js";
 
 /** 内置运行时描述符：随 Canvas Agent 本地提供，无外部 CLI 可探测。 */
 export const nativeDescriptor: AgentProviderDescriptor = {
@@ -70,7 +55,141 @@ export const codexDescriptor: AgentProviderDescriptor = {
     },
 };
 
-/** 全部运行时描述符（顺序即面板展示顺序）。 */
+/** 全部运行时描述符（顺序即面板展示顺序）；实现上就是注册表里各 provider 的描述符视图，诊断输出形状不变。 */
 export function listProviderDescriptors(): AgentProviderDescriptor[] {
-    return [nativeDescriptor, codexDescriptor];
+    return listProviders();
 }
+
+/* ================= native provider ================= */
+
+/** HTTP 层在服务启动时绑定的会话级依赖（工具执行、回合上下文、画布快照、工作区）；逐轮变化的只有 modelConfig，随 TurnRequest 传入。 */
+let sharedNativeDeps: Omit<NativeDeps, "modelConfig"> | null = null;
+
+/** 绑定 native provider 的会话级依赖（HTTP 层启动时调用一次）。 */
+export function bindNativeProviderDeps(deps: Omit<NativeDeps, "modelConfig">) {
+    sharedNativeDeps = deps;
+}
+
+/** 每个在途 native 回合的停止动作，按句柄索引；stop(handle) 据此只停对应会话。 */
+const nativeStoppers = new WeakMap<TurnHandle, () => void>();
+
+/** 用完整 deps 创建一个 native provider（测试与自带 deps 的调用方用；HTTP 路径用注册表单例 + bindNativeProviderDeps）。 */
+export function createNativeProvider(deps: NativeDeps): AgentProvider {
+    return { ...nativeDescriptor, send: (turn, emit, handle) => sendNativeTurn(deps, turn, emit, handle), stop: stopNativeTurn };
+}
+
+/** 注册表里的 native 单例：send 时从共享绑定 + TurnRequest.modelConfig 组装 deps。 */
+export const nativeProvider: AgentProvider = {
+    ...nativeDescriptor,
+    send: (turn, emit, handle) => {
+        if (!sharedNativeDeps || !turn.modelConfig) {
+            const message = !turn.modelConfig ? "内置 Agent 缺少模型配置（modelConfig），无法开始本轮" : "内置 Agent 运行时尚未绑定会话依赖，无法开始本轮";
+            emit("agent_error", { message });
+            emit("agent_done", { agent: "native", code: 1 });
+            return Promise.resolve({ error: message, aborted: false });
+        }
+        return sendNativeTurn({ ...sharedNativeDeps, modelConfig: turn.modelConfig }, turn, emit, handle);
+    },
+    stop: stopNativeTurn,
+};
+
+/** 把一轮宿主请求映射到原生运行时并执行（恢复凭据就是会话 id，由 runNativeTurn 的 TurnResult 带回）。 */
+async function sendNativeTurn(deps: NativeDeps, turn: TurnRequest, emit: AgentEmit, handle: TurnHandle): Promise<TurnResult> {
+    const conversationId = String(turn.conversationId || turn.resumeToken || "").trim();
+    nativeStoppers.set(handle, () => {
+        interruptNativeTurn(conversationId || undefined);
+    });
+    if (handle.stopRequested) interruptNativeTurn(conversationId || undefined);
+    return runNativeTurn(turn.userText, emit, deps, {
+        ...(conversationId ? { conversationId } : {}),
+        ...(turn.projectId ? { projectId: turn.projectId } : {}),
+        ...(turn.skillName ? { skillName: turn.skillName } : {}),
+        ...(turn.attachments?.length ? { attachments: turn.attachments } : {}),
+        ...(turn.contextLimit ? { contextLimit: turn.contextLimit } : {}),
+        ...(turn.attachmentRefs?.length ? { attachmentRefs: turn.attachmentRefs } : {}),
+    });
+}
+
+/** 停止一个 native 回合：有句柄登记就只停该会话；没有登记时退化为停全部（与 /agent/native/interrupt 不带会话 id 的口径一致）。 */
+async function stopNativeTurn(handle: TurnHandle) {
+    handle.stopRequested = true;
+    const stopper = nativeStoppers.get(handle);
+    if (stopper) stopper();
+    else interruptNativeTurn();
+}
+
+/* ================= codex provider ================= */
+
+/** 每个在途 codex 回合的停止动作，按句柄索引；线程 id 在回合开始后才知道，故停止动作读可变引用。 */
+const codexStoppers = new WeakMap<TurnHandle, () => void>();
+
+/** 创建一个 codex provider（与注册表单例共用同一实现）。 */
+export function createCodexProvider(): AgentProvider {
+    return { ...codexDescriptor, send: sendCodexTurn, stop: stopCodexTurn };
+}
+
+/** 注册表里的 codex 单例。 */
+export const codexProvider: AgentProvider = { ...codexDescriptor, send: sendCodexTurn, stop: stopCodexTurn };
+
+/** 把 Codex 前端字段的 usage 归一成宿主层 TurnUsage（cached_input_tokens → cache_read_input_tokens）。 */
+function mapCodexUsage(usage: Record<string, unknown>): TurnUsage {
+    return {
+        input_tokens: typeof usage.input_tokens === "number" ? usage.input_tokens : 0,
+        output_tokens: typeof usage.output_tokens === "number" ? usage.output_tokens : 0,
+        ...(typeof usage.cached_input_tokens === "number" ? { cache_read_input_tokens: usage.cached_input_tokens } : {}),
+        ...(typeof usage.reasoning_output_tokens === "number" ? { reasoning_output_tokens: usage.reasoning_output_tokens } : {}),
+    };
+}
+
+/**
+ * 把一轮宿主请求映射到 Codex 运行时：事件流保持 Codex 方言原样直通，只在旁边观察终态归一成 TurnResult
+ * （threadId 经 onThread 捕获为 resumeToken；error 取首个 agent_error / turn.completed 的 error；
+ * aborted 取 turn.completed 的 interrupted 状态或句柄的 stopRequested；usage 取最后一次 usage.updated / agent_done）。
+ * 注意：skill 选择器需要 path，TurnRequest 只有 skillName，无法在此映射——HTTP 路径的技能解析仍在 http 层完成。
+ */
+async function sendCodexTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHandle): Promise<TurnResult> {
+    let threadId = String(turn.resumeToken || "");
+    let error = "";
+    let aborted = false;
+    let usage: TurnUsage | undefined;
+    codexStoppers.set(handle, () => {
+        void interruptCodexTurn(threadId || undefined);
+    });
+    const captureEmit: AgentEmit = (type, payload) => {
+        const value = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {};
+        if (type === "agent_error" && !error) error = String(value.message || "");
+        if (type === "agent_event") {
+            if (value.type === "usage.updated" && value.usage) usage = mapCodexUsage(value.usage as Record<string, unknown>);
+            if (value.type === "turn.completed") {
+                if (value.status === "interrupted") aborted = true;
+                const turnError = value.error && typeof value.error === "object" ? String((value.error as Record<string, unknown>).message || "") : "";
+                if (turnError && !error) error = turnError;
+            }
+        }
+        if (type === "agent_done" && value.usage) usage = mapCodexUsage(value.usage as Record<string, unknown>);
+        emit(type, payload);
+    };
+    await runCodexTurn(turn.userText, captureEmit, turn.attachments ?? [], {
+        ...(threadId ? { threadId } : {}),
+        ...(turn.cwd ? { cwd: turn.cwd } : {}),
+        ...(turn.permissionMode ? { permissionMode: turn.permissionMode } : {}),
+        ...(turn.model ? { model: turn.model } : {}),
+        ...(turn.effort ? { effort: turn.effort } : {}),
+        onThread: (actualThreadId) => {
+            threadId = actualThreadId;
+        },
+    });
+    if (handle.stopRequested) aborted = true;
+    return { ...(threadId ? { resumeToken: threadId } : {}), error, aborted, ...(usage ? { usage } : {}) };
+}
+
+/** 停止一个 codex 回合：有句柄登记就停该线程的当前回合；没有登记时退化为停当前回合（与 /agent/codex/interrupt 口径一致）。 */
+async function stopCodexTurn(handle: TurnHandle) {
+    handle.stopRequested = true;
+    const stopper = codexStoppers.get(handle);
+    if (stopper) stopper();
+    else await interruptCodexTurn();
+}
+
+registerProvider(nativeProvider);
+registerProvider(codexProvider);
