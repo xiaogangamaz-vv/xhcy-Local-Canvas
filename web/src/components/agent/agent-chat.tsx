@@ -7,6 +7,8 @@ import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { summarizeCanvasAgentOps } from "@/lib/canvas/canvas-agent-ops";
 import { useAgentStore, type AgentChatItem, type AgentPendingApproval, type AgentPendingAsk, type AgentPendingToolCall, type AgentRuntime, type AgentTokenUsage } from "@/stores/use-agent-store";
+
+import { providerLabel } from "./agent-runtimes";
 import { AgentApprovalCard, AgentAskCard, AgentChatMessage, AgentCommandGroup, AgentPendingToolCard, AgentToolCard, AgentWorkingMessage } from "./agent-chat-message";
 import { AgentEmptyState } from "./agent-empty-state";
 import { agentMessageToChatMessage, currentPlanMessage, isPlanMessage, latestPlanMessage, toolCallDetail, toolName, workingActivity } from "./agent-event-formatters";
@@ -86,7 +88,8 @@ export function AgentChatTimeline({
     const followMessagesRef = useRef(true);
     const [showScrollToBottom, setShowScrollToBottom] = useState(false);
     const streaming = messages.some((message) => message.streamId);
-    const runtimeName = runtime === "native" ? t("agent.runtimeSelect.native") : runtime === "claude" ? t("agent.runtimeSelect.claude") : "Codex";
+    const providers = useAgentStore((state) => state.providers);
+    const runtimeName = runtime === "native" ? t("agent.runtimeSelect.native") : runtime === "claude" ? t("agent.runtimeSelect.claude") : runtime === "codex" ? "Codex" : providerLabel(providers, runtime);
     // 内置 / Claude 模式不依赖 Codex 会话初始化：bootstrap 状态只在 Codex 模式下展示，不能压住其他模式的空状态页。
     const showBootstrap = runtime === "codex" && Boolean(bootstrapStatus && !messages.some((message) => message.role === "user" || message.role === "assistant"));
     const idle = timeline.length === 0 && !pendingTool && !pendingApprovals.length && !pendingAsks.length && !sending && !waiting && !showBootstrap;

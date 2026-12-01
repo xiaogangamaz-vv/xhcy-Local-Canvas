@@ -14,7 +14,19 @@ export type AgentEventLog = { id: string; time: string; title: string; text: str
 export type AgentPendingToolCall = { requestId: string; name: string; input?: { ops?: CanvasAgentOp[]; path?: string } & Record<string, unknown> };
 export type AgentPermissionMode = "request" | "automatic" | "full";
 export type AgentReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
-export type AgentRuntime = "native" | "codex" | "claude";
+/**
+ * 当前运行时 id：bespoke 三家是字面量 "native"（内置）/ "codex" / "claude"，各有专属发送路径；
+ * 其余 id 是 diagnostics providers[] 里的通用 provider（如 qwen、opencode），一律走通用 provider-turn 路由。
+ * 分类判断见 components/agent/agent-runtimes.ts 的 isGenericRuntime。
+ */
+export type AgentRuntime = string;
+/** diagnostics 的单个运行时条目：面板运行时列表、自检卡与通用发送路径的能力判定都以它为准。 */
+export type AgentProviderDiagnostics = {
+    id: string;
+    label: string;
+    status: { available: boolean; version: string | null; loggedIn: boolean | null; detail?: string };
+    capabilities: { stateful: boolean; tools: string; attachments: boolean; contextWindow: number | null };
+};
 export type AgentCreationMode = "free" | "script-original" | "script-adapt" | "direct" | "prompt-optimize";
 export type AgentModel = {
     id: string;
@@ -41,7 +53,7 @@ export type AgentPendingAsk = { askId: string; conversationId?: string; spec: Ag
  */
 export type AgentQueuedMessage = {
     id: string;
-    runtime: "native" | "claude";
+    runtime: string;
     conversationId: string;
     requestPrompt: string;
     rawPrompt: string;
@@ -83,6 +95,8 @@ type AgentStore = {
     nativeConversationId: string;
     /** 当前 Claude 会话 id 的持久镜像：与 localStorage 的 canvas-agent-claude-conversation-id 同步；Claude 服务端按此 id 自动续接会话，面板不做对账恢复，指针在即可续。 */
     claudeConversationId: string;
+    /** diagnostics 返回的运行时全集（连接后由连接页/面板写入）：运行时切换列表的数据源，也是通用 provider 能力判定与显示名的来源；未加载时为空数组，列表回退为只显示内置。 */
+    providers: AgentProviderDiagnostics[];
     connected: boolean;
     enabled: boolean;
     silentConnect: boolean;
@@ -117,7 +131,7 @@ type AgentStore = {
     pendingApprovals: AgentPendingApproval[];
     /** 等待用户作答的 ask_user 提问卡（应答/跳过/超时收尾后移除）。 */
     pendingAsks: AgentPendingAsk[];
-    /** 忙时排队（仅 native/claude）：回合进行中提交的消息先进这里，回合结束自动接续。存 store 不存组件 state，面板卸载不丢。 */
+    /** 忙时排队（非 Codex 运行时）：回合进行中提交的消息先进这里，回合结束自动接续。存 store 不存组件 state，面板卸载不丢。 */
     messageQueue: AgentMessageQueue;
     /** 本回合被 Agent 改过的节点 id（面板按 applyOps 回执写入，画布页渲染短时高亮、6 秒后清空）。 */
     agentTouchedNodeIds: string[];
@@ -145,6 +159,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     token: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-token") || "",
     nativeConversationId: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-native-conversation-id") || "",
     claudeConversationId: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-claude-conversation-id") || "",
+    providers: [],
     connected: false,
     enabled: false,
     silentConnect: false,
@@ -163,7 +178,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     workspacePath: "",
     loadingThreads: false,
     activeTab: "setup",
-    runtime: typeof window === "undefined" ? "native" : (localStorage.getItem("canvas-agent-runtime") as AgentRuntime) === "codex" ? "codex" : (localStorage.getItem("canvas-agent-runtime") as AgentRuntime) === "claude" ? "claude" : "native",
+    // 运行时 id 直接沿用持久值：bespoke 三家之外的值就是通用 provider id（diagnostics 加载后由列表校验），空缺时回退内置。
+    runtime: typeof window === "undefined" ? "native" : localStorage.getItem("canvas-agent-runtime") || "native",
     creationMode: typeof window === "undefined" ? "free" : (localStorage.getItem("canvas-agent-creation-mode") as AgentCreationMode) || "free",
     confirmTools: false,
     permissionMode: typeof window === "undefined" ? "request" : (localStorage.getItem("canvas-agent-permission-mode") as AgentPermissionMode) || "request",

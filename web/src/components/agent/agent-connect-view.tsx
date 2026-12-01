@@ -6,14 +6,9 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { fetchAgentCosts, fetchAgentJson, setAgentExternalGeneration, type AgentCostsResponse } from "@/services/api/canvas-agent";
-import type { AgentRuntime } from "@/stores/use-agent-store";
+import { useAgentStore, type AgentProviderDiagnostics, type AgentRuntime } from "@/stores/use-agent-store";
 
-type AgentProviderDiagnostics = {
-    id: string;
-    label: string;
-    status: { available: boolean; version: string | null; loggedIn: boolean | null; detail?: string };
-    capabilities: { stateful: boolean; tools: string; attachments: boolean; contextWindow: number | null };
-};
+import { findProvider, runtimeOptionIds } from "./agent-runtimes";
 
 type AgentDiagnostics = { ok?: boolean; uptimeMs?: number; workspacePath?: string; skillsCount?: number; codexAvailable?: boolean; externalGeneration?: boolean; providers?: AgentProviderDiagnostics[] };
 
@@ -74,6 +69,9 @@ export function AgentConnectView({
             const data = await fetchAgentJson<AgentDiagnostics>(endpoint, token, "/agent/diagnostics");
             setDiagnostics(data);
             setDiagnosticsFailed(false);
+            // providers[] 是运行时全集，镜像进 store 供面板（发送路径的能力判定、事件标题、运行时名）消费；
+            // 本页的自检卡与切换列表仍读本地 diagnostics，两边同源同一次请求。
+            useAgentStore.getState().setAgentState({ providers: data.providers ?? [] });
         } catch {
             setDiagnostics(null);
             setDiagnosticsFailed(true);
@@ -107,10 +105,23 @@ export function AgentConnectView({
             setExternalGenerationSaving(false);
         }
     };
-    // Claude 运行时可用性以 diagnostics 的 providers[] 为准：探到不可用时置灰并把原因（detail）写进条目说明，
-    // 还没探到（未连接/未返回 providers）时不拦，让用户先选、连接后自检区会给出确切状态。
-    const claudeProvider = diagnostics?.providers?.find((provider) => provider.id === "claude");
-    const claudeUnavailable = Boolean(claudeProvider && !claudeProvider.status.available);
+    // 运行时列表数据驱动：以 diagnostics 的 providers[] 全集与顺序为准（新 provider 服务端注册后自动出现）；
+    // 某家探到不可用时置灰并把原因（detail）写进条目说明；还没探到（未连接/未返回 providers）时只显示内置兜底。
+    const runtimeOptions = runtimeOptionIds(diagnostics?.providers).map((id) => {
+        const provider = findProvider(diagnostics?.providers, id);
+        const unavailable = Boolean(provider && !provider.status.available);
+        const title = id === "native" ? t("agent.runtimeSelect.native") : id === "codex" ? t("agent.runtimeSelect.codex") : id === "claude" ? t("agent.runtimeSelect.claude") : provider?.label || id;
+        const hint = unavailable
+            ? provider?.status.detail || t("agent.runtimeSelect.providerUnavailable")
+            : id === "native"
+                ? t("agent.runtimeSelect.nativeHint")
+                : id === "codex"
+                    ? t("agent.runtimeSelect.codexHint")
+                    : id === "claude"
+                        ? t("agent.runtimeSelect.claudeHint")
+                        : t("agent.runtimeSelect.genericHint");
+        return { value: id as AgentRuntime, title, hint, disabled: unavailable };
+    });
     const todayCosts = connected ? costs?.today : undefined;
     const costTokensText = todayCosts && todayCosts.promptTokens != null && todayCosts.completionTokens != null ? (todayCosts.promptTokens + todayCosts.completionTokens).toLocaleString() : "—";
     const uptimeText = (() => {
@@ -183,13 +194,7 @@ export function AgentConnectView({
                         {t("agent.runtimeSelect.description")}
                     </div>
                     <div className="mt-3 grid grid-cols-2 gap-2">
-                        {(
-                            [
-                                { value: "native", title: t("agent.runtimeSelect.native"), hint: t("agent.runtimeSelect.nativeHint") },
-                                { value: "codex", title: t("agent.runtimeSelect.codex"), hint: t("agent.runtimeSelect.codexHint") },
-                                { value: "claude", title: t("agent.runtimeSelect.claude"), hint: claudeUnavailable ? claudeProvider?.status.detail || t("agent.runtimeSelect.claudeUnavailable") : t("agent.runtimeSelect.claudeHint"), disabled: claudeUnavailable },
-                            ] as Array<{ value: AgentRuntime; title: string; hint: string; disabled?: boolean }>
-                        ).map((option) => {
+                        {runtimeOptions.map((option) => {
                             const selected = runtime === option.value;
                             return (
                                 <button
