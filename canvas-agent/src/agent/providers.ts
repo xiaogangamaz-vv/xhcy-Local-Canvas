@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
+import { claudeProvider } from "./claude.js";
 import { interruptCodexTurn, listCodexModels, runCodexTurn } from "./codex.js";
 import { listProviders, registerProvider, type AgentProvider, type AgentProviderDescriptor, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
 import { interruptNativeTurn, isCodexAvailable, runNativeTurn, type NativeDeps } from "./native.js";
@@ -193,3 +194,4 @@ async function stopCodexTurn(handle: TurnHandle) {
 
 registerProvider(nativeProvider);
 registerProvider(codexProvider);
+registerProvider(claudeProvider);

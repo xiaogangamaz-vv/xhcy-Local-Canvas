@@ -3,7 +3,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 
-import { runClaudeTurn } from "../agent/claude.js";
+import { interruptClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
 import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval } from "../agent/native.js";
 import { createTurnHandle, getProvider } from "../agent/host.js";
@@ -435,8 +435,25 @@ export function startHttpServer() {
         res.status(ok ? 200 : 409).json({ ok, ...(ok ? {} : { error: "当前没有可停止的任务" }) });
     }));
     app.post("/agent/claude/turn", (req, res) => {
-        runClaudeTurn(String(req.body?.prompt || ""), emit);
+        const prompt = String(req.body?.prompt || "");
+        if (!prompt.trim()) return res.status(400).json({ ok: false, error: "请输入任务内容" });
+        const conversationId = String(req.body?.conversationId || "").trim();
+        const resumeToken = String(req.body?.resumeToken || "").trim() || undefined;
+        const model = String(req.body?.model || "").trim() || undefined;
+        const attachments = Array.isArray(req.body?.attachments) ? (req.body.attachments as AgentAttachment[]) : undefined;
+        // 经宿主注册表取 claude provider 执行本轮；响应形状与此前直调时一致（{ok:true}，结果走事件流）。
+        const claudeProvider = getProvider("claude");
+        if (!claudeProvider) {
+            emit("agent_error", { message: "Claude 运行时未注册" });
+            emit("agent_done", { agent: "claude", code: 1 });
+            return res.json({ ok: true });
+        }
+        void claudeProvider.send({ conversationId, userText: prompt, resumeToken, model, attachments }, emit, createTurnHandle());
         res.json({ ok: true });
+    });
+    app.post("/agent/claude/interrupt", (req, res) => {
+        const ok = interruptClaudeTurn(String(req.body?.conversationId || "").trim() || undefined);
+        res.status(ok ? 200 : 409).json({ ok, ...(ok ? {} : { error: "当前没有可停止的任务" }) });
     });
     app.post("/agent/native/turn", (req, res) => {
         const prompt = String(req.body?.prompt || "");

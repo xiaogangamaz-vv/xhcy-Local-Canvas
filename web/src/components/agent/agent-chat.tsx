@@ -78,9 +78,9 @@ export function AgentChatTimeline({
     const followMessagesRef = useRef(true);
     const [showScrollToBottom, setShowScrollToBottom] = useState(false);
     const streaming = messages.some((message) => message.streamId);
-    const runtimeName = runtime === "native" ? t("agent.runtimeSelect.native") : "Codex";
-    // 内置模式不依赖 Codex 会话初始化：bootstrap 状态只在 Codex 模式下展示，不能压住内置模式的空状态页。
-    const showBootstrap = runtime !== "native" && Boolean(bootstrapStatus && !messages.some((message) => message.role === "user" || message.role === "assistant"));
+    const runtimeName = runtime === "native" ? t("agent.runtimeSelect.native") : runtime === "claude" ? t("agent.runtimeSelect.claude") : "Codex";
+    // 内置 / Claude 模式不依赖 Codex 会话初始化：bootstrap 状态只在 Codex 模式下展示，不能压住其他模式的空状态页。
+    const showBootstrap = runtime === "codex" && Boolean(bootstrapStatus && !messages.some((message) => message.role === "user" || message.role === "assistant"));
     const idle = timeline.length === 0 && !pendingTool && !pendingApprovals.length && !sending && !waiting && !showBootstrap;
     const working = showBootstrap ? bootstrapStatus! : workingActivity(messages.at(-1), runtimeName);
     const updateScrollState = useCallback(() => {

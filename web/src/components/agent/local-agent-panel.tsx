@@ -25,7 +25,7 @@ import { decodeChannelModel, encodeChannelModel, resolveModelRequestConfig, useC
 import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
-import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptCodexTurn, interruptNativeTurn, postCodexApproval, postNativeTurn, postState, postToolResult, rewindNativeConversation, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
+import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptClaudeTurn, interruptCodexTurn, interruptNativeTurn, postClaudeTurn, postCodexApproval, postNativeTurn, postState, postToolResult, rewindNativeConversation, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
 import { AGENT_CREATION_MODES, withCreationModePrefix } from "./agent-creation-modes";
@@ -216,6 +216,19 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
         setAgentState({ nativeConversationId: conversationId });
     }, [setAgentState]);
+    // Claude 通道的会话标识：与内置同款的唯一写入点（ref / localStorage / store 镜像三处同步）。
+    // Claude 服务端按这个 id 自动续接会话，面板不做对账恢复——指针在就能续，新对话时清空换新 id。
+    const claudeConversationIdRef = useRef(useAgentStore.getState().claudeConversationId || "");
+    const setClaudeConversationId = useCallback((conversationId: string) => {
+        claudeConversationIdRef.current = conversationId;
+        try {
+            if (conversationId) localStorage.setItem("canvas-agent-claude-conversation-id", conversationId);
+            else localStorage.removeItem("canvas-agent-claude-conversation-id");
+        } catch {
+            // 持久化失败时 ref 与 store 仍保持一致，只是刷新后接不回这条会话。
+        }
+        setAgentState({ claudeConversationId: conversationId });
+    }, [setAgentState]);
     // 一句话工作流指定的技能名：优先于技能面板的当前选择，只对下一轮内置发送生效，发送时消费。
     const workflowSkillNameRef = useRef("");
     const [clientReady, setClientReady] = useState(false);
@@ -227,6 +240,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const [loadingNativeConversations, setLoadingNativeConversations] = useState(false);
     // 内置 Agent 的本会话模型选择（编码后的渠道模型值；空 = 用配置里的默认文本模型），恢复会话时按会话记录的模型回填。
     const [nativeModelValue, setNativeModelValue] = useState("");
+    // Claude 的本会话模型选择（sonnet / opus / haiku；空 = 不指定，用 CLI 默认），新对话时随会话一起重置。
+    const [claudeModel, setClaudeModel] = useState("");
     const [nativeVision, setNativeVision] = useState<VisionSupport | null>(null);
     const aiConfig = useConfigStore((state) => state.config);
     // 内置模式的文本模型选项（全部渠道的 text 模型）与当前生效值；视觉支持状态随选择异步解析（标注 > 注册表 > 启发式）。
@@ -429,8 +444,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
     };
     const loadThreads = useCallback(async (skipHistory = false, expectedTurnId = "") => {
-        // 内置模式不走 Codex 线程体系：跳过历史拉取，避免本机 Codex 异常时刷错误日志。
-        if (useAgentStore.getState().runtime === "native") return;
+        // 非 Codex 模式不走 Codex 线程体系：跳过历史拉取，避免本机 Codex 异常时刷错误日志。
+        if (useAgentStore.getState().runtime !== "codex") return;
         if (!connectedRef.current && !useAgentStore.getState().connected) return;
         let sequence = ++loadThreadsSequenceRef.current;
         setAgentState({ loadingThreads: true });
@@ -543,7 +558,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             if (!headless) message.success(rt("localAgentConnected"));
             void postState(endpoint, token, clientId, canvasContextRef.current?.snapshot || null);
             if (document.visibilityState === "visible" && document.hasFocus()) void activateAgentClient(endpoint, token, clientId);
-            if (useAgentStore.getState().runtime !== "native" && !busy && !nextThreadId && (!hello?.conversation || hello.conversation.status === "idle")) {
+            if (useAgentStore.getState().runtime === "codex" && !busy && !nextThreadId && (!hello?.conversation || hello.conversation.status === "idle")) {
                 void fetchAgentJson<AgentWorkspaceResponse>(endpoint, token, "/agent/codex/threads/reset", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId, permissionMode }) })
                     .then((result) => result.conversation && applyConversationState(result.conversation))
                     .catch((error) => {
@@ -583,7 +598,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         source.addEventListener("codex_approval", (event) => {
             if (!isCurrentConnection()) return;
             const data = parseEventData<AgentPendingApproval & { agent?: string }>(event);
-            if (!data || (data.agent !== "native" && !isCurrentThreadEvent(data))) return;
+            // 内置 / Claude 的审批同样没有 threadId，按 Codex 线程规则过滤会让审批卡永远不出现、回合卡死到超时。
+            if (!data || (data.agent !== "native" && data.agent !== "claude" && !isCurrentThreadEvent(data))) return;
             setAgentState({ pendingApprovals: [...useAgentStore.getState().pendingApprovals.filter((item) => item.requestId !== data.requestId), data], activity: rt("awaitingApproval") });
             addEventLog(rt("awaitingApproval"), data.reason || data.method, data);
         });
@@ -601,8 +617,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         source.addEventListener("agent_event", (event) => {
             const data = parseEventData<AgentEventPayload>(event);
             if (data) enqueueEvent(() => {
-                // 内置 Agent 事件没有 threadId（单会话通道），不能按 Codex 线程规则过滤，否则回复永远显示不出来。
-                if (data.agent !== "native" && !isCurrentThreadEvent(data)) return;
+                // 内置 / Claude 事件没有 threadId（单会话通道），不能按 Codex 线程规则过滤，否则回复永远显示不出来。
+                if (data.agent !== "native" && data.agent !== "claude" && !isCurrentThreadEvent(data)) return;
                 const shouldProcess = registerLiveAgentTurn(data, authoritativeHistoryTurnsRef.current, liveTurnKeysRef.current);
                 if (data.type !== "usage.updated" && !shouldProcess) return;
                 return handleAgentEvent(data);
@@ -677,13 +693,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             void loadSkills(endpoint, token, Boolean(data?.forceReload));
         });
         source.addEventListener("agent_error", (event) => {
-            // 内置通道没有 codex_state 兜底，错误事件到达即结束本轮等待。
-            if (useAgentStore.getState().runtime === "native") setAgentState({ sending: false, waiting: false });
+            // 内置 / Claude 通道没有 codex_state 兜底，错误事件到达即结束本轮等待。
+            if (useAgentStore.getState().runtime === "native" || useAgentStore.getState().runtime === "claude") setAgentState({ sending: false, waiting: false });
             const data = parseEventData<AgentEventPayload>(event);
             if (!data) return;
             enqueueEvent(() => {
-                // 内置模式下 agent_error 就是本通道的错误（无 threadId），按线程过滤会把报错吞掉、只剩转圈结束。
-                if (useAgentStore.getState().runtime !== "native" && !isCurrentThreadEvent(data)) return;
+                // 内置 / Claude 模式下 agent_error 就是本通道的错误（无 threadId），按线程过滤会把报错吞掉、只剩转圈结束。
+                if (useAgentStore.getState().runtime !== "native" && useAgentStore.getState().runtime !== "claude" && !isCurrentThreadEvent(data)) return;
                 if (!registerLiveAgentTurn(data, authoritativeHistoryTurnsRef.current, liveTurnKeysRef.current)) return;
                 showAgentError(data.message, data, !data.replayed);
             });
@@ -691,10 +707,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         source.addEventListener("agent_done", (event) => {
             if (!isCurrentConnection()) return;
             // 与 /agent/claude/turn 同款契约：非 Codex 运行时以 agent_done 作为回合结束信号。
-            if (useAgentStore.getState().runtime !== "native") return;
+            if (useAgentStore.getState().runtime !== "native" && useAgentStore.getState().runtime !== "claude") return;
             // agent_error 走异步事件队列、agent_done 却是同步到达：失败回合（code 非 0）必须落失败态，
             // 否则这里的「完成」会盖掉 showAgentError 的失败状态，用户只看到回合无声结束。
-            const code = parseEventData<{ code?: unknown }>(event)?.code;
+            // 事件自带 agent 标识时只认本运行时的（内置与 Claude 并存时不互相收尾）。
+            const donePayload = parseEventData<{ agent?: unknown; code?: unknown }>(event);
+            if (typeof donePayload?.agent === "string" && donePayload.agent !== useAgentStore.getState().runtime) return;
+            const code = donePayload?.code;
             const failed = typeof code === "number" && code !== 0;
             setAgentState({ sending: false, waiting: false, activity: rt(failed ? "processingFailed" : "completed") });
             void loadNativeConversations();
@@ -770,8 +789,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     useEffect(() => {
         if (!connected) return;
-        // Codex 模型列表只在 Codex 运行时有用；内置模式跳过，避免本机 Codex 异常时刷错误日志。
-        if (useAgentStore.getState().runtime === "native") return;
+        // Codex 模型列表只在 Codex 运行时有用；非 Codex 模式跳过，避免本机 Codex 异常时刷错误日志。
+        if (useAgentStore.getState().runtime !== "codex") return;
         void fetchAgentJson<AgentModelsResponse>(endpoint, token, "/agent/codex/models").then(({ data = [] }) => {
             const names = new Set<string>();
             const models = data.flatMap((item) => {
@@ -823,6 +842,10 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         const requestPrompt = withCreationModePrefix(promptWithCanvasReferences(promptWithAttachments(text, files), canvasReferences), creationMode);
         if (currentState.runtime === "native") {
             await sendNativePrompt(requestPrompt, prompt, files, canvasReferences);
+            return;
+        }
+        if (currentState.runtime === "claude") {
+            await sendClaudePrompt(requestPrompt, prompt, files, canvasReferences);
             return;
         }
         if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting || currentState.loadingThreads || !["ready", "warning"].includes(currentState.conversation.status)) return;
@@ -1055,6 +1078,81 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
     };
 
+    // Claude Code 发送路径：与内置同款组装（附件、画布截图、技能），但不带站点渠道配置与项目记忆——
+    // 会话由服务端按 conversationId 自动续接，技能没有 skillName 字段、把技能名以文本写进提示词，
+    // 截图也不套用站点模型的视觉判定（Claude CLI 自带视觉）。回合事件仍走现有 /events 通道渲染。
+    const sendClaudePrompt = async (requestPrompt: string, rawPrompt: string, files: AgentAttachment[], canvasReferences: CanvasResourceReference[]) => {
+        const currentState = useAgentStore.getState();
+        if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting) return;
+        const text = rawPrompt.trim();
+        // 附件组装与内置路径同款：上传文件带 dataUrl；@提及的图片节点解析出 dataUrl 随附。
+        // Claude 契约的附件只有 name/type/dataUrl，不带 nodeId（无附件预落，引用关系靠提示词里的 nodeId 说明）。
+        let referenceImages: AgentAttachment[] = [];
+        if (canvasReferences.some((item) => item.kind === "image")) {
+            try {
+                referenceImages = await resolveCanvasReferenceImages(canvasReferences, currentState.canvasContext?.snapshot.nodes || []);
+            } catch {
+                referenceImages = [];
+            }
+        }
+        const claudeAttachments = [...files.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })), ...referenceImages.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })).filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))].slice(0, MAX_ATTACHMENTS);
+        const messageId = createId();
+        const userText = text || rt(files.length ? "imagesSent" : "canvasReferencesSent", { count: files.length || canvasReferences.length });
+        const messageReferences: AgentCanvasReference[] = canvasReferences.map(({ nodeId, label, title, kind, previewUrl, text }) => ({ nodeId, label, title, kind, previewUrl, text }));
+        setAgentState({ prompt: "", attachments: [], canvasReferences: [], activity: rt("sending"), sending: true, waiting: true, activeTurnId: "" });
+        addMessage({ id: messageId, itemId: "synthetic:user", clientMessageId: messageId, threadId: currentState.activeThreadId, turnId: "", role: "user", text: userText, attachments: files, canvasReferences: messageReferences });
+        addEventLog(rt("sendTask"), `${claudeModel || rt("defaultModel")} · ${compactText(text) || rt("attachmentsOnly")}`);
+        // 只有引用的图片真的随附时才保留“图片已随附”的提示句；否则去掉，避免 Agent 误以为能直接看到图片。
+        let claudePrompt = requestPrompt;
+        if (!referenceImages.length) claudePrompt = claudePrompt.replace("\n其中图片素材的实际内容已作为本轮图片附件提供，可直接查看；nodeId 用于后续画布操作。", "");
+        if (claudeAttachments.length && !referenceImages.length) claudePrompt += "\n本轮已随附图片附件，可直接查看。";
+        // 截图视觉回读（与内置同款截法）：有选区截选区包围盒、否则整个视口，作为一条附件随附，
+        // 并在提示词里注明与结构数据同区域对齐；失败或附件满额时把原因写进提示词，不静默。
+        const snapshot = canvasContextRef.current?.snapshot;
+        const container = document.querySelector<HTMLElement>("[data-canvas-container]");
+        if (snapshot && container) {
+            const shot = await captureCanvasView(container, selectionScreenRect(snapshot.nodes, snapshot.selectedNodeIds, snapshot.viewport));
+            if (shot.ok) {
+                if (claudeAttachments.length < MAX_ATTACHMENTS) {
+                    claudeAttachments.push({ name: "canvas-view.jpg", type: "image/jpeg", dataUrl: shot.dataUrl });
+                    claudePrompt += "\n附带一张当前画布（选区/视口）截图，与 canvas_get_state 返回的结构为同一区域。";
+                } else {
+                    claudePrompt += "\n本轮附件已达上限，未附画布截图，仅提供结构数据。";
+                }
+            } else {
+                claudePrompt += `\n本轮画布截图生成失败，仅附结构数据：${shot.reason}`;
+            }
+        }
+        if (!claudeConversationIdRef.current) setClaudeConversationId(createId());
+        // 工作流指定的技能优先于技能面板选择，消费一次后清空；没指定时沿用面板选择。
+        // Claude 没有 skillName 字段：把技能名以文本带入提示词，让模型按该技能的流程执行。
+        const skillName = workflowSkillNameRef.current || useAgentSkillStore.getState().selectedSkill?.name;
+        workflowSkillNameRef.current = "";
+        if (skillName) claudePrompt += `\n请按技能「${skillName}」的流程执行本轮任务。`;
+        // 回合开始标记：本回合首次画布落地才存撤销快照（撤销粒度 = 整回合）。
+        canvasContextRef.current?.beginAgentTurn();
+        try {
+            await postClaudeTurn(endpoint, token, {
+                prompt: claudePrompt,
+                conversationId: claudeConversationIdRef.current,
+                ...(claudeModel ? { model: claudeModel } : {}),
+                ...(claudeAttachments.length ? { attachments: claudeAttachments } : {}),
+            });
+        } catch (error) {
+            const errorText = error instanceof Error ? error.message : rt("sendFailed");
+            const state = useAgentStore.getState();
+            const removeFailedPending = (messages: AgentChatItem[]) => messages.filter((item) => item.clientMessageId !== messageId || Boolean(item.turnId));
+            threadMessagesRef.current.forEach((messages, cachedThreadId) => {
+                const next = removeFailedPending(messages);
+                if (next.length !== messages.length) threadMessagesRef.current.set(cachedThreadId, next);
+            });
+            const restoreDraft = state.prompt || state.attachments.length || state.canvasReferences.length ? {} : { prompt: rawPrompt, attachments: files, canvasReferences };
+            setAgentState({ activity: rt("sendFailed"), sending: false, waiting: false, messages: removeFailedPending(state.messages), ...restoreDraft });
+            addMessage({ threadId: state.activeThreadId, turnId: "", role: "error", title: rt("sendFailed"), text: errorText });
+            addEventLog(rt("sendFailed"), error);
+        }
+    };
+
     // 内置会话回退后的本地截断：删掉第 toTurn 轮的 user 消息及其后所有条目（轮次按 user 消息计数，system 摘要不计）。
     const truncateMessagesFromTurn = (toTurn: number) => {
         const current = useAgentStore.getState().messages;
@@ -1203,6 +1301,19 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         setAgentState({ activity: rt("stopping") });
         try {
             await interruptNativeTurn(endpoint, token, nativeConversationIdRef.current);
+            addEventLog(rt("stopTask"), rt("taskStopped"));
+        } catch (error) {
+            setAgentState({ activity: rt("stopFailed") });
+            addEventLog(rt("stopFailed"), error);
+        }
+    };
+
+    // Claude 回合的停止：按 conversationId 中断（不带 id 时服务端停当前回合），等待态由 agent_error / agent_done 监听统一收尾。
+    const stopClaudeTurn = async () => {
+        if (!connected || (!sending && !waiting)) return;
+        setAgentState({ activity: rt("stopping") });
+        try {
+            await interruptClaudeTurn(endpoint, token, claudeConversationIdRef.current || undefined);
             addEventLog(rt("stopTask"), rt("taskStopped"));
         } catch (error) {
             setAgentState({ activity: rt("stopFailed") });
@@ -1388,10 +1499,10 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     useEffect(() => {
         decideApprovalRef.current = decideApproval;
     });
-    // 内置运行时在「本会话自动 / 始终自动」下不再逐个弹卡：待审批项一出现就自动通过（decideApproval 内部用 deciding 防重）。
+    // 内置 / Claude 运行时在「本会话自动 / 始终自动」下不再逐个弹卡：待审批项一出现就自动通过（decideApproval 内部用 deciding 防重）。
     // 例外：定稿强确认（approvalKind === "finalized"，删除/覆盖已定稿节点）绕过审批模式，永远等用户人工点卡决定。
     useEffect(() => {
-        if (runtime !== "native" || permissionMode === "request") return;
+        if (runtime === "codex" || permissionMode === "request") return;
         pendingApprovals.forEach((approval) => {
             if (approval.approvalKind === "finalized") return;
             if (!approval.deciding) void decideApprovalRef.current(approval, "acceptForSession");
@@ -1399,7 +1510,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     }, [pendingApprovals, runtime, permissionMode]);
 
     const changePermissionMode = (nextMode: AgentPermissionMode) => {
-        const native = runtime === "native";
+        // Claude 与内置同款：权限模式只管生图审批（本会话自动不落盘、确认弹窗用生图口径）；Codex 才是它自己的权限体系。
+        const native = runtime !== "codex";
         const apply = () => {
             // 内置运行时的「本会话自动」只在当前会话生效，不写入本地存储，重启后回落到每次询问。
             if (!(native && nextMode === "automatic")) localStorage.setItem("canvas-agent-permission-mode", nextMode);
@@ -1418,8 +1530,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     const toggleAgentConnection = async ({ silent = false }: { silent?: boolean } = {}) => {
         if (enabled) {
-            if (useAgentStore.getState().runtime === "native") {
-                // 批 A：内置模式手动断开只断传输——会话指针与消息列表保留，重连后自动接回同一会话。
+            if (useAgentStore.getState().runtime !== "codex") {
+                // 批 A：内置 / Claude 模式手动断开只断传输——会话指针与消息列表保留，重连后自动接回同一会话。
                 // 清会话只保留给「新对话」与「删除会话」两个显式动作，不再顺手发生在断开里。
                 pendingToolRef.current = null;
                 setAgentState({ enabled: false, connected: false, activity: rt("offline"), connectError: "", waiting: false, sending: false, pendingTool: null, pendingApprovals: [] });
@@ -1497,7 +1609,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     function clearAgentSession(patch: Parameters<typeof setAgentState>[0] = {}) {
         setNativeConversationId("");
+        setClaudeConversationId("");
         setNativeModelValue("");
+        setClaudeModel("");
         workflowSkillNameRef.current = "";
         loadThreadsSequenceRef.current += 1;
         threadMessagesRef.current.clear();
@@ -1542,8 +1656,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const startNewThread = async () => {
         const current = useAgentStore.getState();
         if (!current.connected || current.sending || current.waiting || current.loadingThreads || ["preparing", "running"].includes(current.conversation.status)) return;
-        if (current.runtime === "native") {
-            // 内置模式的新对话只是清空当前会话并换一个会话标识，不走 Codex 线程接口。
+        if (current.runtime === "native" || current.runtime === "claude") {
+            // 内置 / Claude 模式的新对话只是清空当前会话并换一个会话标识，不走 Codex 线程接口。
             clearAgentSession({ activeTab: "chat" });
             return;
         }
@@ -1867,14 +1981,18 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 }
                 items={[
                     { value: "chat", label: t("agent.panel.chat"), icon: <MessageSquare className="size-3.5" /> },
-                    { value: "history", label: t("agent.panel.history"), icon: <History className="size-3.5" />, count: runtime === "native" ? nativeConversations.length : threads.length },
+                    { value: "history", label: t("agent.panel.history"), icon: <History className="size-3.5" />, count: runtime === "native" ? nativeConversations.length : runtime === "codex" ? threads.length : 0 },
                     { value: "memory", label: t("agent.panel.memory"), icon: <Brain className="size-3.5" /> },
                     { value: "skills", label: t("agent.panel.skills"), icon: <Sparkles className="size-3.5" />, count: skillCount },
                     { value: "log", label: t("agent.panel.logs"), icon: <Terminal className="size-3.5" />, count: eventLogs.length },
                 ]}
                 onChange={(activeTab) => {
                     setAgentState({ activeTab });
-                    if (activeTab === "history") void (useAgentStore.getState().runtime === "native" ? loadNativeConversations() : loadThreads());
+                    if (activeTab === "history") {
+                        // Claude 没有服务端历史接口，历史页只给说明，不拉任何列表。
+                        if (useAgentStore.getState().runtime === "native") void loadNativeConversations();
+                        else if (useAgentStore.getState().runtime === "codex") void loadThreads();
+                    }
                 }}
                 right={
                     <>
@@ -1934,6 +2052,12 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         onResume={(conversationId) => void resumeNativeConversation(conversationId)}
                         onDelete={(conversationId) => void deleteNativeConversationById(conversationId)}
                     />
+                ) : runtime === "claude" ? (
+                    <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
+                        <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
+                            {t("agent.history.claudeNote")}
+                        </div>
+                    </div>
                 ) : (
                     <AgentHistoryView
                         theme={theme}
@@ -1965,7 +2089,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     <div className="flex items-center gap-2 px-4 pt-2 text-[11px]">
                         <span className="size-1.5 shrink-0 rounded-full border" style={{ borderColor: connected ? theme.node.text : theme.node.faint, background: connected ? theme.node.text : "transparent" }} />
                         <span className="min-w-0 truncate" style={{ color: theme.node.muted }}>{activity}</span>
-                        <span className="ml-auto shrink-0" style={{ color: theme.node.muted }}>{t(runtime === "native" ? "agent.runtimeSelect.native" : "agent.runtimeSelect.codex")}</span>
+                        <span className="ml-auto shrink-0" style={{ color: theme.node.muted }}>{t(runtime === "native" ? "agent.runtimeSelect.native" : runtime === "claude" ? "agent.runtimeSelect.claude" : "agent.runtimeSelect.codex")}</span>
                     </div>
                     {agentCanUndo ? (
                         <div className="flex px-4 pt-1">
@@ -1999,29 +2123,31 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     <AgentChatComposer
                         prompt={prompt}
                         attachments={attachments.map((attachment) => agentAttachmentToChatAttachment(attachment, endpoint, token))}
-                        disabled={runtime === "native" ? !connected : !connected || !conversationReady || loadingThreads}
+                        disabled={runtime === "codex" ? !connected || !conversationReady || loadingThreads : !connected}
                         sending={sending || waiting}
                         placeholder={!connected
                             ? t("agent.panel.offlinePlaceholder")
                             : runtime === "native"
                                 ? t("agent.panel.nativePlaceholder")
-                                : conversation.status === "idle" || conversation.status === "preparing"
-                                    ? t("agent.panel.mcpInitializing")
-                                    : conversation.status === "failed"
-                                        ? t("agent.panel.initFailed")
-                                        : t("agent.panel.placeholder")}
+                                : runtime === "claude"
+                                    ? t("agent.panel.claudePlaceholder")
+                                    : conversation.status === "idle" || conversation.status === "preparing"
+                                        ? t("agent.panel.mcpInitializing")
+                                        : conversation.status === "failed"
+                                            ? t("agent.panel.initFailed")
+                                            : t("agent.panel.placeholder")}
                         theme={theme}
                         onPromptChange={(prompt) => setAgentState({ prompt })}
                         onSubmit={sendPrompt}
-                        onStop={runtime === "native" ? stopNativeTurn : stopTurn}
+                        onStop={runtime === "native" ? stopNativeTurn : runtime === "claude" ? stopClaudeTurn : stopTurn}
                         onAddFiles={addAttachments}
                         onRemoveAttachment={removeAttachment}
                         confirmTools={confirmTools}
                         onConfirmToolsChange={(confirmTools) => setAgentState({ confirmTools })}
                         permissionMode={permissionMode}
                         onPermissionModeChange={changePermissionMode}
-                        permissionVariant={runtime === "native" ? "generation" : "codex"}
-                        models={runtime === "native" ? [] : models}
+                        permissionVariant={runtime === "codex" ? "codex" : "generation"}
+                        models={runtime === "codex" ? models : []}
                         model={model}
                         reasoningEffort={reasoningEffort}
                         onModelChange={(model) => {
@@ -2066,6 +2192,32 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                                             {nativeVision.vision ? (nativeVision.source === "heuristic" ? t("agent.nativeModel.visionHeuristic") : t("agent.nativeModel.visionYes")) : t("agent.nativeModel.visionNo")}
                                         </span>
                                     ) : null}
+                                    {attachments.length ? (
+                                        <span className="hidden text-[11px] @min-[660px]:inline" style={{ color: theme.node.muted }}>
+                                            {formatBytes(attachmentPayloadBytes(attachments))} / 30MB
+                                        </span>
+                                    ) : null}
+                                </span>
+                            ) : runtime === "claude" ? (
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                    <Select value={claudeModel || "default"} onValueChange={(value) => setClaudeModel(value === "default" ? "" : value)}>
+                                        <SelectTrigger
+                                            hideChevron
+                                            className="h-9 w-9 min-w-9 justify-center gap-0 rounded-full border-0 bg-transparent px-0 text-xs font-medium shadow-none hover:bg-black/5 focus:ring-0 @min-[520px]:w-auto @min-[520px]:max-w-44 @min-[520px]:justify-start @min-[520px]:gap-1.5 @min-[520px]:px-2.5 dark:bg-transparent dark:hover:bg-white/10"
+                                            style={{ color: theme.node.text }}
+                                            aria-label={t("agent.claudeModel.label")}
+                                        >
+                                            <Cpu className="size-3.5 shrink-0 opacity-70" />
+                                            <span className="hidden min-w-0 flex-1 truncate text-left @min-[520px]:inline">{claudeModel ? claudeModel[0].toUpperCase() + claudeModel.slice(1) : t("agent.claudeModel.default")}</span>
+                                            <ChevronUp className="hidden size-3 opacity-50 @min-[520px]:block" />
+                                        </SelectTrigger>
+                                        <SelectContent data-canvas-no-zoom position="popper" side="top" align="start" sideOffset={6} className="z-[1200] w-64 rounded-xl border border-border/70 bg-popover p-1 shadow-xl">
+                                            <SelectItem value="default">{t("agent.claudeModel.default")}</SelectItem>
+                                            <SelectItem value="sonnet">Sonnet</SelectItem>
+                                            <SelectItem value="opus">Opus</SelectItem>
+                                            <SelectItem value="haiku">Haiku</SelectItem>
+                                        </SelectContent>
+                                    </Select>
                                     {attachments.length ? (
                                         <span className="hidden text-[11px] @min-[660px]:inline" style={{ color: theme.node.muted }}>
                                             {formatBytes(attachmentPayloadBytes(attachments))} / 30MB
@@ -2191,7 +2343,7 @@ function saveAgentClientId(clientId: string) {
 }
 
 function eventAgentTitle(event: AgentEventPayload) {
-    return event.agent === "native" ? i18n.t("agent.runtimeSelect.native") : "Codex";
+    return event.agent === "native" ? i18n.t("agent.runtimeSelect.native") : event.agent === "claude" ? i18n.t("agent.runtimeSelect.claude") : "Codex";
 }
 
 function eventScope(event: AgentEventPayload) {

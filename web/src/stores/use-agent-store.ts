@@ -14,7 +14,7 @@ export type AgentEventLog = { id: string; time: string; title: string; text: str
 export type AgentPendingToolCall = { requestId: string; name: string; input?: { ops?: CanvasAgentOp[]; path?: string } & Record<string, unknown> };
 export type AgentPermissionMode = "request" | "automatic" | "full";
 export type AgentReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
-export type AgentRuntime = "native" | "codex";
+export type AgentRuntime = "native" | "codex" | "claude";
 export type AgentCreationMode = "free" | "script-original" | "script-adapt" | "direct" | "prompt-optimize";
 export type AgentModel = {
     id: string;
@@ -55,6 +55,8 @@ type AgentStore = {
     token: string;
     /** 当前内置（native）会话 id 的持久镜像：与 localStorage 的 canvas-agent-native-conversation-id 同步，面板刷新/重开后靠它对账接回会话。 */
     nativeConversationId: string;
+    /** 当前 Claude 会话 id 的持久镜像：与 localStorage 的 canvas-agent-claude-conversation-id 同步；Claude 服务端按此 id 自动续接会话，面板不做对账恢复，指针在即可续。 */
+    claudeConversationId: string;
     connected: boolean;
     enabled: boolean;
     silentConnect: boolean;
@@ -112,6 +114,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     url: typeof window === "undefined" ? "http://127.0.0.1:17371" : localStorage.getItem("canvas-agent-url") || "http://127.0.0.1:17371",
     token: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-token") || "",
     nativeConversationId: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-native-conversation-id") || "",
+    claudeConversationId: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-claude-conversation-id") || "",
     connected: false,
     enabled: false,
     silentConnect: false,
@@ -130,7 +133,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     workspacePath: "",
     loadingThreads: false,
     activeTab: "setup",
-    runtime: typeof window === "undefined" ? "native" : (localStorage.getItem("canvas-agent-runtime") as AgentRuntime) === "codex" ? "codex" : "native",
+    runtime: typeof window === "undefined" ? "native" : (localStorage.getItem("canvas-agent-runtime") as AgentRuntime) === "codex" ? "codex" : (localStorage.getItem("canvas-agent-runtime") as AgentRuntime) === "claude" ? "claude" : "native",
     creationMode: typeof window === "undefined" ? "free" : (localStorage.getItem("canvas-agent-creation-mode") as AgentCreationMode) || "free",
     confirmTools: false,
     permissionMode: typeof window === "undefined" ? "request" : (localStorage.getItem("canvas-agent-permission-mode") as AgentPermissionMode) || "request",

@@ -107,6 +107,10 @@ export function AgentConnectView({
             setExternalGenerationSaving(false);
         }
     };
+    // Claude 运行时可用性以 diagnostics 的 providers[] 为准：探到不可用时置灰并把原因（detail）写进条目说明，
+    // 还没探到（未连接/未返回 providers）时不拦，让用户先选、连接后自检区会给出确切状态。
+    const claudeProvider = diagnostics?.providers?.find((provider) => provider.id === "claude");
+    const claudeUnavailable = Boolean(claudeProvider && !claudeProvider.status.available);
     const todayCosts = connected ? costs?.today : undefined;
     const costTokensText = todayCosts && todayCosts.promptTokens != null && todayCosts.completionTokens != null ? (todayCosts.promptTokens + todayCosts.completionTokens).toLocaleString() : "—";
     const uptimeText = (() => {
@@ -183,7 +187,8 @@ export function AgentConnectView({
                             [
                                 { value: "native", title: t("agent.runtimeSelect.native"), hint: t("agent.runtimeSelect.nativeHint") },
                                 { value: "codex", title: t("agent.runtimeSelect.codex"), hint: t("agent.runtimeSelect.codexHint") },
-                            ] as Array<{ value: AgentRuntime; title: string; hint: string }>
+                                { value: "claude", title: t("agent.runtimeSelect.claude"), hint: claudeUnavailable ? claudeProvider?.status.detail || t("agent.runtimeSelect.claudeUnavailable") : t("agent.runtimeSelect.claudeHint"), disabled: claudeUnavailable },
+                            ] as Array<{ value: AgentRuntime; title: string; hint: string; disabled?: boolean }>
                         ).map((option) => {
                             const selected = runtime === option.value;
                             return (
@@ -191,7 +196,8 @@ export function AgentConnectView({
                                     key={option.value}
                                     type="button"
                                     aria-pressed={selected}
-                                    className="rounded-md border px-3 py-2 text-left transition hover:bg-black/5 dark:hover:bg-white/10"
+                                    disabled={option.disabled}
+                                    className="rounded-md border px-3 py-2 text-left transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent dark:hover:bg-white/10 dark:disabled:hover:bg-transparent"
                                     style={{ borderColor: selected ? theme.node.text : theme.node.stroke, color: theme.node.text }}
                                     onClick={() => onRuntimeChange(option.value)}
                                 >

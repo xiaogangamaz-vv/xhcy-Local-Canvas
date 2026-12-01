@@ -85,6 +85,19 @@ export async function interruptNativeTurn(endpoint: string, token: string, conve
     await fetchAgentJson(endpoint, token, "/agent/native/interrupt", jsonPost({ conversationId }));
 }
 
+export type AgentClaudeAttachment = { name?: string; type?: string; dataUrl?: string };
+export type AgentClaudeTurnInput = { prompt: string; conversationId?: string; resumeToken?: string; model?: string; attachments?: AgentClaudeAttachment[] };
+
+/** Claude Code 回合：只提交 prompt（会话/模型/附件可选），服务端按 conversationId 自动续接 Claude 会话，结果事件走现有 /events 通道（与内置同款契约）。 */
+export async function postClaudeTurn(endpoint: string, token: string, input: AgentClaudeTurnInput) {
+    await fetchAgentJson(endpoint, token, "/agent/claude/turn", jsonPost(input));
+}
+
+/** 中断进行中的 Claude 回合（按会话 id 定位，不带时停当前回合），结束信号仍走 agent_error / agent_done 事件。 */
+export async function interruptClaudeTurn(endpoint: string, token: string, conversationId?: string) {
+    await fetchAgentJson(endpoint, token, "/agent/claude/interrupt", jsonPost({ conversationId }));
+}
+
 /** 经本地 Agent 代拉渠道模型列表：浏览器直连模型服务被跨域/Cloudflare 挡住时的回退通道，返回该 Key 可见的全部模型 ID。 */
 export async function fetchAgentModelList(endpoint: string, token: string, baseUrl: string, apiKey: string) {
     const data = await fetchAgentJson<{ ok?: boolean; models?: string[] }>(endpoint, token, "/agent/models/list", jsonPost({ baseUrl, apiKey }));

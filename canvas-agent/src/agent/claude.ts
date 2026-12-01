@@ -1,56 +1,337 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { AGENT_PROMPT } from "../config.js";
 import { createAgentLogWriter } from "../utils/agent-runtime.js";
-import { errorMessage } from "../utils/value.js";
+import { errorMessage, type JsonRecord } from "../utils/value.js";
+import { canvasAgentMcpCommand } from "./codex-client.js";
+import type { AgentProvider, AgentProviderDescriptor, AgentProviderStatus, TurnHandle, TurnRequest, TurnResult, TurnUsage } from "./host.js";
 import type { AgentEmit } from "./types.js";
 
-/** 使用 Claude CLI 执行一次带 Canvas Agent 工具的任务。 */
-export function runClaudeTurn(prompt: string, emit: AgentEmit) {
-    const fullPrompt = withAgentPrompt(prompt);
-    if (!fullPrompt) return;
-    const child = spawnAgent("claude", ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--allowedTools", "mcp__xhcy-canvas__*", fullPrompt], emit);
-    if (child) pipeJsonLines(child, emit, "claude");
+/** Claude Code 运行时描述符：CLI 实探（版本/登录态），模型清单为官方别名（见 listModels 说明）。 */
+export const claudeDescriptor: AgentProviderDescriptor = {
+    id: "claude",
+    label: "Claude Code",
+    probe: () => probeClaude(),
+    // 会话在 Claude 侧以 session_id 持久化（stateful）；上下文上限按 Claude Code 当前口径 200k。
+    capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: 200_000 }),
+    // Claude CLI 没有机器可读的模型清单接口；与 ComfyReel 同口径，写死官方三档别名。
+    listModels: async () => ["sonnet", "opus", "haiku"],
+};
+
+/** Claude Code 运行时：回合执行走系统 claude CLI 子进程，事件归一成与内置 Agent 同形的 item 事件。 */
+export const claudeProvider: AgentProvider = {
+    ...claudeDescriptor,
+    send: (turn, emit, handle) => runClaudeProviderTurn(turn, emit, handle),
+    stop: stopClaudeTurn,
+};
+
+/* ================= 探测 ================= */
+
+const CLAUDE_PROBE_CACHE_MS = 60_000;
+let claudeProbeCache: { at: number; status: AgentProviderStatus } | null = null;
+
+/** 清空 Claude 探测缓存（测试切换假 CLI 后需重新实探时用）。 */
+export function resetClaudeProbeCache() {
+    claudeProbeCache = null;
 }
 
-/** 为 Claude CLI 请求拼接 Canvas Agent 指令。 */
-function withAgentPrompt(prompt: string) {
-    return prompt.trim() ? `${AGENT_PROMPT}\n\n用户请求：${prompt}` : "";
+/** 探测 Claude CLI：`claude --version` 实探，结果缓存 60 秒（对齐 ComfyReel 口径）；登录态另行轻量判定。 */
+export async function probeClaude(): Promise<AgentProviderStatus> {
+    if (claudeProbeCache && Date.now() - claudeProbeCache.at < CLAUDE_PROBE_CACHE_MS) return claudeProbeCache.status;
+    const status = await probeClaudeNow();
+    claudeProbeCache = { at: Date.now(), status };
+    return status;
 }
 
-/** 将 Claude CLI 的 JSON Lines 输出转换为 Agent 事件。 */
-function pipeJsonLines(child: ReturnType<typeof spawn>, emit: AgentEmit, agent: string) {
-    let out = "";
-    const stderr = createAgentLogWriter((text) => emit("agent_log", { text }));
-    child.stdout?.on("data", (chunk) => {
-        out += chunk.toString();
-        const lines = out.split(/\r?\n/);
-        out = lines.pop() || "";
-        lines.filter(Boolean).forEach((line) => {
-            try {
-                emit("agent_event", { agent, ...JSON.parse(line) });
-            } catch {
-                emit("agent_event", { agent, type: "raw", text: line });
+function probeClaudeNow(): Promise<AgentProviderStatus> {
+    const loggedIn = claudeLoggedIn();
+    return new Promise((resolve) => {
+        execFile("claude", ["--version"], { shell: process.platform === "win32", timeout: 15_000, windowsHide: true }, (error, stdout) => {
+            if (error) {
+                const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+                resolve({ available: false, version: null, loggedIn, detail: missing ? "未找到 claude CLI（请先安装 Claude Code，并确保 claude 在 PATH 中）" : `claude CLI 探测失败：${error.message}` });
+                return;
             }
+            const line = String(stdout).trim().split(/\r?\n/)[0] || "";
+            const version = /\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/.exec(line)?.[0] ?? (line || null);
+            resolve({ available: true, version, loggedIn, ...(loggedIn === false ? { detail: "未发现 ~/.claude/.credentials.json，可能尚未登录；回合开始时会如实暴露登录问题" } : {}) });
         });
     });
-    child.stderr?.on("data", (chunk) => stderr.write(chunk.toString()));
-    child.on("error", (error) => {
-        stderr.flush();
-        emit("agent_error", { message: error.message });
-    });
-    child.on("close", (code) => {
-        stderr.flush();
-        emit("agent_done", { agent, code });
-    });
 }
 
-/** 启动外部 Agent CLI，并将同步启动异常转换为事件。 */
-function spawnAgent(name: string, args: string[], emit: AgentEmit) {
+/** 登录态轻量探针：~/.claude/.credentials.json 存在即视为已登录（与 ComfyReel 同口径）；家目录不可知时返回 null，不猜测。 */
+function claudeLoggedIn(): boolean | null {
     try {
-        return spawn(name, args, { stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true });
-    } catch (error) {
-        emit("agent_error", { message: errorMessage(error) });
+        const home = os.homedir();
+        if (!home) return null;
+        return fs.existsSync(path.join(home, ".claude", ".credentials.json"));
+    } catch {
         return null;
     }
+}
+
+/* ================= 中断登记 ================= */
+
+/** 每个在途 Claude 回合的停止动作，按句柄索引；stop(handle) 据此只停对应回合。 */
+const claudeStoppers = new WeakMap<TurnHandle, () => void>();
+/** 在途 Claude 回合的停止动作，按 conversationId（无会话时用随机键）索引，供 HTTP 中断入口按会话停。 */
+const activeClaudeTurns = new Map<string, () => void>();
+/** 各会话最近一次的 Claude session_id：面板只传 conversationId 时，provider 据此自动 --resume 续接。 */
+const claudeSessionByConversation = new Map<string, string>();
+let claudeTurnCounter = 0;
+
+/**
+ * 中断正在运行的 Claude 回合：给出 conversationId 时只停该会话，否则停全部。
+ * 返回是否确有回合被中断（与 interruptNativeTurn 同口径）。
+ */
+export function interruptClaudeTurn(conversationId?: string) {
+    if (conversationId) {
+        const stop = activeClaudeTurns.get(conversationId);
+        if (!stop) return false;
+        stop();
+        return true;
+    }
+    if (!activeClaudeTurns.size) return false;
+    for (const stop of [...activeClaudeTurns.values()]) stop();
+    return true;
+}
+
+/** 停止一个 Claude 回合：有句柄登记就只停该回合；没有登记时退化为停全部（与 interruptClaudeTurn 不带会话 id 的口径一致）。 */
+async function stopClaudeTurn(handle: TurnHandle) {
+    handle.stopRequested = true;
+    const stopper = claudeStoppers.get(handle);
+    if (stopper) stopper();
+    else interruptClaudeTurn();
+}
+
+/** 杀掉 CLI 进程树：posix 靠进程组 SIGKILL（spawn 时 detached 建组），win32 用 taskkill /T /F。 */
+function killProcessTree(child: ChildProcess) {
+    const pid = child.pid;
+    if (pid === undefined) {
+        child.kill("SIGKILL");
+        return;
+    }
+    if (process.platform === "win32") {
+        const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+        killer.on("error", () => child.kill("SIGKILL"));
+        return;
+    }
+    try {
+        process.kill(-pid, "SIGKILL");
+    } catch {
+        child.kill("SIGKILL");
+    }
+}
+
+/* ================= 回合执行 ================= */
+
+type ClaudeImageInput = { mediaType: string; data: string };
+
+/** 从本轮附件中提取图片（dataUrl 形式），供 stream-json 输入信封使用；非图片附件忽略。 */
+function claudeImages(turn: TurnRequest): ClaudeImageInput[] {
+    const images: ClaudeImageInput[] = [];
+    for (const attachment of turn.attachments ?? []) {
+        const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(String(attachment?.dataUrl || ""));
+        if (match) images.push({ mediaType: match[1], data: match[2] });
+    }
+    return images;
+}
+
+/** 工具名去掉本机 MCP 前缀，与 session 工具名（画布工具名）对齐；其它名字原样保留。 */
+function claudeToolName(name: string) {
+    const prefix = "mcp__xhcy-canvas__";
+    return name.startsWith(prefix) ? name.slice(prefix.length) : name;
+}
+
+/** 把 Claude 的 tool_result 内容（字符串或内容块数组）压成纯文本。 */
+function claudeResultText(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    return content
+        .map((block) => {
+            const item = block as JsonRecord | null;
+            return item && item.type === "text" ? String(item.text || "") : "";
+        })
+        .filter(Boolean)
+        .join("\n");
+}
+
+/** 把 Claude result 行的 usage 归一成宿主层 TurnUsage（total_cost_usd 无对应字段，不收）。 */
+function claudeUsage(raw: unknown): TurnUsage | undefined {
+    const usage = raw as JsonRecord | null;
+    if (!usage || typeof usage !== "object") return undefined;
+    const input = Number(usage.input_tokens);
+    const output = Number(usage.output_tokens);
+    if (!Number.isFinite(input) && !Number.isFinite(output)) return undefined;
+    const cacheRead = Number(usage.cache_read_input_tokens);
+    return {
+        input_tokens: Number.isFinite(input) ? input : 0,
+        output_tokens: Number.isFinite(output) ? output : 0,
+        ...(Number.isFinite(cacheRead) ? { cache_read_input_tokens: cacheRead } : {}),
+    };
+}
+
+/**
+ * 执行一轮 Claude Code 对话：spawn 系统 claude CLI，stdout 的 stream-json 逐行归一成与内置 Agent 同形的
+ * agent_event item 事件（正文/思考增量、工具调用与结果、用量）。系统提示走 --append-system-prompt
+ * （与内置 Agent 共用 AGENT_PROMPT 同一事实源，不再拼进用户文本）；画布工具走 --mcp-config 注入本机
+ * Canvas Agent 的 stdio MCP（与 Codex 同一条命令），不再依赖用户手动 claude mcp add 注册。
+ */
+function runClaudeProviderTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHandle): Promise<TurnResult> {
+    const conversationId = String(turn.conversationId || "").trim();
+    const turnKey = conversationId || `claude-turn-${++claudeTurnCounter}`;
+    const images = claudeImages(turn);
+    const resumeToken = String(turn.resumeToken || "").trim() || (conversationId ? claudeSessionByConversation.get(conversationId) : undefined);
+    const mcp = canvasAgentMcpCommand();
+    const args = [
+        "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: { "xhcy-canvas": { command: mcp.command, args: mcp.args } } }),
+        "--allowedTools", "mcp__xhcy-canvas__*",
+        "--append-system-prompt", AGENT_PROMPT,
+        ...(turn.model ? ["--model", turn.model] : []),
+        ...(resumeToken ? ["--resume", resumeToken] : []),
+        ...(images.length ? ["--input-format", "stream-json"] : [turn.userText]),
+    ];
+    return new Promise((resolve) => {
+        let child: ChildProcess;
+        try {
+            child = spawn("claude", args, { stdio: [images.length ? "pipe" : "ignore", "pipe", "pipe"], shell: process.platform === "win32", windowsHide: true, detached: process.platform !== "win32" });
+        } catch (error) {
+            const message = errorMessage(error);
+            emit("agent_error", { message });
+            emit("agent_done", { agent: "claude", code: 1 });
+            resolve({ error: message, aborted: false });
+            return;
+        }
+        const state = {
+            sessionId: "",
+            usage: undefined as TurnUsage | undefined,
+            error: "",
+            stopped: false,
+            seq: 0,
+            completedSeq: 0,
+            messageOpen: false,
+            tools: new Map<string, { name: string; input: unknown }>(),
+        };
+        const stop = () => {
+            state.stopped = true;
+            killProcessTree(child);
+        };
+        claudeStoppers.set(handle, stop);
+        activeClaudeTurns.set(turnKey, stop);
+        const textItemId = () => `claude-msg-${state.seq}`;
+        const reasoningItemId = () => `claude-reasoning-${state.seq}`;
+        const handleLine = (line: string) => {
+            let msg: JsonRecord;
+            try {
+                msg = JSON.parse(line) as JsonRecord;
+            } catch {
+                emit("agent_log", { text: line });
+                return;
+            }
+            if (msg.type === "system" && msg.subtype === "init") {
+                if (typeof msg.session_id === "string" && msg.session_id) state.sessionId = msg.session_id;
+                return;
+            }
+            if (msg.type === "stream_event") {
+                const event = (msg.event ?? {}) as JsonRecord;
+                if (event.type === "message_start") {
+                    state.seq += 1;
+                    state.messageOpen = true;
+                    return;
+                }
+                if (event.type === "content_block_start") {
+                    if (!state.messageOpen) {
+                        state.seq += 1;
+                        state.messageOpen = true;
+                    }
+                    return;
+                }
+                if (event.type === "content_block_delta") {
+                    const delta = (event.delta ?? {}) as JsonRecord;
+                    if (delta.type === "text_delta" && delta.text) emit("agent_event", { agent: "claude", type: "item.updated", item: { type: "agent_message", id: textItemId(), delta: String(delta.text) } });
+                    else if (delta.type === "thinking_delta" && delta.thinking) emit("agent_event", { agent: "claude", type: "item.updated", item: { type: "reasoning", id: reasoningItemId(), delta: String(delta.thinking) } });
+                }
+                return;
+            }
+            if (msg.type === "assistant") {
+                state.messageOpen = false;
+                if (state.seq <= state.completedSeq) state.seq = state.completedSeq + 1;
+                const message = (msg.message ?? {}) as JsonRecord;
+                const content = Array.isArray(message.content) ? message.content : [];
+                for (const rawBlock of content) {
+                    const block = rawBlock as JsonRecord;
+                    if (block.type === "text" && block.text) emit("agent_event", { agent: "claude", type: "item.completed", item: { type: "agent_message", id: textItemId(), text: String(block.text) } });
+                    else if (block.type === "thinking" && block.thinking) emit("agent_event", { agent: "claude", type: "item.completed", item: { type: "reasoning", id: reasoningItemId(), summary: String(block.thinking) } });
+                    else if (block.type === "tool_use" && block.id) {
+                        const name = claudeToolName(String(block.name || ""));
+                        state.tools.set(String(block.id), { name, input: block.input });
+                        emit("agent_event", { agent: "claude", type: "item.started", item: { type: "mcp_tool_call", id: String(block.id), tool: name, arguments: block.input } });
+                    }
+                }
+                state.completedSeq = state.seq;
+                return;
+            }
+            if (msg.type === "user") {
+                const message = (msg.message ?? {}) as JsonRecord;
+                const content = Array.isArray(message.content) ? message.content : [];
+                for (const rawBlock of content) {
+                    const block = rawBlock as JsonRecord;
+                    if (block.type !== "tool_result" || !block.tool_use_id) continue;
+                    const id = String(block.tool_use_id);
+                    const known = state.tools.get(id);
+                    const text = claudeResultText(block.content);
+                    const base = { type: "mcp_tool_call", id, ...(known ? { tool: known.name, arguments: known.input } : {}) };
+                    if (block.is_error) emit("agent_event", { agent: "claude", type: "item.completed", item: { ...base, error: { message: text || "工具调用失败" } } });
+                    else emit("agent_event", { agent: "claude", type: "item.completed", item: { ...base, result: text } });
+                }
+                return;
+            }
+            if (msg.type === "result") {
+                if (typeof msg.session_id === "string" && msg.session_id) state.sessionId = msg.session_id;
+                state.usage = claudeUsage(msg.usage) ?? state.usage;
+                if (state.usage) emit("agent_event", { agent: "claude", type: "usage.updated", usage: { input_tokens: state.usage.input_tokens, output_tokens: state.usage.output_tokens, ...(state.usage.cache_read_input_tokens !== undefined ? { cached_input_tokens: state.usage.cache_read_input_tokens } : {}) } });
+                if (msg.is_error || (typeof msg.subtype === "string" && msg.subtype !== "success")) state.error = String(msg.result || "") || `Claude 回合失败（${String(msg.subtype || "error")}）`;
+            }
+        };
+        let out = "";
+        const stderr = createAgentLogWriter((text) => emit("agent_log", { text }));
+        child.stdout?.on("data", (chunk) => {
+            out += chunk.toString();
+            const lines = out.split(/\r?\n/);
+            out = lines.pop() || "";
+            lines.filter(Boolean).forEach(handleLine);
+        });
+        child.stderr?.on("data", (chunk) => stderr.write(chunk.toString()));
+        child.on("error", (error) => {
+            // spawn 本身失败（如 CLI 不存在）时先记下文案，统一在 close 里收尾发事件（error 后必有 close）。
+            if (!state.error) state.error = error.message;
+        });
+        child.on("close", (code) => {
+            stderr.flush();
+            if (out.trim()) handleLine(out.trim());
+            if (activeClaudeTurns.get(turnKey) === stop) activeClaudeTurns.delete(turnKey);
+            const aborted = state.stopped || handle.stopRequested;
+            let error = state.error;
+            if (!error && !aborted && code !== 0) error = `Claude CLI 异常退出（code ${code ?? "unknown"}）`;
+            if (conversationId && state.sessionId) claudeSessionByConversation.set(conversationId, state.sessionId);
+            if (error && !aborted) emit("agent_error", { message: error });
+            emit("agent_done", { agent: "claude", code: error || aborted ? 1 : 0 });
+            resolve({ ...(state.sessionId ? { resumeToken: state.sessionId } : {}), error: aborted ? "" : error, aborted, ...(state.usage ? { usage: state.usage } : {}) });
+        });
+        if (images.length) {
+            const envelope = JSON.stringify({
+                type: "user",
+                message: {
+                    role: "user",
+                    content: [...images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } })), { type: "text", text: turn.userText }],
+                },
+            });
+            child.stdin?.end(`${envelope}\n`);
+        }
+        if (handle.stopRequested) stop();
+    });
 }
