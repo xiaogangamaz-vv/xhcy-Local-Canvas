@@ -231,6 +231,24 @@ export default {
         oneSentence: { placeholder: "一句话开始创作：例如「帮我把产品图做成电商主图」", start: "开始创作" },
         jiangnanTemplate: { title: "江南古镇场景", description: "一键新建项目，Agent 按 scene-building 技能搭一座江南古镇：先定氛围，再建结构、生成主全景与各分区。" },
         storyboardPanel: {
+            draft: {
+                button: "从剧本生成草稿",
+                title: "从剧本生成草稿",
+                placeholder: "在此粘贴剧本文本，点「生成草稿」后本地规则引擎会按场次与台词拆出分镜草稿（不调用模型）。",
+                generate: "生成草稿",
+                target: "写入目标：{{title}}（现有 {{count}} 个镜头）",
+                noBoard: "当前画布还没有分镜表节点，无法写入草稿：先让 Agent 建分镜表或新建分镜节点，再回来生成草稿。",
+                summary: "将生成 {{shots}} 个镜头、{{scenes}} 场",
+                errorBlock: "存在 {{count}} 条错误，修正剧本后才能写入",
+                noShots: "没有解析出镜头，请检查剧本格式（场次标题、台词行）后重新生成。",
+                qcPassed: "质检通过，没有发现问题。",
+                overwriteWarning: "将覆盖现有 {{count}} 个镜头：内容未变的镜头会按后处理规则尽量继承原 id 与产物引用，其余按新镜头处理。再点一次「确认覆盖写入」才会执行。",
+                cancel: "取消",
+                write: "写入画布",
+                confirmOverwrite: "确认覆盖写入",
+                scenePrefix: "场 {{n}}",
+                shotPrefix: "镜 {{n}}",
+            },
             title: "分镜进度",
             collapse: "收起",
             expand: "展开分镜进度",
@@ -294,7 +312,7 @@ export default {
         },
         export: { defaultProjectName: "星火画布", defaultNodesName: "画布元素", item: "元素" },
         jianying: {
-            entry: "导出剪映草稿", title: "导出剪映草稿", defaultName: "剪映草稿", nameLabel: "草稿名", namePlaceholder: "输入草稿名", loading: "正在整理片段…", clipsTitle: "片段（{{count}}）", orderHint: "按列表顺序首尾相接，可调整或移除", duration: "{{seconds}} 秒", resolution: "{{width}} × {{height}}", moveUp: "上移", moveDown: "下移", remove: "移除", noClips: "所选节点里没有可导出的视频或图片片段", skippedTitle: "已跳过 {{count}} 个节点", export: "导出草稿", success: "已导出剪映草稿，共 {{count}} 个片段", partialSuccess: "已导出 {{count}} 个片段，以下片段素材缺失被剔除：{{titles}}", failed: "导出失败：{{error}}", kindVideo: "视频", kindImage: "图片", kindAudio: "音频", audioTitle: "音频（{{count}}）", audioHint: "从头依次排布为独立音频轨，可调整或移除", imageDuration: "图片时长（秒）", secondsUnit: "秒", exportPremiere: "导出 Premiere 工程", premiereSuccess: "已导出 Premiere 工程包，共 {{count}} 个片段", premierePartialSuccess: "已导出 {{count}} 个片段，以下片段素材缺失被剔除：{{titles}}", unalignedSubtitles: "有 {{count}} 条台词未能对齐到片段，未写入字幕",
+            entry: "导出剪映草稿", title: "导出剪映草稿", defaultName: "剪映草稿", nameLabel: "草稿名", namePlaceholder: "输入草稿名", loading: "正在整理片段…", clipsTitle: "片段（{{count}}）", orderHint: "按列表顺序首尾相接，可调整或移除", duration: "{{seconds}} 秒", resolution: "{{width}} × {{height}}", moveUp: "上移", moveDown: "下移", remove: "移除", noClips: "所选节点里没有可导出的视频或图片片段", skippedTitle: "已跳过 {{count}} 个节点", export: "导出草稿", success: "已导出剪映草稿，共 {{count}} 个片段", partialSuccess: "已导出 {{count}} 个片段，以下片段素材缺失被剔除：{{titles}}", failed: "导出失败：{{error}}", kindVideo: "视频", kindImage: "图片", kindAudio: "音频", audioTitle: "音频（{{count}}）", audioHint: "从头依次排布为独立音频轨，可调整或移除", imageDuration: "图片时长（秒）", secondsUnit: "秒", exportPremiere: "导出 Premiere 工程", premiereSuccess: "已导出 Premiere 工程包，共 {{count}} 个片段", premierePartialSuccess: "已导出 {{count}} 个片段，以下片段素材缺失被剔除：{{titles}}", unalignedSubtitles: "有 {{count}} 条台词未能对齐到片段，未写入字幕", exportShotList: "导出镜头表", shotListSuccess: "已导出镜头表（{{count}} 个镜头）", shotListNoStoryboard: "当前画布没有分镜表，无法导出镜头表",
         },
         generationTask: {
             title: "生成任务", collapse: "收起任务列表", expand: "展开任务列表", activeCount: "{{count}} 个进行中",

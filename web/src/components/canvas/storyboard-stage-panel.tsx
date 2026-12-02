@@ -1,13 +1,36 @@
 import { useMemo, useState, type CSSProperties } from "react";
-import { Check, ChevronDown, ChevronUp, Clapperboard, Crosshair } from "lucide-react";
+import { Input, Modal } from "antd";
+import { Check, ChevronDown, ChevronUp, Clapperboard, Crosshair, ScrollText } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import { applyStoryboardStepConfirmation, deriveStoryboardStageViews, findStoryboardMirrorNodes } from "@/lib/canvas/storyboard-mirror";
+import { applyStoryboardStepConfirmation, deriveStoryboardStageViews, findStoryboardMirrorNodes, type StoryboardShotMirror } from "@/lib/canvas/storyboard-mirror";
+import { postprocessStoryboardMirror } from "@/lib/canvas/storyboard-postprocess";
+import { buildStoryboardDraftFromScript, toStoryboardShots, validateRuleDraft, type RuleDraft, type RuleIssue } from "@/lib/canvas/storyboard-rule-engine";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
 
 const ERROR_COLOR = "#ef4444";
+const WARNING_COLOR = "#f59e0b";
+
+type RuleDraftPreview = {
+    draft: RuleDraft;
+    issues: RuleIssue[];
+    shots: StoryboardShotMirror[];
+    sceneCount: number;
+};
+
+/**
+ * 草稿场数：规则草稿若自带 scenes 数组以它为准；否则按转换后镜头的 sceneRef 去重数估算；
+ * 两者都没有时，有镜头记 1 场、无镜头记 0 场。只用于预览文案，不参与写入。
+ */
+function countRuleDraftScenes(draft: RuleDraft, shots: readonly StoryboardShotMirror[]): number {
+    // 引擎的 sceneCount 是权威场数（M2 集成时对齐：RuleDraft 无 scenes 数组字段）。
+    if (typeof draft.sceneCount === "number" && draft.sceneCount > 0) return draft.sceneCount;
+    const refs = new Set(shots.map((shot) => shot.sceneRef).filter((ref): ref is string => Boolean(ref)));
+    if (refs.size > 0) return refs.size;
+    return shots.length > 0 ? 1 : 0;
+}
 
 type StoryboardStagePanelProps = {
     /** 当前画布的节点列表（页面本地状态，与 project.tsx 的 nodes 同源）。 */
@@ -39,26 +62,188 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
     const board = boards.find((item) => item.node.id === selectedNodeId) || boards[0];
     const views = useMemo(() => (board ? deriveStoryboardStageViews(board.mirror, nodeExists) : []), [board, nodeExists]);
 
-    if (!board) return null;
-    const { node, mirror } = board;
     const stop = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
     const flatButton = "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10";
 
+    // 「从剧本生成草稿」（M2）：粘贴剧本 → 本地规则引擎出草稿 + 质检 → 过后处理写回镜像，全程不调 LLM/网络。
+    // 以下新文案暂用中文字面量，待集成方补 i18n key（canvas.storyboardPanel.draft.*，清单见本次交付报告），补后替换。
+    const [draftOpen, setDraftOpen] = useState(false);
+    const [scriptText, setScriptText] = useState("");
+    const [draftPreview, setDraftPreview] = useState<RuleDraftPreview | null>(null);
+    const [overwriteArmed, setOverwriteArmed] = useState(false);
+    const draftHasError = draftPreview?.issues.some((issue) => issue.level === "error") ?? false;
+    const draftWriteDisabled = !board || !draftPreview || draftHasError || draftPreview.shots.length === 0;
+
+    const closeDraftModal = () => {
+        setDraftOpen(false);
+        setScriptText("");
+        setDraftPreview(null);
+        setOverwriteArmed(false);
+    };
+
+    const generateDraftPreview = () => {
+        const draft = buildStoryboardDraftFromScript(scriptText);
+        const issues = validateRuleDraft(draft.shots);
+        const shots = toStoryboardShots(draft);
+        setDraftPreview({ draft, issues, shots, sceneCount: countRuleDraftScenes(draft, shots) });
+        setOverwriteArmed(false);
+    };
+
+    const writeDraftToBoard = () => {
+        if (!board || !draftPreview || draftHasError || draftPreview.shots.length === 0) return;
+        // 已有镜头时第一次点击只 arm 二次确认，第二次才真正覆盖（确认文案在预览区内展示）。
+        if (board.mirror.shots.length > 0 && !overwriteArmed) {
+            setOverwriteArmed(true);
+            return;
+        }
+        // 后处理与 Agent 写路径同口径：canvas-agent-ops 的 postprocessStoryboardMetadata 未导出，
+        // 但其内部正是调 postprocessStoryboardMirror(prev, next)，prev 为当前节点校验后的镜像——
+        // 这里的 board.mirror 同出 validateStoryboardMirror，等价。step/confirmedSteps 原样保留，只替换 shots；
+        // id 分配/景别归一/时长钳制与产物引用的指纹继承都由该后处理层负责。
+        const { mirror: nextMirror } = postprocessStoryboardMirror(board.mirror, {
+            version: 1,
+            step: board.mirror.step,
+            confirmedSteps: board.mirror.confirmedSteps,
+            shots: draftPreview.shots,
+        });
+        onNodesChange(nodes.map((item) => (item.id === board.node.id ? { ...item, metadata: { ...item.metadata, storyboard: nextMirror } } : item)));
+        closeDraftModal();
+    };
+
+    const draftModal = (
+        <Modal title={t("canvas.storyboardPanel.draft.title")} open={draftOpen} onCancel={closeDraftModal} footer={null} width={640}>
+            <div className="flex flex-col gap-3 pt-1">
+                <Input.TextArea
+                    value={scriptText}
+                    rows={10}
+                    placeholder={t("canvas.storyboardPanel.draft.placeholder")}
+                    onChange={(event) => {
+                        setScriptText(event.target.value);
+                        // 文本改了旧预览即作废，避免把上一版剧本的草稿写进画布。
+                        setDraftPreview(null);
+                        setOverwriteArmed(false);
+                    }}
+                />
+                <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                        style={{ background: theme.toolbar.activeBg, color: theme.node.text }}
+                        disabled={!scriptText.trim()}
+                        onClick={generateDraftPreview}
+                    >
+                        {t("canvas.storyboardPanel.draft.generate")}
+                    </button>
+                    {board ? (
+                        <span className="text-[11px]" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.draft.target", { title: board.node.title, count: board.mirror.shots.length })}
+                        </span>
+                    ) : null}
+                </div>
+
+                {!board ? (
+                    <p className="text-xs leading-relaxed" style={{ color: WARNING_COLOR }}>
+                        {t("canvas.storyboardPanel.draft.noBoard")}
+                    </p>
+                ) : null}
+
+                {draftPreview ? (
+                    <div className="flex flex-col gap-2">
+                        <div className="text-xs" style={{ color: theme.node.text }}>
+                            {t("canvas.storyboardPanel.draft.summary", { shots: draftPreview.shots.length, scenes: draftPreview.sceneCount })}
+                            {draftHasError ? (
+                                <span className="ml-2" style={{ color: ERROR_COLOR }}>
+                                    {t("canvas.storyboardPanel.draft.errorBlock", { count: draftPreview.issues.filter((issue) => issue.level === "error").length })}
+                                </span>
+                            ) : null}
+                        </div>
+                        {draftPreview.shots.length === 0 ? (
+                            <p className="text-xs" style={{ color: WARNING_COLOR }}>
+                                {t("canvas.storyboardPanel.draft.noShots")}
+                            </p>
+                        ) : null}
+                        {draftPreview.issues.length ? (
+                            <div className="flex max-h-44 flex-col gap-1 overflow-y-auto">
+                                {draftPreview.issues.map((issue, index) => {
+                                    const where = [typeof issue.sceneIndex === "number" ? t("canvas.storyboardPanel.draft.scenePrefix", { n: issue.sceneIndex + 1 }) : null, typeof issue.shotNo === "number" ? t("canvas.storyboardPanel.draft.shotPrefix", { n: issue.shotNo }) : null].filter(Boolean).join(" · ");
+                                    return (
+                                        <p key={index} className="text-[11px] leading-relaxed" style={{ color: issue.level === "error" ? ERROR_COLOR : WARNING_COLOR }}>
+                                            {where ? `${where}：` : ""}
+                                            {issue.message}
+                                        </p>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <p className="text-[11px]" style={{ color: theme.node.muted }}>
+                                {t("canvas.storyboardPanel.draft.qcPassed")}
+                            </p>
+                        )}
+                        {overwriteArmed && board ? (
+                            <p className="text-xs leading-relaxed" style={{ color: WARNING_COLOR }}>
+                                {t("canvas.storyboardPanel.draft.overwriteWarning", { count: board.mirror.shots.length })}
+                            </p>
+                        ) : null}
+                    </div>
+                ) : null}
+
+                <div className="flex justify-end gap-2">
+                    <button type="button" className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={closeDraftModal}>
+                        {t("canvas.storyboardPanel.draft.cancel")}
+                    </button>
+                    <button
+                        type="button"
+                        className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                        style={{ background: theme.toolbar.activeBg, color: theme.node.text }}
+                        disabled={draftWriteDisabled}
+                        onClick={writeDraftToBoard}
+                    >
+                        {overwriteArmed ? t("canvas.storyboardPanel.draft.confirmOverwrite") : t("canvas.storyboardPanel.draft.write")}
+                    </button>
+                </div>
+            </div>
+        </Modal>
+    );
+
+    if (!board) {
+        // 没有分镜表节点时面板主体不渲染，但草稿入口保留：点开后在 Modal 里明示先建分镜表。
+        return (
+            <>
+                <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
+                    <button
+                        type="button"
+                        className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        onClick={() => setDraftOpen(true)}
+                    >
+                        <ScrollText className="size-3.5" />
+                        {t("canvas.storyboardPanel.draft.button")}
+                    </button>
+                </div>
+                {draftModal}
+            </>
+        );
+    }
+    const { node, mirror } = board;
+
     if (collapsed) {
         return (
-            <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
-                <button
-                    type="button"
-                    className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={() => setCollapsed(false)}
-                    aria-label={t("canvas.storyboardPanel.expand")}
-                >
-                    <Clapperboard className="size-3.5" />
-                    {t("canvas.storyboardPanel.title")}
-                    <ChevronDown className="size-3.5" style={{ color: theme.node.muted }} />
-                </button>
-            </div>
+            <>
+                <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
+                    <button
+                        type="button"
+                        className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        onClick={() => setCollapsed(false)}
+                        aria-label={t("canvas.storyboardPanel.expand")}
+                    >
+                        <Clapperboard className="size-3.5" />
+                        {t("canvas.storyboardPanel.title")}
+                        <ChevronDown className="size-3.5" style={{ color: theme.node.muted }} />
+                    </button>
+                </div>
+                {draftModal}
+            </>
         );
     }
 
@@ -82,6 +267,13 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                         <ChevronUp className="size-4" />
                     </button>
                 </span>
+            </div>
+
+            <div className="px-3 pb-1">
+                <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={() => setDraftOpen(true)}>
+                    <ScrollText className="size-3.5" />
+                    {t("canvas.storyboardPanel.draft.button")}
+                </button>
             </div>
 
             {boards.length > 1 ? (
@@ -170,6 +362,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                     )}
                 </div>
             </div>
+            {draftModal}
         </div>
     );
 }

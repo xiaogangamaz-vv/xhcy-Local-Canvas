@@ -231,6 +231,24 @@ export default {
         oneSentence: { placeholder: "Start with one sentence, e.g. \"Turn my product photo into an ecommerce hero image\"", start: "Start creating" },
         jiangnanTemplate: { title: "Jiangnan Old Town Scene", description: "Create a project and let the Agent build a Jiangnan old town with the scene-building skill: atmosphere first, then the structure, master panorama and zones." },
         storyboardPanel: {
+            draft: {
+                button: "Draft from script",
+                title: "Draft from script",
+                placeholder: "Paste the script text here. The local rule engine splits it into a storyboard draft by scenes and dialogue lines (no model is called).",
+                generate: "Generate draft",
+                target: "Write target: {{title}} ({{count}} existing shots)",
+                noBoard: "This canvas has no storyboard node yet, so the draft cannot be written. Ask the Agent to create a storyboard first, then come back.",
+                summary: "Will generate {{shots}} shots in {{scenes}} scenes",
+                errorBlock: "{{count}} error(s) found — fix the script before writing",
+                noShots: "No shots could be parsed. Check the script format (scene headings, dialogue lines) and regenerate.",
+                qcPassed: "Quality checks passed — no issues found.",
+                overwriteWarning: "This will replace the existing {{count}} shots: unchanged shots keep their ids and product references where the post-processing rules can match them; the rest are treated as new. Click \"Confirm overwrite\" again to proceed.",
+                cancel: "Cancel",
+                write: "Write to canvas",
+                confirmOverwrite: "Confirm overwrite",
+                scenePrefix: "Scene {{n}}",
+                shotPrefix: "Shot {{n}}",
+            },
             title: "Storyboard progress",
             collapse: "Collapse",
             expand: "Expand storyboard progress",
@@ -294,7 +312,7 @@ export default {
         },
         export: { defaultProjectName: "XHCY Canvas", defaultNodesName: "Canvas elements", item: "Element" },
         jianying: {
-            entry: "Export Jianying draft", title: "Export Jianying draft", defaultName: "Jianying draft", nameLabel: "Draft name", namePlaceholder: "Enter a draft name", loading: "Preparing clips…", clipsTitle: "Clips ({{count}})", orderHint: "Clips join in list order; reorder or remove as needed", duration: "{{seconds}}s", resolution: "{{width}} × {{height}}", moveUp: "Move up", moveDown: "Move down", remove: "Remove", noClips: "No exportable video or image clips in the selected nodes", skippedTitle: "{{count}} nodes skipped", export: "Export draft", success: "Jianying draft exported with {{count}} clips", partialSuccess: "Exported {{count}} clips; dropped for missing media: {{titles}}", failed: "Export failed: {{error}}", kindVideo: "Video", kindImage: "Image", kindAudio: "Audio", audioTitle: "Audio ({{count}})", audioHint: "Laid out from the start as a separate audio track; reorder or remove as needed", imageDuration: "Image duration (seconds)", secondsUnit: "s", exportPremiere: "Export Premiere project", premiereSuccess: "Premiere package exported with {{count}} clips", premierePartialSuccess: "Exported {{count}} clips; dropped for missing media: {{titles}}", unalignedSubtitles: "{{count}} dialogue lines could not be aligned to a clip and were left out of the subtitles",
+            entry: "Export Jianying draft", title: "Export Jianying draft", defaultName: "Jianying draft", nameLabel: "Draft name", namePlaceholder: "Enter a draft name", loading: "Preparing clips…", clipsTitle: "Clips ({{count}})", orderHint: "Clips join in list order; reorder or remove as needed", duration: "{{seconds}}s", resolution: "{{width}} × {{height}}", moveUp: "Move up", moveDown: "Move down", remove: "Remove", noClips: "No exportable video or image clips in the selected nodes", skippedTitle: "{{count}} nodes skipped", export: "Export draft", success: "Jianying draft exported with {{count}} clips", partialSuccess: "Exported {{count}} clips; dropped for missing media: {{titles}}", failed: "Export failed: {{error}}", kindVideo: "Video", kindImage: "Image", kindAudio: "Audio", audioTitle: "Audio ({{count}})", audioHint: "Laid out from the start as a separate audio track; reorder or remove as needed", imageDuration: "Image duration (seconds)", secondsUnit: "s", exportPremiere: "Export Premiere project", premiereSuccess: "Premiere package exported with {{count}} clips", premierePartialSuccess: "Exported {{count}} clips; dropped for missing media: {{titles}}", unalignedSubtitles: "{{count}} dialogue lines could not be aligned to a clip and were left out of the subtitles", exportShotList: "Export shot list", shotListSuccess: "Shot list exported ({{count}} shots)", shotListNoStoryboard: "This canvas has no storyboard yet, so there is no shot list to export",
         },
         generationTask: {
             title: "Generation tasks", collapse: "Collapse task list", expand: "Expand task list", activeCount: "{{count}} active",

@@ -132,6 +132,8 @@ function StoryboardCard({ card, board, theme, onFocusNode }: { card: StoryboardC
     const PlaceholderIcon = card.hasVideo || card.videoMissing ? Film : card.hasImage || card.imageMissing ? ImageIcon : Clapperboard;
     const noProduct = !card.hasImage && !card.hasVideo && !card.imageMissing && !card.videoMissing;
     const meta = [card.shotSize, card.durationSec !== undefined ? t("storyboard.board.duration", { seconds: card.durationSec }) : undefined].filter(Boolean).join(" · ");
+    // 台词行文案就是镜头数据本身（说话人：台词），不走 i18n；冒号为中文全角，与氛围标签同理属数据呈现而非界面文案。
+    const dialogueLine = card.dialogue ? (card.speaker ? `${card.speaker}：${card.dialogue}` : card.dialogue) : undefined;
     const clickable = !!onFocusNode;
 
     const body = (
@@ -162,6 +164,16 @@ function StoryboardCard({ card, board, theme, onFocusNode }: { card: StoryboardC
                     {t(`canvas.storyboardPanel.shotStates.${card.state}`)}
                 </span>
             </span>
+            {card.atmosphereLabel ? (
+                <span className="w-full truncate text-[11px]" style={{ color: theme.node.muted }}>
+                    {card.atmosphereLabel}
+                </span>
+            ) : null}
+            {dialogueLine ? (
+                <span className="w-full truncate text-[11px]" style={{ color: theme.node.text }} title={dialogueLine}>
+                    {dialogueLine}
+                </span>
+            ) : null}
             {card.imageMissing || card.videoMissing ? (
                 <span className="w-full text-[11px]" style={{ color: ERROR_COLOR }}>
                     {t("storyboard.board.productMissing")}

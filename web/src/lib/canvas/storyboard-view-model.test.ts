@@ -90,6 +90,28 @@ describe("buildStoryboardBoard", () => {
         expect(cards[0].focusNodeId).toBe("img1");
     });
 
+    test("cards pass dialogue and speaker through, and join the atmosphere label in time-weather-lighting order", () => {
+        const { cards } = buildStoryboardBoard(
+            mirror([
+                shot({ no: 1, dialogue: "你终于回来了。", speaker: "母亲", atmosphere: { lightingId: "rainyNight", weatherId: "drizzle", timeId: "dusk" } }),
+                shot({ no: 2, dialogue: "无氛围台词" }),
+                shot({ no: 3, atmosphere: { weatherId: "fog" } }),
+                shot({ no: 4 }),
+            ]),
+            [],
+        );
+        expect(cards[0].dialogue).toBe("你终于回来了。");
+        expect(cards[0].speaker).toBe("母亲");
+        // Field order in the mirror object does not matter; the label always reads 时间 · 天气 · 光照.
+        expect(cards[0].atmosphereLabel).toBe("黄昏 · 细雨 · 雨夜");
+        expect(cards[1].dialogue).toBe("无氛围台词");
+        expect(cards[1].speaker).toBeUndefined();
+        expect(cards[1].atmosphereLabel).toBe("");
+        expect(cards[2].atmosphereLabel).toBe("雾");
+        expect(cards[3].dialogue).toBeUndefined();
+        expect(cards[3].atmosphereLabel).toBe("");
+    });
+
     test("summary counts every state and sums only present durations", () => {
         const shots = [
             shot({ no: 1, state: "draft", duration: 5 }),

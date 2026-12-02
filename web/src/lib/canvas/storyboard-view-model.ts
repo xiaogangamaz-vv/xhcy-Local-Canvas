@@ -5,6 +5,7 @@
  * 节点已删如实标 missing，不抛错、不臆造；卡片顺序就是镜像顺序（改稿排序归后处理层与 Agent）。
  */
 
+import { ATMOSPHERE_TIMES, ATMOSPHERE_WEATHERS, LIGHTING_PRESETS } from "./atmosphere";
 import { findStoryboardMirrorNodes, type StoryboardMirror, type StoryboardShotMirror, type StoryboardShotState } from "./storyboard-mirror";
 import type { CanvasNodeData } from "@/types/canvas";
 
@@ -32,6 +33,12 @@ export type StoryboardCardModel = {
     shotSize?: string;
     /** 时长（秒），镜像没写时缺省。 */
     durationSec?: number;
+    /** 本镜台词（镜像 dialogue 原样透传），没写时缺省。 */
+    dialogue?: string;
+    /** 说话人（镜像 speaker 原样透传），没写时缺省。 */
+    speaker?: string;
+    /** 氛围展示标签：时间·天气·光照的词表 label 按序拼接；镜头没标氛围时为 ""。 */
+    atmosphereLabel: string;
     state: StoryboardShotState;
     imageNodeId?: string;
     videoNodeId?: string;
@@ -86,6 +93,18 @@ function productThumbnail(kind: "image" | "video", node: CanvasNodeData | undefi
     return storageKey || contentUrl ? { kind, nodeId: node.id, storageKey, contentUrl } : undefined;
 }
 
+/** 氛围 id → 展示标签：查 atmosphere.ts 词表的中文 label，按 时间·天气·光照 顺序拼，没标的项跳过。 */
+function atmosphereLabelOf(shot: StoryboardShotMirror): string {
+    const atmo = shot.atmosphere;
+    if (!atmo) return "";
+    const labels = [
+        ATMOSPHERE_TIMES.find((entry) => entry.id === atmo.timeId)?.label,
+        ATMOSPHERE_WEATHERS.find((entry) => entry.id === atmo.weatherId)?.label,
+        LIGHTING_PRESETS.find((entry) => entry.id === atmo.lightingId)?.label,
+    ].filter((label): label is string => !!label);
+    return labels.join(" · ");
+}
+
 function buildCard(shot: StoryboardShotMirror, index: number, nodesById: Map<string, CanvasNodeData>): StoryboardCardModel {
     const imageNode = shot.imageNodeId ? nodesById.get(shot.imageNodeId) : undefined;
     const videoNode = shot.videoNodeId ? nodesById.get(shot.videoNodeId) : undefined;
@@ -98,6 +117,9 @@ function buildCard(shot: StoryboardShotMirror, index: number, nodesById: Map<str
         title: shot.title,
         shotSize: shot.shotSize,
         durationSec: typeof shot.duration === "number" && Number.isFinite(shot.duration) ? shot.duration : undefined,
+        dialogue: shot.dialogue,
+        speaker: shot.speaker,
+        atmosphereLabel: atmosphereLabelOf(shot),
         state: shot.state || "draft",
         imageNodeId: shot.imageNodeId,
         videoNodeId: shot.videoNodeId,

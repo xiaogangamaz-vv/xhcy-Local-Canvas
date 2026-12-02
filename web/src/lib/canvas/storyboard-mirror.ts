@@ -5,6 +5,7 @@
  * 镜头的景别/时长/id 由确定性后处理层（storyboard-postprocess）归一与继承，校验路径统一过这一层。
  */
 
+import { isAtmosphereTimeId, isAtmosphereWeatherId, isLightingPresetId, type AtmosphereSelection } from "./atmosphere";
 import { normalizeStoryboardShotDuration, normalizeStoryboardShotSize } from "./storyboard-postprocess";
 
 export type StoryboardShotState = "draft" | "ready" | "generating" | "image_done" | "video_done" | "failed";
@@ -20,6 +21,22 @@ export type StoryboardShotMirror = {
     duration?: number;
     characterNodeIds?: string[];
     sceneRef?: string;
+    /**
+     * 本镜台词与说话人：由规则引擎草稿（剧本文本切分）或 LLM 写入，可选字段——
+     * 早期镜像与纯画面镜头没有台词，缺失属正常，不作必填校验。
+     */
+    dialogue?: string;
+    speaker?: string;
+    /**
+     * 本镜机位所在轴线侧（"A" | "B"）：规则引擎按 180° 轴线规则标注，供越轴质检消费；
+     * 可选字段，规则引擎未跑或单人镜头可缺失，缺失属正常。
+     */
+    cameraSide?: "A" | "B";
+    /**
+     * 本镜氛围（时间/天气/光照，id 取自 atmosphere.ts 的共享词表）：由规则引擎草稿或
+     * LLM 按镜头标注，生成时拼进提示词；可选字段，缺失属正常（回退项目级氛围或不指定）。
+     */
+    atmosphere?: AtmosphereSelection;
     imageNodeId?: string;
     videoNodeId?: string;
     state: StoryboardShotState;
@@ -90,6 +107,8 @@ export function deriveStoryboardStages(mirror: StoryboardMirror, nodeExists: (id
  * 校验并归一未知数据为 StoryboardMirror；结构坏了返回 null（读取方据此回退读文本状态），不抛错。
  * 严格处：version 必须是 1、shots 必须是数组、每镜必须有数字镜号、state（存在时）必须合法。
  * 宽容处：可选文本字段类型不对时丢弃该字段；confirmedSteps 只保留 0-5 的整数并去重排序；step 夹到 0-5。
+ * 台词/说话人/cameraSide/氛围同理逐字段消毒（类型不对或 id 不在词表内只丢该字段/该项，
+ * 三项氛围全非法则整个 atmosphere 丢弃），新字段全缺的旧镜像读出与此前完全一致。
  * 后处理口径：景别过后处理层归一（映射不了保留原值）；时长解析为秒数并钳制到 5–15，
  * 解析不了丢弃该字段（带计数的完整处理走 postprocessStoryboardShots，校验路径只做无声归一）。
  */
@@ -102,6 +121,17 @@ export function validateStoryboardMirror(value: unknown): StoryboardMirror | nul
     if (!Array.isArray(raw.shots)) return null;
 
     const text = (field: unknown) => (typeof field === "string" && field ? field : undefined);
+    // 氛围逐项过词表守卫：非法 id 只丢该项，三项全丢则整个 atmosphere 不落（不整镜拒绝）。
+    const atmosphereOf = (field: unknown): AtmosphereSelection | undefined => {
+        if (!field || typeof field !== "object" || Array.isArray(field)) return undefined;
+        const rawAtmo = field as Record<string, unknown>;
+        const atmo: AtmosphereSelection = {
+            timeId: isAtmosphereTimeId(rawAtmo.timeId) ? rawAtmo.timeId : undefined,
+            weatherId: isAtmosphereWeatherId(rawAtmo.weatherId) ? rawAtmo.weatherId : undefined,
+            lightingId: isLightingPresetId(rawAtmo.lightingId) ? rawAtmo.lightingId : undefined,
+        };
+        return atmo.timeId || atmo.weatherId || atmo.lightingId ? atmo : undefined;
+    };
     const shots: StoryboardShotMirror[] = [];
     for (const item of raw.shots) {
         if (!item || typeof item !== "object" || Array.isArray(item)) return null;
@@ -116,6 +146,10 @@ export function validateStoryboardMirror(value: unknown): StoryboardMirror | nul
             duration: normalizeStoryboardShotDuration(shot.duration).seconds,
             characterNodeIds: Array.isArray(shot.characterNodeIds) ? shot.characterNodeIds.filter((id): id is string => typeof id === "string" && !!id) : undefined,
             sceneRef: text(shot.sceneRef),
+            dialogue: text(shot.dialogue),
+            speaker: text(shot.speaker),
+            cameraSide: shot.cameraSide === "A" || shot.cameraSide === "B" ? shot.cameraSide : undefined,
+            atmosphere: atmosphereOf(shot.atmosphere),
             imageNodeId: text(shot.imageNodeId),
             videoNodeId: text(shot.videoNodeId),
             state: (shot.state as StoryboardShotState | undefined) || "draft",

@@ -7,6 +7,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { exportJianyingDraftZip } from "@/lib/canvas/jianying-draft";
 import { buildJianyingProject, type JianyingClip, type JianyingProject, type JianyingSkip, type JianyingSubtitle } from "@/lib/canvas/jianying-project";
 import { exportPremierePackageZip } from "@/lib/canvas/premiere-export";
+import { downloadShotListHtml } from "@/lib/canvas/shot-list-export";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
 
@@ -137,6 +138,19 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
         }
     };
 
+    const handleExportShotList = () => {
+        // 镜头表（M2）：数据来自分镜镜像，与本弹窗的工程重建无关，直接读当前画布节点导出；
+        // 导出后不关弹窗，用户可继续走剪映/Premiere 导出。文案暂为中文字面量，
+        // 待集成方补 i18n key：canvas.jianying.exportShotList / shotListSuccess / shotListNoStoryboard。
+        const name = draftName.trim() || t("canvas.jianying.defaultName");
+        const result = downloadShotListHtml(nodes, name);
+        if (!result) {
+            message.warning(t("canvas.jianying.shotListNoStoryboard"));
+            return;
+        }
+        message.success(t("canvas.jianying.shotListSuccess", { count: result.shotCount }));
+    };
+
     const kindLabel = (clip: JianyingClip) =>
         clip.kind === "photo" ? t("canvas.jianying.kindImage") : clip.kind === "audio" ? t("canvas.jianying.kindAudio") : t("canvas.jianying.kindVideo");
 
@@ -238,6 +252,9 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
             footer={[
                 <Button key="cancel" onClick={onClose}>
                     {t("common.cancel")}
+                </Button>,
+                <Button key="shotList" disabled={loading} onClick={handleExportShotList}>
+                    {t("canvas.jianying.exportShotList")}
                 </Button>,
                 <Button key="premiere" loading={exporting} disabled={loading || !clips.length} onClick={() => void handleExportPremiere()}>
                     {t("canvas.jianying.exportPremiere")}

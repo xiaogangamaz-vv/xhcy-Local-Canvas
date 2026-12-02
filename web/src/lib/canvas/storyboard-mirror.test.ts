@@ -136,6 +136,94 @@ describe("validateStoryboardMirror", () => {
     });
 });
 
+describe("validateStoryboardMirror shot dialogue/speaker/cameraSide/atmosphere", () => {
+    test("valid new fields survive the round trip verbatim", () => {
+        const result = validateStoryboardMirror({
+            version: 1,
+            shots: [{ no: 1, dialogue: "你终于回来了。", speaker: "母亲", cameraSide: "A", atmosphere: { timeId: "dusk", weatherId: "drizzle", lightingId: "rainyNight" } }],
+        });
+        expect(result?.shots[0]).toMatchObject({
+            dialogue: "你终于回来了。",
+            speaker: "母亲",
+            cameraSide: "A",
+            atmosphere: { timeId: "dusk", weatherId: "drizzle", lightingId: "rainyNight" },
+        });
+        // The sanitized result re-validates to itself (write-back paths stay lossless).
+        expect(validateStoryboardMirror(result)).toEqual(result);
+    });
+
+    test("non-string dialogue/speaker drop field-by-field and the shot survives", () => {
+        const result = validateStoryboardMirror({
+            version: 1,
+            shots: [
+                { no: 1, dialogue: 42, speaker: "母亲" },
+                { no: 2, dialogue: "台词还在", speaker: { name: "母亲" } },
+                { no: 3, dialogue: "", speaker: "" },
+            ],
+        });
+        expect(result?.shots).toHaveLength(3);
+        expect(result?.shots[0]).toMatchObject({ dialogue: undefined, speaker: "母亲" });
+        expect(result?.shots[1]).toMatchObject({ dialogue: "台词还在", speaker: undefined });
+        expect(result?.shots[2]).toMatchObject({ dialogue: undefined, speaker: undefined });
+    });
+
+    test("cameraSide only accepts A/B, anything else drops", () => {
+        const result = validateStoryboardMirror({
+            version: 1,
+            shots: [
+                { no: 1, cameraSide: "B" },
+                { no: 2, cameraSide: "C" },
+                { no: 3, cameraSide: "a" },
+                { no: 4, cameraSide: 1 },
+            ],
+        });
+        expect(result?.shots.map((s) => s.cameraSide)).toEqual(["B", undefined, undefined, undefined]);
+        expect(result?.shots).toHaveLength(4);
+    });
+
+    test("atmosphere ids are guarded per item: bad items drop, good items stay", () => {
+        const result = validateStoryboardMirror({
+            version: 1,
+            shots: [{ no: 1, atmosphere: { timeId: "midnight", weatherId: "fog", lightingId: "night" } }],
+        });
+        expect(result?.shots[0].atmosphere).toEqual({ timeId: undefined, weatherId: "fog", lightingId: "night" });
+    });
+
+    test("atmosphere drops entirely when every id is invalid or it is not an object", () => {
+        const result = validateStoryboardMirror({
+            version: 1,
+            shots: [
+                { no: 1, atmosphere: { timeId: "x", weatherId: "y", lightingId: "z" } },
+                { no: 2, atmosphere: "rainy" },
+                { no: 3, atmosphere: ["dusk"] },
+                { no: 4, atmosphere: {} },
+            ],
+        });
+        expect(result?.shots.map((s) => s.atmosphere)).toEqual([undefined, undefined, undefined, undefined]);
+        expect(result?.shots).toHaveLength(4);
+    });
+
+    test("legacy shots without the new fields read out exactly as before", () => {
+        const result = validateStoryboardMirror({ version: 1, shots: [{ no: 1, title: "开场", state: "ready" }] });
+        expect(result?.shots[0]).toEqual({
+            id: undefined,
+            no: 1,
+            title: "开场",
+            shotSize: undefined,
+            duration: undefined,
+            characterNodeIds: undefined,
+            sceneRef: undefined,
+            dialogue: undefined,
+            speaker: undefined,
+            cameraSide: undefined,
+            atmosphere: undefined,
+            imageNodeId: undefined,
+            videoNodeId: undefined,
+            state: "ready",
+        });
+    });
+});
+
 describe("setStoryboardStepConfirmed", () => {
     test("confirms and revokes a step, keeping confirmedSteps sorted and deduplicated", () => {
         const start = mirror({ confirmedSteps: [3] });
