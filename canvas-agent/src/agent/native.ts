@@ -15,7 +15,7 @@ import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
 import { agentErrorPayload, type AgentErrorCode, type TurnResult, type TurnUsage } from "./host.js";
 import { getDefaultNativeHistoryStore, sanitizeHistoryTail, stripHistoryImages, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
 import { buildProjectMemoryInjection, getDefaultProjectMemoryStore, type ProjectMemoryStore } from "./project-memory.js";
-import type { AgentEmit } from "./types.js";
+import { CANVAS_VIEW_ATTACHMENT_KIND, type AgentEmit } from "./types.js";
 
 /** 原生模式使用的 OpenAI 兼容模型配置；apiKey 只进请求头，不写日志、不落盘。 */
 export type NativeModelConfig = { baseUrl: string; apiKey: string; model: string };
@@ -61,7 +61,7 @@ export type NativeTurnOptions = {
      * 本轮已在 Agent 侧登记的附件引用（由 HTTP 层从附件注册表生成，与面板附件按顺序对应）。
      * nodeId 有值表示这张图已是画布节点（引用图）；无值表示用户新上传的图，回合开始时由系统预先落成画布节点。
      */
-    attachmentRefs?: Array<{ id: string; name: string; nodeId?: string }>;
+    attachmentRefs?: Array<{ id: string; name: string; nodeId?: string; kind?: string }>;
     /**
      * 内部字段：本轮是 run_subagents 分发的子回合时携带父回合归属。子回合不带 conversationId（天然不落历史）、
      * 不登记回合上下文（session 的审计归属保持父回合）、成本按父会话与父 txnId 只记 call 行并入父回合账本。
@@ -366,11 +366,12 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         // 模型直接引用节点即可，不必再猜附件 id；引用图（已是画布节点）只追加一行说明。预落失败不中断回合。
         let effectivePrompt = prompt;
         const attachmentRefs = options.attachmentRefs ?? [];
-        const referencedRefs = attachmentRefs.filter((ref) => ref.nodeId);
+        // 内部截图附件（kind = canvas-view）只供模型本轮观看：不预落画布、不作引用图注记。
+        const referencedRefs = attachmentRefs.filter((ref) => ref.nodeId && ref.kind !== CANVAS_VIEW_ATTACHMENT_KIND);
         if (referencedRefs.length) {
             effectivePrompt += `\n\n（系统）本轮引用的画布图片：${referencedRefs.map((ref) => `${ref.name} → 节点 ${ref.nodeId}`).join("；")}，可直接引用。`;
         }
-        const uploadRefs = attachmentRefs.filter((ref) => !ref.nodeId);
+        const uploadRefs = attachmentRefs.filter((ref) => !ref.nodeId && ref.kind !== CANVAS_VIEW_ATTACHMENT_KIND);
         if (uploadRefs.length) {
             try {
                 const placed = (await deps.callTool("canvas_create_attachment_nodes", { attachmentIds: uploadRefs.map((ref) => ref.id) })) as { nodes?: Array<{ id?: unknown; attachmentId?: unknown; title?: unknown }>; missingAttachmentIds?: unknown } | null;

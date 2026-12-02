@@ -79,7 +79,7 @@ export type TurnRequest = {
     /** native 运行时所需的端点配置（OpenAI 兼容服务地址、密钥与模型名）；其它运行时忽略。 */
     modelConfig?: { baseUrl: string; apiKey: string; model: string };
     /** native 私有接线：本轮已在 Agent 侧登记的附件引用（上传图预落画布、引用图注记）；其它运行时忽略。 */
-    attachmentRefs?: Array<{ id: string; name: string; nodeId?: string }>;
+    attachmentRefs?: Array<{ id: string; name: string; nodeId?: string; kind?: string }>;
     skillName?: string;
     projectId?: string;
     contextLimit?: number;

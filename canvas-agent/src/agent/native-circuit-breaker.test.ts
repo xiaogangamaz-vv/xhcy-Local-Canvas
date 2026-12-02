@@ -156,6 +156,43 @@ test("预落画布：上传图在第一次模型请求前落成节点，引用�
     }
 });
 
+test("预落画布：内部截图附件（kind=canvas-view）被跳过，混合附件只落普通上传图", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startScriptedModelServer(seen, () => ({ text: "好的" }));
+    try {
+        const calls: Array<{ name: unknown; input: unknown }> = [];
+        const { emit } = collectEvents();
+        await runNativeTurn("看看画布并用这张图做海报", emit, makeDeps(baseUrl, async (name, input) => {
+            calls.push({ name, input });
+            return { nodes: [{ id: "node-placed-1", attachmentId: "att-1", title: "商品.png" }], missingAttachmentIds: [] };
+        }), { attachmentRefs: [{ id: "att-1", name: "商品.png" }, { id: "shot-1", name: "canvas-view.jpg", kind: "canvas-view" }] });
+        assert.equal(calls.length, 1);
+        assert.deepEqual((calls[0].input as { attachmentIds: string[] }).attachmentIds, ["att-1"]);
+        const user = seen[0].body.messages.find((message) => message.role === "user");
+        assert.match(String(user?.content), /本轮上传的图片已放上画布：商品\.png → 节点 node-placed-1/);
+        assert.doesNotMatch(String(user?.content), /canvas-view/);
+    } finally {
+        server.close();
+    }
+});
+
+test("预落画布：只有内部截图附件时不调用落图工具", async () => {
+    const seen: SeenRequest[] = [];
+    const { server, baseUrl } = await startScriptedModelServer(seen, () => ({ text: "好的" }));
+    try {
+        const calls: Array<{ name: unknown; input: unknown }> = [];
+        const { emit } = collectEvents();
+        await runNativeTurn("看看画布现在什么样", emit, makeDeps(baseUrl, async (name, input) => {
+            calls.push({ name, input });
+            return {};
+        }), { attachmentRefs: [{ id: "shot-1", name: "canvas-view.jpg", kind: "canvas-view" }] });
+        assert.equal(calls.length, 0);
+        assert.equal(seen.length, 1);
+    } finally {
+        server.close();
+    }
+});
+
 test("预落画布失败不中断回合，提示随 prompt 发给模型", async () => {
     const seen: SeenRequest[] = [];
     const { server, baseUrl } = await startScriptedModelServer(seen, () => ({ text: "好的" }));

@@ -4,7 +4,7 @@ import type { ServerResponse } from "node:http";
 import { createPendingAsk, listPendingAsks, validateAskSpec } from "../agent/asks.js";
 import { appendOpsAuditEntry, extractOpsAuditIds } from "../agent/ops-audit.js";
 import { getDefaultProjectMemoryStore, type ProjectMemoryStore } from "../agent/project-memory.js";
-import type { AgentAttachment } from "../agent/types.js";
+import { CANVAS_VIEW_ATTACHMENT_KIND, type AgentAttachment } from "../agent/types.js";
 import { logger } from "../utils/logger.js";
 import { buildCanvasToolRequest, findProjectStatusNode, fitAttachmentNodeSize } from "./operations.js";
 import type { ToolName } from "./schemas.js";
@@ -387,7 +387,11 @@ export class CanvasSession {
         return this.canvasState;
     }
 
-    /** 保存当前 turn 可用的图片附件并返回安全引用。 */
+    /**
+     * 保存当前 turn 可用的图片附件并返回安全引用。
+     * 带内部标记的截图附件（kind = canvas-view）不存入登记表——它只随回合作为多模态内容给模型看，
+     * 落图工具按 id 查不到它、回合预落也跳过它；但引用里保留 kind 标记，让下游判断处能显式识别并跳过。
+     */
     setTurnAttachments(clientId: string, attachments: AgentAttachment[]) {
         this.turnAttachments.clear();
         return attachments.flatMap((item, index) => {
@@ -403,8 +407,9 @@ export class CanvasSession {
                 height: positiveNumber(item.height, 1024),
                 dataUrl: item.dataUrl,
             };
-            this.turnAttachments.set(id, attachment);
-            return [{ id, name: attachment.name, type: attachment.type, size: attachment.size, width: attachment.width, height: attachment.height }];
+            const internal = item.kind === CANVAS_VIEW_ATTACHMENT_KIND;
+            if (!internal) this.turnAttachments.set(id, attachment);
+            return [{ id, name: attachment.name, type: attachment.type, size: attachment.size, width: attachment.width, height: attachment.height, ...(internal ? { kind: CANVAS_VIEW_ATTACHMENT_KIND } : {}) }];
         });
     }
 

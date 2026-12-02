@@ -655,6 +655,35 @@ test("附件落图逐个解析：部分命中正常建节点并回未命中清�
     assert.deepEqual(created.missingAttachmentIds, ["ghost-9"]);
 });
 
+test("内部截图附件不进登记表：引用带 kind 标记、落图按 id 查不到，普通附件照旧", async (t) => {
+    const session = new CanvasSession();
+    const first = connect(session, "first");
+    t.after(() => first.close());
+    const dataUrl = "data:image/png;base64,aW1hZ2U=";
+    const refs = session.setTurnAttachments("first", [
+        { id: "attachment-1", name: "商品.png", type: "image/png", dataUrl },
+        { id: "shot-1", name: "canvas-view.jpg", type: "image/jpeg", dataUrl: "data:image/jpeg;base64,aW1hZ2U=", kind: "canvas-view" },
+    ]);
+    assert.equal(refs.length, 2);
+    assert.equal(refs[0].kind, undefined);
+    assert.equal(refs[1].kind, "canvas-view");
+    // 普通附件照旧可查、截图附件不在登记表里。
+    assert.equal(session.getTurnAttachment("first", "attachment-1").dataUrl, dataUrl);
+    assert.throws(() => session.getTurnAttachment("first", "shot-1"), /找不到本轮图片附件：shot-1/);
+    // 混合落图：只有普通附件建节点，截图 id 进未命中清单。
+    session.bindClient("first");
+    const result = session.callTool("canvas_create_attachment_nodes", { attachmentIds: ["attachment-1", "shot-1"], x: 0, y: 0 });
+    const call = first.event("tool_call");
+    const input = field(call, "input") as Record<string, unknown>;
+    const nodes = input.nodes as Array<Record<string, unknown>>;
+    assert.equal(nodes.length, 1);
+    assert.equal(nodes[0].attachmentId, "attachment-1");
+    session.resolveResult("first", { requestId: String(field(call, "requestId")), result: { ok: true } });
+    const created = (await result) as { nodes: Array<{ attachmentId: string }>; missingAttachmentIds: string[] };
+    assert.equal(created.nodes.length, 1);
+    assert.deepEqual(created.missingAttachmentIds, ["shot-1"]);
+});
+
 test("ask_user 没有已连接网页时直接以工具级错误收尾", async () => {
     const session = new CanvasSession();
     await assert.rejects(

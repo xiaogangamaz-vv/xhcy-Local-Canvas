@@ -25,7 +25,7 @@ import { decodeChannelModel, encodeChannelModel, resolveModelRequestConfig, useC
 import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
-import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptClaudeTurn, interruptCodexTurn, interruptNativeTurn, interruptProviderTurn, postAskAnswer, postClaudeTurn, postCodexApproval, postNativeTurn, postProviderTurn, postState, postToolResult, rewindNativeConversation, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
+import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptClaudeTurn, interruptCodexTurn, interruptNativeTurn, interruptProviderTurn, postAskAnswer, postClaudeTurn, postCodexApproval, postNativeTurn, postProviderTurn, postState, postToolResult, rewindNativeConversation, type AgentClaudeAttachment, type AgentNativeAttachment, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
 import { AGENT_CREATION_MODES, withCreationModePrefix } from "./agent-creation-modes";
@@ -1081,7 +1081,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             dataUrl,
             ...(referenceImages.length === imageReferences.length && imageReferences[index] ? { nodeId: imageReferences[index].nodeId } : {}),
         }));
-        const nativeAttachments = [...files.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })), ...referenceAttachments.filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))].slice(0, MAX_ATTACHMENTS);
+        const nativeAttachments: AgentNativeAttachment[] = [...files.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })), ...referenceAttachments.filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))].slice(0, MAX_ATTACHMENTS);
         let turnContextLimit = nativeVision?.contextLimit;
         // 「明确不可用视觉」= 判定来源为渠道标注/注册表且结论为不能看图；截图回读与硬门控共用这个口径。
         let visionBlocked = Boolean(nativeVision && !nativeVision.vision && (nativeVision.source === "channel" || nativeVision.source === "registry"));
@@ -1133,7 +1133,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 const shot = await captureCanvasView(container, selectionScreenRect(snapshot.nodes, snapshot.selectedNodeIds, snapshot.viewport));
                 if (shot.ok) {
                     if (nativeAttachments.length < MAX_ATTACHMENTS) {
-                        nativeAttachments.push({ name: "canvas-view.jpg", type: "image/jpeg", dataUrl: shot.dataUrl });
+                        nativeAttachments.push({ name: "canvas-view.jpg", type: "image/jpeg", dataUrl: shot.dataUrl, kind: "canvas-view" });
                         nativePrompt += "\n附带一张当前画布（选区/视口）截图，与 canvas_get_state 返回的结构为同一区域。";
                     } else {
                         nativePrompt += "\n本轮附件已达上限，未附画布截图，仅提供结构数据。";
@@ -1200,7 +1200,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 referenceImages = [];
             }
         }
-        const claudeAttachments = [...files.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })), ...referenceImages.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })).filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))].slice(0, MAX_ATTACHMENTS);
+        const claudeAttachments: AgentClaudeAttachment[] = [...files.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })), ...referenceImages.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })).filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))].slice(0, MAX_ATTACHMENTS);
         const messageId = createId();
         const userText = text || rt(files.length ? "imagesSent" : "canvasReferencesSent", { count: files.length || canvasReferences.length });
         const messageReferences: AgentCanvasReference[] = canvasReferences.map(({ nodeId, label, title, kind, previewUrl, text }) => ({ nodeId, label, title, kind, previewUrl, text }));
@@ -1219,7 +1219,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             const shot = await captureCanvasView(container, selectionScreenRect(snapshot.nodes, snapshot.selectedNodeIds, snapshot.viewport));
             if (shot.ok) {
                 if (claudeAttachments.length < MAX_ATTACHMENTS) {
-                    claudeAttachments.push({ name: "canvas-view.jpg", type: "image/jpeg", dataUrl: shot.dataUrl });
+                    claudeAttachments.push({ name: "canvas-view.jpg", type: "image/jpeg", dataUrl: shot.dataUrl, kind: "canvas-view" });
                     claudePrompt += "\n附带一张当前画布（选区/视口）截图，与 canvas_get_state 返回的结构为同一区域。";
                 } else {
                     claudePrompt += "\n本轮附件已达上限，未附画布截图，仅提供结构数据。";
@@ -1284,7 +1284,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 referenceImages = [];
             }
         }
-        const providerAttachments = attachmentsSupported
+        const providerAttachments: AgentClaudeAttachment[] = attachmentsSupported
             ? [...files.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })), ...referenceImages.map(({ name, type, dataUrl }) => ({ name, type, dataUrl })).filter((reference) => !files.some((file) => file.dataUrl === reference.dataUrl))].slice(0, MAX_ATTACHMENTS)
             : [];
         const messageId = createId();
@@ -1306,7 +1306,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 const shot = await captureCanvasView(container, selectionScreenRect(snapshot.nodes, snapshot.selectedNodeIds, snapshot.viewport));
                 if (shot.ok) {
                     if (providerAttachments.length < MAX_ATTACHMENTS) {
-                        providerAttachments.push({ name: "canvas-view.jpg", type: "image/jpeg", dataUrl: shot.dataUrl });
+                        providerAttachments.push({ name: "canvas-view.jpg", type: "image/jpeg", dataUrl: shot.dataUrl, kind: "canvas-view" });
                         providerPrompt += "\n附带一张当前画布（选区/视口）截图，与 canvas_get_state 返回的结构为同一区域。";
                     } else {
                         providerPrompt += "\n本轮附件已达上限，未附画布截图，仅提供结构数据。";

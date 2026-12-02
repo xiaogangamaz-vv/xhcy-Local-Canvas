@@ -15,7 +15,7 @@ import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-pr
 import { messageMetadataStore } from "../agent/message-metadata.js";
 import { getDefaultProjectMemoryStore } from "../agent/project-memory.js";
 import { bindNativeProviderDeps, listProviderDescriptors } from "../agent/providers.js";
-import type { AgentAttachment, AgentPermissionMode } from "../agent/types.js";
+import { CANVAS_VIEW_ATTACHMENT_KIND, type AgentAttachment, type AgentPermissionMode } from "../agent/types.js";
 import { AGENT_PROTOCOL_VERSION, CanvasSession } from "../canvas/session.js";
 import { DEFAULT_PORT, ensureSiteWorkspace, loadConfig, saveConfig, updateSiteWorkspace, type CanvasAgentConfig } from "../config.js";
 import { logger } from "../utils/logger.js";
@@ -546,7 +546,7 @@ export function startHttpServer() {
         // client 解析顺序：body 带来的 clientId 且仍连接 → 用它；否则恰好只有一个已连接网页时用那个；都定不下来就不登记（图仍作为多模态内容发给模型）。
         const bodyAttachments = (attachments ?? []) as Array<Record<string, unknown>>;
         let registeredClientId = "";
-        let attachmentRefs: Array<{ id: string; name: string; nodeId?: string }> = [];
+        let attachmentRefs: Array<{ id: string; name: string; nodeId?: string; kind?: string }> = [];
         if (bodyAttachments.length) {
             const requestedClientId = String(req.body?.clientId || "");
             if (requestedClientId && session.hasClient(requestedClientId)) registeredClientId = requestedClientId;
@@ -561,7 +561,7 @@ export function startHttpServer() {
                 const imageAttachments = bodyAttachments.filter((item) => typeof item.dataUrl === "string" && item.dataUrl.startsWith("data:image/"));
                 attachmentRefs = refs.map((ref, index) => {
                     const nodeId = imageAttachments[index]?.nodeId;
-                    return { id: ref.id, name: ref.name, ...(typeof nodeId === "string" && nodeId ? { nodeId } : {}) };
+                    return { id: ref.id, name: ref.name, ...(typeof nodeId === "string" && nodeId ? { nodeId } : {}), ...(ref.kind ? { kind: ref.kind } : {}) };
                 });
             } else {
                 logger.warn("Native turn attachments were not registered: no resolvable client", { attachmentCount: bodyAttachments.length });
@@ -830,9 +830,10 @@ function validToken(req: Request, url: URL, token: string) {
     return url.searchParams.get("token") === token || header === token || (Array.isArray(header) && header.includes(token));
 }
 
-/** 向 Agent 提示词追加本轮图片附件引用说明。 */
-function withAttachmentContext(prompt: string, attachments: Array<{ id: string; name: string }>) {
-    if (!attachments.length) return prompt;
-    const list = attachments.map((item, index) => `${index + 1}. attachmentId=${item.id}, name=${JSON.stringify(item.name)}`).join("\n");
+/** 向 Agent 提示词追加本轮图片附件引用说明；内部截图附件（kind = canvas-view）只供本轮观看，不列入可落图清单。 */
+function withAttachmentContext(prompt: string, attachments: Array<{ id: string; name: string; kind?: string }>) {
+    const landable = attachments.filter((item) => item.kind !== CANVAS_VIEW_ATTACHMENT_KIND);
+    if (!landable.length) return prompt;
+    const list = landable.map((item, index) => `${index + 1}. attachmentId=${item.id}, name=${JSON.stringify(item.name)}`).join("\n");
     return `${prompt}\n\n本轮可用图片附件（顺序与图片输入一致）：\n${list}\n需要把附件放入画布或作为生成参考图时，先调用 canvas_create_attachment_nodes，再使用返回的画布节点 ID 创建生成流程。`;
 }

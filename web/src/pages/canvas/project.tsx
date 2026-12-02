@@ -16,6 +16,7 @@ import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { findDuplicateAsset, useAssetStore, type NewAsset } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
+import { copyNodeImageToClipboard, primaryImageSource } from "@/lib/canvas/canvas-copy-image";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { App, Button, Modal } from "antd";
@@ -1716,6 +1717,18 @@ function InfiniteCanvasPage() {
         saveAs(image.content, `canvas-image-${node.id}-${image.id}.${imageExtension(image.content)}`);
     }, []);
 
+    const copyNodeImage = useCallback(
+        async (node: CanvasNodeData) => {
+            try {
+                await copyNodeImageToClipboard(node);
+                message.success(t("canvas.projectPage.imageCopied"));
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : String(error));
+            }
+        },
+        [message, t],
+    );
+
     const captureVideoNodeFrame = useCallback(
         async (nodeId: string, position: VideoFramePosition) => {
             setContextMenu(null);
@@ -2936,6 +2949,7 @@ function InfiniteCanvasPage() {
                     onGenerateImage={generateImageFromTextNode}
                     onUpload={(node) => handleUploadRequest(node.id)}
                     onDownload={downloadNodeImage}
+                    onCopyImage={copyNodeImage}
                     onSaveAsset={(node) => void saveNodeAsset(node)}
                     onMaskEdit={(node) => {
                         setMaskEditPurpose("edit");
@@ -3010,6 +3024,7 @@ function InfiniteCanvasPage() {
                     <CanvasNodeContextMenu
                         menu={contextMenu}
                         canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
+                        canCopyImage={Boolean(contextMenuNode && primaryImageSource(contextMenuNode))}
                         canGroup={contextMenu.type === "node" && canGroupSelection}
                         canUngroup={contextMenu.type === "node" && canUngroupSelection}
                         nodeLocked={contextMenuNode?.metadata?.locked === true}
@@ -3022,6 +3037,11 @@ function InfiniteCanvasPage() {
                         onDuplicate={() => {
                             if (contextMenu.type !== "node") return;
                             duplicateNode(contextMenu.nodeId);
+                            setContextMenu(null);
+                        }}
+                        onCopyImage={() => {
+                            if (contextMenu.type !== "node" || !contextMenuNode) return;
+                            void copyNodeImage(contextMenuNode);
                             setContextMenu(null);
                         }}
                         onGroup={groupSelection}
