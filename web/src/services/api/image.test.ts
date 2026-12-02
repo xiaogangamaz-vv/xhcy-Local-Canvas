@@ -92,6 +92,69 @@ describe("requestGeneration on the platform channel stays pure text-to-image", (
     });
 });
 
+describe("platform nano-banana size shaping (aspect form)", () => {
+    test("requestGeneration sends aspect_ratio + image_size for a preset box and no pixel size", async () => {
+        mockAxiosPost();
+        const images = await requestGeneration(platformConfig({ size: "1360x2048" }), "一只猫");
+        expect(images).toHaveLength(1);
+        expect(calls).toHaveLength(1);
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body.aspect_ratio).toBe("2:3");
+        expect(body.image_size).toBe("2K");
+        expect(body).not.toHaveProperty("size");
+    });
+
+    test("requestGeneration with an auto-tier ratio sends only aspect_ratio", async () => {
+        mockAxiosPost();
+        await requestGeneration(platformConfig({ size: "1:1" }), "一只猫");
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body.aspect_ratio).toBe("1:1");
+        expect(body).not.toHaveProperty("image_size");
+        expect(body).not.toHaveProperty("size");
+    });
+
+    test("requestGeneration rejects 9:21 with a readable error before any request is sent", async () => {
+        mockAxiosPost();
+        await expect(requestGeneration(platformConfig({ size: "864x2016" }), "一只猫")).rejects.toThrow(/平台 nano-banana-2 模型不支持 9:21 比例/);
+        expect(calls).toHaveLength(0);
+    });
+
+    test("requestEdit carries the aspect fields alongside the reference image", async () => {
+        mockAxiosPost();
+        await requestEdit(platformConfig({ size: "1360x2048" }), "改图", [reference]);
+        expect(calls).toHaveLength(1);
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body.image).toEqual([REF_DATA_URL]);
+        expect(body.aspect_ratio).toBe("2:3");
+        expect(body.image_size).toBe("2K");
+        expect(body).not.toHaveProperty("size");
+    });
+
+    test("gpt-image models on the platform channel keep the pixel size path", async () => {
+        mockAxiosPost();
+        const config = platformConfig({
+            model: "gpt-image-2.5",
+            imageModel: "gpt-image-2.5",
+            size: "1024x1024",
+            channels: [
+                {
+                    id: "platform",
+                    name: "平台",
+                    baseUrl: "https://ai.xhcyai.org/v1",
+                    apiKey: "sk-test",
+                    apiFormat: "openai",
+                    models: [{ name: "gpt-image-2.5", capability: "image" }],
+                },
+            ],
+        });
+        await requestGeneration(config, "海报");
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body.size).toBe("1024x1024");
+        expect(body).not.toHaveProperty("aspect_ratio");
+        expect(body).not.toHaveProperty("image_size");
+    });
+});
+
 describe("requestEdit on a non-platform channel is untouched", () => {
     test("still posts multipart form data to /images/edits", async () => {
         mockAxiosPost();

@@ -4,7 +4,7 @@ import i18n from "@/i18n";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { AgentApiError, fetchAgentJson } from "./canvas-agent";
-import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformRequestRuns } from "./image-platform-compat";
+import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformAspectParams, platformRequestRuns } from "./image-platform-compat";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
@@ -323,6 +323,19 @@ function resolveConnectedAgent() {
 }
 
 type AgentImageProxyResponse = { ok?: boolean; images?: string[]; error?: string };
+
+/**
+ * 代理回退请求体的尺寸字段：平台 aspect 家族模型带在这里整形好的 aspect 字段（代理只透传）、
+ * 不带像素 size；其余情况沿用已解析的像素 size。只在网络层回退里调用——直连整形若因比例
+ * 不受支持抛错，根本走不到回退（那种错误不是网络层失败），所以这里不会二次抛错盖住原错误。
+ */
+function proxySizeFields(platform: boolean, model: string, configSize: string, requestSize?: string): Record<string, unknown> {
+    const aspect = platform ? platformAspectParams(model, configSize) : undefined;
+    if (aspect) {
+        return { ...(aspect.aspectRatio ? { aspectRatio: aspect.aspectRatio } : {}), ...(aspect.imageSize ? { imageSize: aspect.imageSize } : {}) };
+    }
+    return requestSize ? { size: requestSize } : {};
+}
 
 /**
  * 经本地 Agent 代理生图/编辑（契约见 /agent/images/generate|edit）：Agent 未连接返回 null；
@@ -840,7 +853,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             for (let run = 0; run < runs; run++) {
                 const response = await axios.post<ImageApiResponse>(
                     aiApiUrl(requestConfig, "/images/generations"),
-                    buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, prompt), size: requestSize }),
+                    buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, prompt), size: requestSize, configSize: config.size }),
                     {
                         headers: { ...aiHeaders(requestConfig, "application/json"), ...(options?.clientOperationId ? { "Idempotency-Key": runs > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) },
                         signal: options?.signal,
@@ -883,7 +896,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                     apiKey: requestConfig.apiKey,
                     model: requestConfig.model,
                     prompt: withSystemPrompt(requestConfig, prompt),
-                    ...(requestSize ? { size: requestSize } : {}),
+                    ...proxySizeFields(platform, requestConfig.model, config.size, requestSize),
                     n,
                     responseFormat: "url",
                     ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
@@ -939,7 +952,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         if (platform) {
             // 平台渠道：/images/edits 除 gpt-image-2.6 两模型外无条件 501，带参考图改走 generations + image 字段（JSON），
             // 与生图同口径整形 + n 拆分（见 requestGeneration 的说明）。参考图照原样放进 image 数组，不在此丢弃或转换。
-            const body = buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), size: requestSize, images: referenceDataUrls });
+            const body = buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), size: requestSize, configSize: config.size, images: referenceDataUrls });
             const images: Array<{ id: string; dataUrl: string }> = [];
             const runs = platformRequestRuns(n);
             for (let run = 0; run < runs; run++) {
@@ -987,7 +1000,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                     apiKey: requestConfig.apiKey,
                     model: requestConfig.model,
                     prompt: withSystemPrompt(requestConfig, requestPrompt),
-                    ...(requestSize ? { size: requestSize } : {}),
+                    ...proxySizeFields(platform, requestConfig.model, config.size, requestSize),
                     images: referenceDataUrls,
                     ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
                 },

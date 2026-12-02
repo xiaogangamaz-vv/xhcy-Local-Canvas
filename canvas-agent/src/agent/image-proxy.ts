@@ -9,6 +9,8 @@ import { errorMessage } from "../utils/value.js";
  * - IMAGE_PROXY_TIMEOUT_MS = 300_000（300 秒）：上游生图常态耗时 1–2 分钟，生成/编辑请求与结果图下载共用此时限，超时即报错，不无限等。
  * - UPSTREAM_ERROR_BODY_LIMIT = 2_000（字符）：上游非 2xx 时响应体原文透传给前端的截断上限，避免把整页 HTML 拦截页塞进错误文案。
  * - 上游一律要求 response_format="url"（平台对在售生图模型只收 url，b64_json 会被参数门 400）；返回若仍给 b64_json 也照常接收。
+ * - 尺寸字段：web 回退请求体若带 aspectRatio/imageSize（平台 nano-banana 家族已在 web 侧整形），
+ *   代理只透传为 aspect_ratio/image_size 并省略像素 size；代理自己不做比例/档位推导。
  * - apiKey 只进 Authorization 头，不写日志、不进任何错误文案。
  */
 export const IMAGE_PROXY_TIMEOUT_MS = 300_000;
@@ -33,6 +35,8 @@ export interface ImageGenerateRequest {
     model: string;
     prompt: string;
     size?: string;
+    aspectRatio?: string;
+    imageSize?: string;
     n: number;
     clientOperationId?: string;
 }
@@ -43,6 +47,8 @@ export interface ImageEditRequest {
     model: string;
     prompt: string;
     size?: string;
+    aspectRatio?: string;
+    imageSize?: string;
     images: string[];
     clientOperationId?: string;
 }
@@ -78,8 +84,10 @@ function parseCommon(record: Record<string, unknown>) {
     const prompt = typeof record.prompt === "string" ? record.prompt : "";
     if (!prompt.trim()) throw new ImageProxyValidationError("缺少提示词");
     const size = typeof record.size === "string" && record.size.trim() ? record.size.trim() : undefined;
+    const aspectRatio = typeof record.aspectRatio === "string" && record.aspectRatio.trim() ? record.aspectRatio.trim() : undefined;
+    const imageSize = typeof record.imageSize === "string" && record.imageSize.trim() ? record.imageSize.trim() : undefined;
     const clientOperationId = typeof record.clientOperationId === "string" && record.clientOperationId.trim() ? record.clientOperationId.trim() : undefined;
-    return { baseUrl, apiKey, model, prompt, size, clientOperationId };
+    return { baseUrl, apiKey, model, prompt, size, aspectRatio, imageSize, clientOperationId };
 }
 
 export function parseImageGenerateRequest(body: unknown): ImageGenerateRequest {
@@ -111,6 +119,21 @@ function decodeReferenceImage(dataUrl: string, index: number): { mime: string; b
     const bytes = Buffer.from(match[2], "base64");
     if (!bytes.length) throw new ImageProxyValidationError(`参考图数据为空（第 ${index + 1} 张）`);
     return { mime: match[1], bytes };
+}
+
+/**
+ * 组装上游请求体的尺寸字段：入参带 aspect 形式（aspectRatio/imageSize 任一）时只发 aspect 字段、
+ * 不发像素 size——平台见到 aspect 形式会跳过像素 size 闸门，且像素框与比例/档位同时发自相矛盾；
+ * 没有 aspect 形式时沿用像素 size 老口径。
+ */
+function sizeFields(input: { size?: string; aspectRatio?: string; imageSize?: string }): Record<string, string> {
+    if (input.aspectRatio || input.imageSize) {
+        return {
+            ...(input.aspectRatio ? { aspect_ratio: input.aspectRatio } : {}),
+            ...(input.imageSize ? { image_size: input.imageSize } : {}),
+        };
+    }
+    return input.size ? { size: input.size } : {};
 }
 
 function upstreamHeaders(apiKey: string, clientOperationId?: string, contentType?: string): Record<string, string> {
@@ -185,7 +208,7 @@ export async function proxyImageGenerate(input: ImageGenerateRequest, options: I
         {
             method: "POST",
             headers: upstreamHeaders(input.apiKey, input.clientOperationId, "application/json"),
-            body: JSON.stringify({ model: input.model, prompt: input.prompt, n: input.n, ...(input.size ? { size: input.size } : {}), response_format: "url" }),
+            body: JSON.stringify({ model: input.model, prompt: input.prompt, n: input.n, ...sizeFields(input), response_format: "url" }),
         },
         fetchFn,
         timeoutMs,
@@ -211,7 +234,7 @@ export async function proxyImageEdit(input: ImageEditRequest, options: ImageProx
             {
                 method: "POST",
                 headers: upstreamHeaders(input.apiKey, input.clientOperationId, "application/json"),
-                body: JSON.stringify({ model: input.model, prompt: input.prompt, n: 1, ...(input.size ? { size: input.size } : {}), response_format: "url", image: input.images }),
+                body: JSON.stringify({ model: input.model, prompt: input.prompt, n: 1, ...sizeFields(input), response_format: "url", image: input.images }),
             },
             fetchFn,
             timeoutMs,

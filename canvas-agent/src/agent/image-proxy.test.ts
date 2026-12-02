@@ -125,6 +125,34 @@ test("proxyImageEdit reroutes platform channels to /images/generations with a JS
     assert.deepEqual(images, [`data:image/png;base64,${Buffer.from("edited").toString("base64")}`]);
 });
 
+function captureFetch() {
+    const seen: { url?: string; body?: Record<string, unknown> } = {};
+    const fetchFn = (async (url: string | URL, init?: RequestInit) => {
+        seen.url = String(url);
+        seen.body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ data: [{ b64_json: Buffer.from("ok").toString("base64") }] }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    return { seen, fetchFn };
+}
+
+test("proxyImageGenerate forwards web-shaped aspect fields and drops the pixel size", async () => {
+    const { seen, fetchFn } = captureFetch();
+    const input = parseImageGenerateRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "nano-banana-2", prompt: "一只猫", size: "1360x2048", aspectRatio: "2:3", imageSize: "2K" });
+    assert.equal(input.aspectRatio, "2:3");
+    assert.equal(input.imageSize, "2K");
+    await proxyImageGenerate(input, { fetchFn });
+    assert.equal(seen.url, "https://ai.xhcyai.org/v1/images/generations");
+    assert.deepEqual(seen.body, { model: "nano-banana-2", prompt: "一只猫", n: 1, aspect_ratio: "2:3", image_size: "2K", response_format: "url" });
+});
+
+test("proxyImageEdit forwards aspect fields on the platform generations reroute", async () => {
+    const { seen, fetchFn } = captureFetch();
+    const input = parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "nano-banana-2", prompt: "换背景", size: "1360x2048", aspectRatio: "2:3", imageSize: "2K", images: [PNG_DATA_URL] });
+    await proxyImageEdit(input, { fetchFn });
+    assert.equal(seen.url, "https://ai.xhcyai.org/v1/images/generations");
+    assert.deepEqual(seen.body, { model: "nano-banana-2", prompt: "换背景", n: 1, aspect_ratio: "2:3", image_size: "2K", response_format: "url", image: [PNG_DATA_URL] });
+});
+
 test("proxyImageEdit uses the image[] field for multiple reference images", async () => {
     let raw = "";
     const upstream = await startUpstream(async (req, res) => {
@@ -224,5 +252,7 @@ test("image proxy request parsing rejects missing fields, bad schemes, bad keys 
     const parsed = parseImageGenerateRequest(good);
     assert.equal(parsed.n, 1);
     assert.equal(parsed.size, undefined);
+    assert.equal(parsed.aspectRatio, undefined);
+    assert.equal(parsed.imageSize, undefined);
     assert.equal(parsed.clientOperationId, undefined);
 });
