@@ -3,12 +3,14 @@ import { Input, Modal } from "antd";
 import { Check, ChevronDown, ChevronUp, Clapperboard, Crosshair, ScrollText } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { createCanvasNode } from "@/lib/canvas/canvas-node-factory";
 import { applyStoryboardStepConfirmation, deriveStoryboardStageViews, findStoryboardMirrorNodes, type StoryboardShotMirror } from "@/lib/canvas/storyboard-mirror";
 import { postprocessStoryboardMirror } from "@/lib/canvas/storyboard-postprocess";
 import { buildStoryboardDraftFromScript, toStoryboardShots, validateRuleDraft, type RuleDraft, type RuleIssue } from "@/lib/canvas/storyboard-rule-engine";
 import { useThemeStore } from "@/stores/use-theme-store";
-import type { CanvasNodeData } from "@/types/canvas";
+import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 const ERROR_COLOR = "#ef4444";
 const WARNING_COLOR = "#f59e0b";
@@ -72,7 +74,8 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
     const [draftPreview, setDraftPreview] = useState<RuleDraftPreview | null>(null);
     const [overwriteArmed, setOverwriteArmed] = useState(false);
     const draftHasError = draftPreview?.issues.some((issue) => issue.level === "error") ?? false;
-    const draftWriteDisabled = !board || !draftPreview || draftHasError || draftPreview.shots.length === 0;
+    // 无 board 时主按钮改为「新建分镜表并写入」，禁用口径不变：无预览、有 error、0 镜头都禁用。
+    const draftWriteDisabled = !draftPreview || draftHasError || draftPreview.shots.length === 0;
 
     const closeDraftModal = () => {
         setDraftOpen(false);
@@ -110,6 +113,29 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
         closeDraftModal();
     };
 
+    const createBoardAndWriteDraft = () => {
+        if (board || !draftPreview || draftHasError || draftPreview.shots.length === 0) return;
+        // 无旧镜像：prev 传 null（postprocess 签名允许），step/confirmedSteps 从空镜像起步，只带草稿 shots；
+        // id 分配/景别归一/时长钳制与有 board 时同走后处理层，保证两条写路径产物口径一致。
+        const { mirror: nextMirror } = postprocessStoryboardMirror(null, {
+            version: 1,
+            step: 0,
+            confirmedSteps: [],
+            shots: draftPreview.shots,
+        });
+        // 落点是启发式：贴现有节点包围盒左上角再向左上让 40px，空画布落 (80, 80)——只是初始位置，用户可拖动。
+        // createCanvasNode 的 position 是中心点，故按文本节点规格把左上角换算成中心。
+        const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Text];
+        const topLeftX = nodes.length ? Math.min(...nodes.map((item) => item.position.x)) - 40 : 80;
+        const topLeftY = nodes.length ? Math.min(...nodes.map((item) => item.position.y)) - 40 : 80;
+        const created = createCanvasNode(CanvasNodeType.Text, { x: topLeftX + spec.width / 2, y: topLeftY + spec.height / 2 }, { storyboard: nextMirror });
+        // 标题是节点顶层字段（不在 metadata 里），建后覆盖工厂默认标题。
+        const newNode: CanvasNodeData = { ...created, title: t("canvas.storyboardPanel.draft.boardTitle") };
+        // 建节点与写草稿合并为一次 onNodesChange，避免中间态（空分镜表节点）被单独落盘。
+        onNodesChange([...nodes, newNode]);
+        closeDraftModal();
+    };
+
     const draftModal = (
         <Modal title={t("canvas.storyboardPanel.draft.title")} open={draftOpen} onCancel={closeDraftModal} footer={null} width={640}>
             <div className="flex flex-col gap-3 pt-1">
@@ -143,7 +169,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
 
                 {!board ? (
                     <p className="text-xs leading-relaxed" style={{ color: WARNING_COLOR }}>
-                        {t("canvas.storyboardPanel.draft.noBoard")}
+                        {t("canvas.storyboardPanel.draft.noBoardCreate")}
                     </p>
                 ) : null}
 
@@ -196,9 +222,9 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                         className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
                         style={{ background: theme.toolbar.activeBg, color: theme.node.text }}
                         disabled={draftWriteDisabled}
-                        onClick={writeDraftToBoard}
+                        onClick={board ? writeDraftToBoard : createBoardAndWriteDraft}
                     >
-                        {overwriteArmed ? t("canvas.storyboardPanel.draft.confirmOverwrite") : t("canvas.storyboardPanel.draft.write")}
+                        {board ? (overwriteArmed ? t("canvas.storyboardPanel.draft.confirmOverwrite") : t("canvas.storyboardPanel.draft.write")) : t("canvas.storyboardPanel.draft.createAndWrite")}
                     </button>
                 </div>
             </div>
@@ -206,7 +232,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
     );
 
     if (!board) {
-        // 没有分镜表节点时面板主体不渲染，但草稿入口保留：点开后在 Modal 里明示先建分镜表。
+        // 没有分镜表节点时面板主体不渲染，但草稿入口保留：点开后在 Modal 里可直接新建分镜表并写入草稿。
         return (
             <>
                 <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>

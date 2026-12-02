@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { answerPendingAsk, cancelConversationAsks, cancelPendingAsk, createPendingAsk, hasPendingAsk, listPendingAsks, parseAskAnswer, validateAskSpec } from "./asks.js";
+import { answerPendingAsk, cancelConversationAsks, cancelPendingAsk, createPendingAsk, hasPendingAsk, listPendingAsks, normalizeAskInput, parseAskAnswer, validateAskSpec } from "./asks.js";
 
 const singleInput = { prompt: "选哪个方向？", options: [{ label: "清新" }, { label: "浓艳", id: "bold", description: "饱和度高" }] };
 
@@ -56,6 +56,49 @@ test("validateAskSpec rejects invalid specs with readable errors", () => {
     assert.throws(() => validateAskSpec({ questions: [{ id: "q", prompt: "a", allowOther: true }, { id: "q", prompt: "b", allowOther: true }] }), /问题 id 重复/);
     // 题目既无选项又不许自由填写
     assert.throws(() => validateAskSpec({ questions: [{ prompt: "a" }] }), /至少需要一个选项/);
+});
+
+test("normalizeAskInput repairs the JSON-string shape and leaves unparseable strings to the original errors", () => {
+    const multi = { questions: [{ prompt: "尺寸？", options: [{ label: "1:1" }, { label: "16:9" }] }] };
+    assert.deepEqual(normalizeAskInput(JSON.stringify(multi)), multi);
+    // 解析失败原样返回，validateAskSpec 按原口径拒绝（顶层 prompt 必填）
+    assert.equal(normalizeAskInput("{not json"), "{not json");
+    assert.throws(() => validateAskSpec("{not json"), /prompt 必填/);
+    // 合法 JSON 但不是对象，同样落回原口径
+    assert.throws(() => validateAskSpec("123"), /prompt 必填/);
+});
+
+test("normalizeAskInput wraps a single question object passed as questions", () => {
+    const question = { prompt: "尺寸？", options: [{ label: "1:1" }, { label: "16:9" }] };
+    assert.deepEqual(normalizeAskInput({ questions: question }), { questions: [question] });
+    const spec = validateAskSpec({ questions: question });
+    assert.deepEqual(spec, {
+        prompt: "",
+        questions: [{ id: "q1", prompt: "尺寸？", options: [{ id: "o1", label: "1:1" }, { id: "o2", label: "16:9" }], maxSelections: 1, allowOther: false, required: false }],
+    });
+    // 题面写在 question 字段里时别名到 prompt
+    const aliased = validateAskSpec({ questions: { question: "选哪个尺寸？", options: [{ label: "1:1" }, { label: "16:9" }] } });
+    assert.equal("questions" in aliased && aliased.questions[0].prompt, "选哪个尺寸？");
+    // questions 是字符串等非问题对象时不归一，仍按原 1..8 文案拒绝
+    assert.throws(() => validateAskSpec({ questions: "尺寸？" }), /questions 必须是 1\.\.8 个问题的数组/);
+});
+
+test("normalizeAskInput treats a bare single-question args object as one question", () => {
+    const spec = validateAskSpec({ question: "选哪个方向？", options: [{ label: "清新" }, { label: "浓艳" }] });
+    assert.equal("questions" in spec && spec.questions.length, 1);
+    assert.equal("questions" in spec && spec.questions[0].prompt, "选哪个方向？");
+    // title 只作识别不当题面：只有 title 没有题面时包成一题后仍被 prompt 必填拒绝
+    assert.throws(() => validateAskSpec({ title: "方向确认", options: [{ label: "a" }, { label: "b" }] }), /prompt 必填/);
+    // 标准单问形状（顶层 prompt + options）不被误包
+    const single = validateAskSpec(singleInput);
+    assert.equal("options" in single, true);
+});
+
+test("validateAskSpec still rejects normalized-but-invalid shapes with the original errors", () => {
+    // 包成一题后既无选项又不许自由填写
+    assert.throws(() => validateAskSpec({ questions: { prompt: "补充要求？" } }), /至少需要一个选项/);
+    // 包成一题后选项超上限
+    assert.throws(() => validateAskSpec({ question: "选？", options: Array.from({ length: 13 }, (_, i) => ({ label: `选项${i}` })) }), /最多 12 个/);
 });
 
 test("parseAskAnswer accepts valid answers and rejects invalid ones", () => {

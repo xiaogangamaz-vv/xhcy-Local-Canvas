@@ -68,12 +68,53 @@ function selectionCap(raw: unknown, optionsCount: number, where: string): number
     return max;
 }
 
+/** 识别「看起来是一个问题对象」的字段：模型常把题面写在 question 里、或用 title 起头。 */
+const QUESTION_HINT_FIELDS = ["prompt", "question", "title", "options"] as const;
+
+function isQuestionLike(value: unknown): value is Record<string, unknown> {
+    const record = recordOf(value);
+    return QUESTION_HINT_FIELDS.some((key) => record[key] !== undefined);
+}
+
+/** 题面别名归一：prompt 缺失/为空时用 question 字段顶上（title 只是标题，不当题面，避免把标题误当问题）。 */
+function aliasQuestionPrompt(question: Record<string, unknown>): Record<string, unknown> {
+    if (textOf(question.prompt) || !textOf(question.question)) return question;
+    return { ...question, prompt: question.question };
+}
+
+/**
+ * 入参形状归一（纯函数，只修形状、不放宽任何实质约束；归一后仍走 validateAskSpec 的全套校验）：
+ * 模型常见的三种传错形状——(1) 整个入参被序列化成 JSON 字符串（解析失败时原样返回，
+ * 由后续校验按原错误口径拒绝）；(2) questions 传了单个问题对象而非数组，包成单元素数组；
+ * (3) 入参本身就是单个问题对象（没有 questions、题面写在 question 里），整体视作一题。
+ * 有顶层 prompt 的是标准单问形状，不动。
+ */
+export function normalizeAskInput(rawInput: unknown): unknown {
+    let input = rawInput;
+    if (typeof input === "string") {
+        try {
+            input = JSON.parse(input);
+        } catch {
+            return rawInput;
+        }
+    }
+    const record = recordOf(input);
+    if (!Object.keys(record).length) return input;
+    if (record.questions !== undefined) {
+        if (Array.isArray(record.questions) || !isQuestionLike(record.questions)) return input;
+        return { ...record, questions: [aliasQuestionPrompt(recordOf(record.questions))] };
+    }
+    if (!textOf(record.prompt) && (record.question !== undefined || record.title !== undefined)) return { questions: [aliasQuestionPrompt(record)] };
+    return input;
+}
+
 /**
  * 校验并归一模型给出的提问 spec（单问 / 多问两形状）：非法时抛带可读原因的 Error，
- * 由工具层按工具级错误回给模型修正，不终止回合。
+ * 由工具层按工具级错误回给模型修正，不终止回合。校验前先过 normalizeAskInput 修掉
+ * 模型常见的传参形状错误，实质约束（题数 1..8、逐题字段）一律不放宽。
  */
 export function validateAskSpec(rawInput: unknown): AskSpec {
-    const input = recordOf(rawInput);
+    const input = recordOf(normalizeAskInput(rawInput));
     if (input.questions !== undefined) {
         if (!Array.isArray(input.questions) || input.questions.length < 1 || input.questions.length > MAX_ASK_QUESTIONS) {
             throw new Error(`questions 必须是 1..${MAX_ASK_QUESTIONS} 个问题的数组`);

@@ -5,7 +5,7 @@ import path from "node:path";
 import { antigravityProvider } from "./antigravity.js";
 import { claudeProvider } from "./claude.js";
 import { codebuddyProvider } from "./codebuddy.js";
-import { interruptCodexTurn, listCodexModels, runCodexTurn } from "./codex.js";
+import { classifyCodexErrorCode, interruptCodexTurn, listCodexModels, runCodexTurn } from "./codex.js";
 import { hermesProvider } from "./hermes.js";
 import { deepseekProvider } from "./deepseek.js";
 import { agentErrorPayload, isAgentErrorCode, listProviders, registerProvider, type AgentErrorCode, type AgentProvider, type AgentProviderDescriptor, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
@@ -169,8 +169,10 @@ async function sendCodexTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
         const value = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {};
         if (type === "agent_error" && !error) {
             error = String(value.message || "");
-            // Codex 通道目前不产出带码的 agent_error；将来任一路径带上合法 code 时在此透传，未知码忽略。
+            // agent_error 自带合法 code 时透传（未知码忽略）；没带码时按 Codex 专属分类补判
+            // （只认明确的鉴权字样，见 codex.ts 的 classifyCodexErrorCode）。
             if (isAgentErrorCode(value.code)) errorCode = value.code;
+            else errorCode = classifyCodexErrorCode(error);
         }
         if (type === "agent_event") {
             if (value.type === "usage.updated" && value.usage) usage = mapCodexUsage(value.usage as Record<string, unknown>);
@@ -178,6 +180,8 @@ async function sendCodexTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
                 if (value.status === "interrupted") aborted = true;
                 const turnError = value.error && typeof value.error === "object" ? String((value.error as Record<string, unknown>).message || "") : "";
                 if (turnError && !error) error = turnError;
+                // turn.completed 的失败原文（如上游未授权回的 {"detail":"Unauthorized"}）同样过 Codex 专属分类。
+                if (turnError && !errorCode) errorCode = classifyCodexErrorCode(turnError);
             }
         }
         if (type === "agent_done" && value.usage) usage = mapCodexUsage(value.usage as Record<string, unknown>);
