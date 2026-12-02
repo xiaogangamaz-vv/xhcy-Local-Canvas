@@ -4,7 +4,7 @@ import i18n from "@/i18n";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { AgentApiError, fetchAgentJson } from "./canvas-agent";
-import { buildPlatformEditFields, buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformRequestRuns } from "./image-platform-compat";
+import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformRequestRuns } from "./image-platform-compat";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
@@ -933,29 +933,27 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     const requestSize = resolveRequestSize(config.size);
     const background = normalizeBackground(config.background);
     const referenceDataUrls = await Promise.all(references.map((image) => imageToDataUrl(image)));
-    const files = await Promise.all(references.map(async (image, index) => dataUrlToFile({ ...image, dataUrl: referenceDataUrls[index] })));
-    const imageField = files.length > 1 ? "image[]" : "image";
     const platform = isPlatformImageChannel(requestConfig.baseUrl);
 
     try {
         if (platform) {
-            // 平台渠道：与生图同口径整形 + n 拆分（见 requestGeneration 的说明）。
-            const fields = buildPlatformEditFields({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), size: requestSize });
+            // 平台渠道：/images/edits 除 gpt-image-2.6 两模型外无条件 501，带参考图改走 generations + image 字段（JSON），
+            // 与生图同口径整形 + n 拆分（见 requestGeneration 的说明）。参考图照原样放进 image 数组，不在此丢弃或转换。
+            const body = buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), size: requestSize, images: referenceDataUrls });
             const images: Array<{ id: string; dataUrl: string }> = [];
             const runs = platformRequestRuns(n);
             for (let run = 0; run < runs; run++) {
-                const formData = new FormData();
-                formData.set("model", fields.model);
-                formData.set("prompt", fields.prompt);
-                formData.set("n", fields.n);
-                formData.set("response_format", fields.response_format);
-                if (fields.size) formData.set("size", fields.size);
-                files.forEach((file) => formData.append(imageField, file));
-                const response = await axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/edits"), formData, { headers: { ...aiHeaders(requestConfig), ...(options?.clientOperationId ? { "Idempotency-Key": runs > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) }, signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS });
+                const response = await axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/generations"), body, {
+                    headers: { ...aiHeaders(requestConfig, "application/json"), ...(options?.clientOperationId ? { "Idempotency-Key": runs > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) },
+                    signal: options?.signal,
+                    timeout: IMAGE_REQUEST_TIMEOUT_MS,
+                });
                 images.push(...(await localizePlatformImages(parseImagePayload(response.data), options?.signal)));
             }
             return images;
         }
+        const files = await Promise.all(references.map(async (image, index) => dataUrlToFile({ ...image, dataUrl: referenceDataUrls[index] })));
+        const imageField = files.length > 1 ? "image[]" : "image";
         const formData = new FormData();
         formData.set("model", requestConfig.model);
         formData.set("prompt", withSystemPrompt(requestConfig, requestPrompt));

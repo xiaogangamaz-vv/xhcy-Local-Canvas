@@ -101,6 +101,30 @@ test("proxyImageEdit sends multipart in the direct version's shape (single image
     }
 });
 
+test("proxyImageEdit reroutes platform channels to /images/generations with a JSON image field", async () => {
+    // 平台 baseUrl 无法指向本地假上游，改用注入 fetchFn 截获请求并回一段合法的上游响应。
+    let seen: { url?: string; contentType?: string; idempotencyKey?: string; body?: Record<string, unknown> } = {};
+    const fetchFn = (async (url: string | URL, init?: RequestInit) => {
+        const headers = (init?.headers || {}) as Record<string, string>;
+        seen = {
+            url: String(url),
+            contentType: headers["Content-Type"],
+            idempotencyKey: headers["Idempotency-Key"],
+            body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+        };
+        return new Response(JSON.stringify({ data: [{ b64_json: Buffer.from("edited").toString("base64") }] }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const images = await proxyImageEdit(
+        parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "nano-banana-2", prompt: "换背景", size: "1024x1024", images: [PNG_DATA_URL], clientOperationId: "op-7" }),
+        { fetchFn },
+    );
+    assert.equal(seen.url, "https://ai.xhcyai.org/v1/images/generations");
+    assert.equal(seen.contentType, "application/json");
+    assert.equal(seen.idempotencyKey, "op-7");
+    assert.deepEqual(seen.body, { model: "nano-banana-2", prompt: "换背景", n: 1, size: "1024x1024", response_format: "url", image: [PNG_DATA_URL] });
+    assert.deepEqual(images, [`data:image/png;base64,${Buffer.from("edited").toString("base64")}`]);
+});
+
 test("proxyImageEdit uses the image[] field for multiple reference images", async () => {
     let raw = "";
     const upstream = await startUpstream(async (req, res) => {

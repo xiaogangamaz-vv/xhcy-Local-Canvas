@@ -14,6 +14,17 @@ import { errorMessage } from "../utils/value.js";
 export const IMAGE_PROXY_TIMEOUT_MS = 300_000;
 const UPSTREAM_ERROR_BODY_LIMIT = 2_000;
 
+/** 平台自有渠道固定域名，与 web 侧 image-platform-compat 的 isPlatformImageChannel 同口径：hostname 恰为 ai.xhcyai.org，子域名与仿冒域名都不算。 */
+const PLATFORM_IMAGE_HOST = "ai.xhcyai.org";
+
+function isPlatformImageChannel(baseUrl: string): boolean {
+    try {
+        return new URL(baseUrl).hostname === PLATFORM_IMAGE_HOST;
+    } catch {
+        return false;
+    }
+}
+
 export class ImageProxyValidationError extends Error {}
 
 export interface ImageGenerateRequest {
@@ -183,13 +194,30 @@ export async function proxyImageGenerate(input: ImageGenerateRequest, options: I
 }
 
 /**
- * 代发一次带参考图的编辑：POST {baseUrl}/v1/images/edits，multipart 形状与 web 直连版 requestEdit 同形——
- * 文本字段 model/prompt/n/size，文件部件名单图 "image"、多图 "image[]"，文件名 reference-N.<扩展名>；
- * 唯一差别是 response_format 按代理契约固定 "url"（直连版的 b64_json 会被平台参数门拒绝）。
+ * 代发一次带参考图的编辑：
+ * - 平台渠道（ai.xhcyai.org）：平台 /images/edits 除 gpt-image-2.6-flare / gpt-image-2.6-sunburst 外无条件 501，
+ *   改发 POST {baseUrl}/v1/images/generations（JSON），参考图放 image 字段（data URL 数组，与 web 直连版同口径）；
+ *   入参 images 在 parseImageEditRequest 已逐张校验为图片 dataUrl，这里原样转发。
+ * - 其余渠道：POST {baseUrl}/v1/images/edits，multipart 形状与 web 直连版 requestEdit 同形——
+ *   文本字段 model/prompt/n/size，文件部件名单图 "image"、多图 "image[]"，文件名 reference-N.<扩展名>；
+ *   唯一差别是 response_format 按代理契约固定 "url"（直连版的 b64_json 会被平台参数门拒绝）。
  */
 export async function proxyImageEdit(input: ImageEditRequest, options: ImageProxyOptions = {}): Promise<string[]> {
     const fetchFn = options.fetchFn ?? fetch;
     const timeoutMs = options.timeoutMs ?? IMAGE_PROXY_TIMEOUT_MS;
+    if (isPlatformImageChannel(input.baseUrl)) {
+        const response = await postUpstream(
+            `${normalizeChatBaseUrl(input.baseUrl)}/images/generations`,
+            {
+                method: "POST",
+                headers: upstreamHeaders(input.apiKey, input.clientOperationId, "application/json"),
+                body: JSON.stringify({ model: input.model, prompt: input.prompt, n: 1, ...(input.size ? { size: input.size } : {}), response_format: "url", image: input.images }),
+            },
+            fetchFn,
+            timeoutMs,
+        );
+        return collectUpstreamImages(response, input.apiKey, fetchFn, timeoutMs);
+    }
     const formData = new FormData();
     formData.set("model", input.model);
     formData.set("prompt", input.prompt);

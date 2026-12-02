@@ -83,7 +83,7 @@ export type RemoveBackgroundRoute = {
 /**
  * 判定去背景在当前渠道下的真实路径（与 requestEdit 的分支顺序一致：脚本 → Gemini → 平台整形 / 通用表单）：
  * - 插件脚本：background 随 params 传给脚本，能否出透明图取决于脚本实现；
- * - 平台渠道：buildPlatformEditFields 不含 background，未登记参数发出去会被平台 400，先在整形层就剥掉；
+ * - 平台渠道：平台整形（buildPlatformGenerationBody）不含 background，未登记参数发出去会被平台 400，先在整形层就剥掉；
  * - Gemini 渠道：requestGeminiImages 不发送 background；
  * - 其余 OpenAI 兼容渠道：requestEdit 会把 background=transparent 写进 /images/edits 表单，
  *   是否被模型兑现（gpt-image 系列支持）取决于模型本身，不支持的模型可能忽略或报错，错误原文透传。

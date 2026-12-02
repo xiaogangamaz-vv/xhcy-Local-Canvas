@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { AxiosError, CanceledError } from "axios";
 
-import { buildPlatformEditFields, buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformRequestRuns } from "./image-platform-compat";
+import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformRequestRuns } from "./image-platform-compat";
 
 describe("isPlatformImageChannel", () => {
     test("matches the exact host with or without path and scheme variants", () => {
@@ -32,18 +32,21 @@ describe("buildPlatformGenerationBody", () => {
     test("omits size when not resolved", () => {
         expect(buildPlatformGenerationBody({ model: "m", prompt: "p" })).toEqual({ model: "m", prompt: "p", n: 1, response_format: "url" });
     });
-});
 
-describe("buildPlatformEditFields", () => {
-    test("mirrors the generation shaping for form fields", () => {
-        expect(buildPlatformEditFields({ model: "nano-banana-2", prompt: "edit it", size: "1024x1024" })).toEqual({
-            model: "nano-banana-2",
-            prompt: "edit it",
-            n: "1",
-            response_format: "url",
-            size: "1024x1024",
-        });
-        expect(buildPlatformEditFields({ model: "m", prompt: "p" })).toEqual({ model: "m", prompt: "p", n: "1", response_format: "url" });
+    test("carries reference images in the image field as an array, even a single one", () => {
+        const ref = "data:image/png;base64,AAAA";
+        const body = buildPlatformGenerationBody({ model: "nano-banana-2", prompt: "edit it", images: [ref] });
+        expect(body).toEqual({ model: "nano-banana-2", prompt: "edit it", n: 1, response_format: "url", image: [ref] });
+        const two = buildPlatformGenerationBody({ model: "m", prompt: "p", size: "1024x1024", images: [ref, "data:image/jpeg;base64,BBBB"] });
+        expect(two.image).toEqual([ref, "data:image/jpeg;base64,BBBB"]);
+        expect(two).not.toHaveProperty("output_format");
+        expect(two).not.toHaveProperty("quality");
+        expect(two).not.toHaveProperty("background");
+    });
+
+    test("omits the image field when there are no references, keeping pure text-to-image unchanged", () => {
+        expect(buildPlatformGenerationBody({ model: "m", prompt: "p", images: [] })).not.toHaveProperty("image");
+        expect(buildPlatformGenerationBody({ model: "m", prompt: "p" })).not.toHaveProperty("image");
     });
 });
 

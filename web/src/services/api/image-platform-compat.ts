@@ -4,7 +4,10 @@ import axios from "axios";
  * 平台自有渠道（ai.xhcyai.org）的生图兼容规则，与通用 OpenAI 渠道分开维护：
  * - 该平台拒绝一切跨域预检，浏览器直连必然网络层失败，只能回退本地 Agent 代理；
  * - 该平台对在售生图模型收紧参数登记：只接受 response_format="url"，未登记的
- *   参数（output_format / quality / background）会在计费前被 400 拒绝，n 只登记了 1。
+ *   参数（output_format / quality / background）会在计费前被 400 拒绝，n 只登记了 1；
+ * - 该平台的 /images/edits 有硬闸门：除 gpt-image-2.6-flare / gpt-image-2.6-sunburst 外，
+ *   一切模型调用 edits 无条件 501，所以带参考图也统一走 /images/generations + image 字段，
+ *   由平台服务端翻译成上游协议（2.6 两模型在 generations 带参考图时平台会内部改道 edits）。
  */
 
 /** 平台渠道的固定域名；子域名与仿冒域名都不算。 */
@@ -19,9 +22,15 @@ export function isPlatformImageChannel(baseUrl: string): boolean {
     }
 }
 
-export type PlatformGenerationBodyInput = { model: string; prompt: string; size?: string };
+export type PlatformGenerationBodyInput = { model: string; prompt: string; size?: string; images?: string[] };
 
-/** 平台渠道的生图请求体：只发已登记参数，n 恒 1（多张由调用方拆成多次顺序请求），response_format 只要 url。 */
+/**
+ * 平台渠道的生图请求体：只发已登记参数，n 恒 1（多张由调用方拆成多次顺序请求），response_format 只要 url。
+ * 带参考图时加 image 字段：平台 ImageRequest 的 image 收 data URL 字符串或字符串数组，这里统一用数组
+ * （单张也用数组，契约两者皆收）；无参考图不带该字段，纯文生图行为不变。参考图照调用方给的原样放入——
+ * 正常经 imageToDataUrl 已是 data URL；个别非 data URL 不在画布侧丢弃或伪造转换，平台按模型策略决定收不收，
+ * 不收时错误原文会回到节点上。
+ */
 export function buildPlatformGenerationBody(input: PlatformGenerationBodyInput) {
     return {
         model: input.model,
@@ -29,19 +38,7 @@ export function buildPlatformGenerationBody(input: PlatformGenerationBodyInput) 
         n: 1,
         ...(input.size ? { size: input.size } : {}),
         response_format: "url",
-    };
-}
-
-export type PlatformEditFieldsInput = { model: string; prompt: string; size?: string };
-
-/** 平台渠道的编辑请求字段（不含图片文件）：与生图同口径，n 恒 "1"，不带未登记参数。 */
-export function buildPlatformEditFields(input: PlatformEditFieldsInput) {
-    return {
-        model: input.model,
-        prompt: input.prompt,
-        n: "1",
-        response_format: "url",
-        ...(input.size ? { size: input.size } : {}),
+        ...(input.images?.length ? { image: input.images } : {}),
     };
 }
 
