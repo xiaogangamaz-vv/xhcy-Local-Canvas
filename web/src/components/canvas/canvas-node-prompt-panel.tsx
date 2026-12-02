@@ -1,11 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowUp, Clapperboard, LoaderCircle, Maximize2, Square } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
-
-import i18n from "@/i18n";
-import { DirectorPicker } from "./director-picker";
-import type { DirectorBuildResult } from "@/lib/canvas/director-presets";
 
 import { ModelPicker } from "@/components/model-picker";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -37,10 +33,11 @@ type CanvasNodePromptPanelProps = {
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
     onImageSettingsOpenChange?: (open: boolean) => void;
+    onFocusNode?: (nodeId: string) => void;
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
 };
 
-export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, onFocusNode, modeOverride }: CanvasNodePromptPanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -63,21 +60,6 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         setPrompt(value);
         if (isEditingExistingContent) onConfigChange(node.id, { composerContent: value });
         else onPromptChange(node.id, value);
-    };
-
-    // 导演选择器：拼装出的风格后缀以「替换上一段后缀」的方式进提示词，用户改选时不叠加、不重复。
-    const directorSuffixRef = useRef("");
-    useEffect(() => {
-        directorSuffixRef.current = "";
-    }, [node.id]);
-    const applyDirectorResult = (result: DirectorBuildResult) => {
-        const suffix = (i18n.language?.startsWith("en") ? result.promptEn : result.promptZh) || "";
-        const previous = directorSuffixRef.current;
-        if (suffix === previous) return;
-        directorSuffixRef.current = suffix;
-        let base = prompt;
-        if (previous && base.endsWith(previous)) base = base.slice(0, base.length - previous.length).replace(/\s+$/, "");
-        updatePrompt(suffix ? (base ? `${base}\n${suffix}` : suffix) : base);
     };
 
     const submit = () => {
@@ -110,9 +92,18 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
             />
 
-            {mode === "image" || mode === "video" ? (
+            {node.metadata?.directorStyle && node.metadata?.configNodeId ? (
                 <div className="mt-2">
-                    <DirectorPicker onChange={applyDirectorResult} style={{ position: "relative", top: "auto", right: "auto", zIndex: "auto" }} />
+                    <button
+                        type="button"
+                        className="flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.node.muted }}
+                        onClick={() => onFocusNode?.(node.metadata!.configNodeId!)}
+                        title={t("canvas.promptPanel.directorFromConfig", { name: node.metadata.directorStyle })}
+                    >
+                        <Clapperboard className="size-3 shrink-0" />
+                        <span className="truncate">{t("canvas.promptPanel.directorFromConfig", { name: node.metadata.directorStyle })}</span>
+                    </button>
                 </div>
             ) : null}
 

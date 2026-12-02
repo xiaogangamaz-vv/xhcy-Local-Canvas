@@ -145,6 +145,39 @@ export function getDirectorPreset(id: string): DirectorPreset | undefined {
     return DIRECTOR_PRESETS.find((preset) => preset.id === id);
 }
 
+/**
+ * 消毒任意来源的导演勾选（节点 metadata 读出时调用）：非数组返回空数组；
+ * 未知 presetId、维度全非法的条目直接丢弃；维度去重并按固定顺序排列；同一预设只保留首条。
+ */
+export function sanitizeDirectorSelections(value: unknown): DirectorSelection[] {
+    if (!Array.isArray(value)) return [];
+    const seen = new Set<string>();
+    const result: DirectorSelection[] = [];
+    for (const item of value) {
+        if (!item || typeof item !== "object") continue;
+        const { presetId, dimensions } = item as { presetId?: unknown; dimensions?: unknown };
+        if (typeof presetId !== "string" || !getDirectorPreset(presetId) || seen.has(presetId)) continue;
+        if (!Array.isArray(dimensions)) continue;
+        const valid = DIRECTOR_DIMENSIONS.filter((dimension) => dimensions.includes(dimension));
+        if (!valid.length) continue;
+        seen.add(presetId);
+        result.push({ presetId, dimensions: valid });
+    }
+    return result;
+}
+
+/** 导演风格短标签：实际贡献了维度的预设名（按勾选顺序去重），用于结果节点的来源标记。 */
+export function buildDirectorStyleLabel(selections: DirectorSelection[], locale: "zh" | "en"): string {
+    const names: string[] = [];
+    for (const selection of selections) {
+        const preset = getDirectorPreset(selection.presetId);
+        if (!preset || !selection.dimensions.length) continue;
+        const name = locale === "en" ? preset.name.en : preset.name.zh;
+        if (!names.includes(name)) names.push(name);
+    }
+    return names.join(" / ");
+}
+
 /** 一次勾选：某个预设 + 启用它的哪些维度。 */
 export type DirectorSelection = {
     presetId: string;

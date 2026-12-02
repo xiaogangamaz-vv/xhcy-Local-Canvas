@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { buildDirectorPrompt, DIRECTOR_DIMENSIONS, DIRECTOR_PRESETS, getDirectorPreset } from "./director-presets";
+import { buildDirectorPrompt, buildDirectorStyleLabel, DIRECTOR_DIMENSIONS, DIRECTOR_PRESETS, getDirectorPreset, sanitizeDirectorSelections } from "./director-presets";
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
@@ -85,5 +85,61 @@ describe("buildDirectorPrompt", () => {
             { presetId: "david-fincher", dimensions: ["lighting"] },
         ]);
         expect(result.aspectHints).toEqual([{ presetId: "christopher-nolan", aspectRatio: "2.39:1" }]);
+    });
+});
+
+describe("sanitizeDirectorSelections", () => {
+    test("non-array and empty inputs produce an empty list", () => {
+        expect(sanitizeDirectorSelections(undefined)).toEqual([]);
+        expect(sanitizeDirectorSelections(null)).toEqual([]);
+        expect(sanitizeDirectorSelections("wong-kar-wai")).toEqual([]);
+        expect(sanitizeDirectorSelections([])).toEqual([]);
+    });
+
+    test("valid selections survive with dimensions deduped and ordered", () => {
+        expect(sanitizeDirectorSelections([{ presetId: "wong-kar-wai", dimensions: ["rhythm", "palette", "palette"] }])).toEqual([{ presetId: "wong-kar-wai", dimensions: ["palette", "rhythm"] }]);
+    });
+
+    test("unknown presets, invalid dimensions and malformed entries are dropped", () => {
+        expect(
+            sanitizeDirectorSelections([
+                { presetId: "nobody", dimensions: ["palette"] },
+                { presetId: "wes-anderson", dimensions: ["bogus"] },
+                { presetId: "wes-anderson" },
+                { dimensions: ["palette"] },
+                "junk",
+                null,
+                { presetId: "david-fincher", dimensions: ["lighting", "bogus"] },
+            ]),
+        ).toEqual([{ presetId: "david-fincher", dimensions: ["lighting"] }]);
+    });
+
+    test("duplicate presets keep only the first entry", () => {
+        expect(
+            sanitizeDirectorSelections([
+                { presetId: "wes-anderson", dimensions: ["palette"] },
+                { presetId: "wes-anderson", dimensions: ["camera"] },
+            ]),
+        ).toEqual([{ presetId: "wes-anderson", dimensions: ["palette"] }]);
+    });
+});
+
+describe("buildDirectorStyleLabel", () => {
+    test("joins contributing preset names once, in selection order", () => {
+        expect(
+            buildDirectorStyleLabel(
+                [
+                    { presetId: "wong-kar-wai", dimensions: ["palette"] },
+                    { presetId: "wes-anderson", dimensions: ["camera"] },
+                    { presetId: "wong-kar-wai", dimensions: ["rhythm"] },
+                ],
+                "zh",
+            ),
+        ).toBe("王家卫 · 霓虹抽帧独白 / 韦斯·安德森 · 对称粉彩童话");
+    });
+
+    test("unknown presets and empty dimensions contribute nothing", () => {
+        expect(buildDirectorStyleLabel([{ presetId: "nobody", dimensions: ["palette"] }, { presetId: "wes-anderson", dimensions: [] }], "en")).toBe("");
+        expect(buildDirectorStyleLabel([], "zh")).toBe("");
     });
 });

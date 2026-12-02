@@ -6,6 +6,7 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import { getGenerationResourceNodes, getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
+import { buildDirectorPrompt, buildDirectorStyleLabel, sanitizeDirectorSelections } from "@/lib/canvas/director-presets";
 
 export type NodeGenerationContext = {
     prompt: string;
@@ -16,6 +17,8 @@ export type NodeGenerationContext = {
     imageCount: number;
     videoCount: number;
     audioCount: number;
+    /** 本次定稿实际拼上了导演后缀时的风格短标签（预设名拼接）；未拼后缀时不存在。派发方据此给结果节点记来源。 */
+    directorLabel?: string;
 };
 
 type NodeGenerationResourceInput = {
@@ -42,7 +45,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const sourceNode = nodes.find((node) => node.id === nodeId);
     if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
         const composerContext = buildComposerGenerationContext(inputs, prompt);
-        if (composerContext) return composerContext;
+        if (composerContext) return appendDirectorSuffix(composerContext, sourceNode);
     }
 
     const resourceInputs = flattenGenerationInputs(inputs);
@@ -52,16 +55,35 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const referenceVideos = resourceInputs.map((input) => input.video).filter((video): video is ReferenceVideo => Boolean(video));
     const referenceAudios = resourceInputs.map((input) => input.audio).filter((audio): audio is ReferenceAudio => Boolean(audio));
 
-    return {
-        prompt: upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
-        referenceImages,
-        referenceVideos,
-        referenceAudios,
-        textCount: resourceInputs.filter((input) => input.type === "text").length,
-        imageCount: referenceImages.length,
-        videoCount: referenceVideos.length,
-        audioCount: referenceAudios.length,
-    };
+    return appendDirectorSuffix(
+        {
+            prompt: upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
+            referenceImages,
+            referenceVideos,
+            referenceAudios,
+            textCount: resourceInputs.filter((input) => input.type === "text").length,
+            imageCount: referenceImages.length,
+            videoCount: referenceVideos.length,
+            audioCount: referenceAudios.length,
+        },
+        sourceNode,
+    );
+}
+
+// 导演后缀的唯一拼装点：纯文本路径与 composer/@ 路径定稿后都汇合到这里，只拼一次。
+// 选择只存配置节点 metadata 的结构化字段，定稿时才拼成文本；正文已以该后缀结尾时不重复拼（防二次定稿叠加）。
+// 语言口径与旧节点面板一致：英文界面用英文后缀，其余用中文。
+function appendDirectorSuffix(context: NodeGenerationContext, sourceNode?: CanvasNodeData): NodeGenerationContext {
+    if (sourceNode?.type !== CanvasNodeType.Config) return context;
+    const selections = sanitizeDirectorSelections(sourceNode.metadata?.directorSelections);
+    if (!selections.length) return context;
+    const en = i18n.language?.startsWith("en") ?? false;
+    const built = buildDirectorPrompt(selections);
+    const suffix = (en ? built.promptEn : built.promptZh) || "";
+    if (!suffix) return context;
+    const body = context.prompt.replace(/\s+$/, "");
+    const prompt = !body ? suffix : body.endsWith(suffix) ? body : `${body}\n${suffix}`;
+    return { ...context, prompt, directorLabel: buildDirectorStyleLabel(selections, en ? "en" : "zh") };
 }
 
 // 只有提示词里真正写了 @ 引用、且至少一个引用能对上已连接资源时，才按引用挑选资源；

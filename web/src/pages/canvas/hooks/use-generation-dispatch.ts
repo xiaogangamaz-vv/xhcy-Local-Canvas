@@ -285,6 +285,8 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                 buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? t("canvas.projectPage.editTextPrompt", { source: sourceTextContent, prompt }) : prompt),
             );
             const effectivePrompt = generationContext.prompt.trim();
+            // 定稿实际拼上了导演后缀时，结果节点如实记下来源配置节点与风格标签（面板据此显示来源 chip）。
+            const directorProvenance: CanvasNodeData["metadata"] = generationContext.directorLabel ? { configNodeId: nodeId, directorStyle: generationContext.directorLabel } : {};
             if (runController.signal.aborted) {
                 finishGenerationRequest(nodeId, runController);
                 setRunningNodeId(null);
@@ -345,6 +347,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                             taskId: activeTask.id,
                             taskClientOperationId: activeTask.clientOperationId,
                             ...generationMetadata,
+                            ...directorProvenance,
                         },
                     };
 
@@ -491,6 +494,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                             references: generationReferenceUrls(generationContext),
                             taskId: activeTask.id,
                             taskClientOperationId: activeTask.clientOperationId,
+                            ...directorProvenance,
                         },
                     };
                     pendingChildIds = [videoId];
@@ -511,6 +515,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                             watermark: generationConfig.videoWatermark,
                             videoMode: generationConfig.videoMode,
                             references: generationReferenceUrls(generationContext),
+                            ...directorProvenance,
                         }, generationContext.referenceVideos, generationContext.referenceAudios);
                         finishActiveTask({ status: "succeeded" });
                     } catch (error) {

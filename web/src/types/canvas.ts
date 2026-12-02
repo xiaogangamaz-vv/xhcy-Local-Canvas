@@ -1,4 +1,5 @@
 import type { StoryboardMirror } from "@/lib/canvas/storyboard-mirror";
+import type { DirectorSelection } from "@/lib/canvas/director-presets";
 
 export type Position = {
     x: number;
@@ -91,6 +92,11 @@ export type CanvasNodeMetadata = {
     taskClientOperationId?: string;
     // Structured storyboard progress mirror on storyboard table nodes; see storyboard-mirror.ts.
     storyboard?: StoryboardMirror;
+    // 生成配置节点的导演风格勾选（结构化数据；生成定稿时才拼成提示词后缀，不写进提示词文本）。读出时经 sanitizeDirectorSelections 消毒。
+    directorSelections?: DirectorSelection[];
+    // 结果节点的生成来源：由哪个生成配置节点生成、该次生成实际带上的导演风格短标签（无风格时不记 directorStyle）。
+    configNodeId?: string;
+    directorStyle?: string;
     groupId?: string;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
     // 用户手动标记：locked 后 Agent 的写改类操作会被拒绝（用户本人仍可编辑）；finalized 表示已定稿，Agent 删除/覆盖前需强确认。

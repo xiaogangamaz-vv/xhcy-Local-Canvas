@@ -6,9 +6,11 @@ import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { sanitizeDirectorSelections, type DirectorSelection } from "@/lib/canvas/director-presets";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
+import { DirectorPicker } from "./director-picker";
 import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
 
 type CanvasConfigComposerProps = {
@@ -22,6 +24,9 @@ type CanvasConfigComposerProps = {
     onClose: () => void;
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
+    /** 配置节点的导演风格勾选（原始 metadata 值，组件内消毒后展示）；与 onDirectorSelectionsChange 成对传入才渲染选择器区块。 */
+    directorSelections?: DirectorSelection[];
+    onDirectorSelectionsChange?: (selections: DirectorSelection[]) => void;
 };
 
 type Token =
@@ -34,7 +39,7 @@ type MentionState = {
 
 export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
-export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, directorSelections, onDirectorSelectionsChange }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
@@ -43,6 +48,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
     const [activeIndex, setActiveIndex] = useState(0);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
     const tokens = useMemo(() => parseComposerTokens(value), [value]);
+    const cleanDirectorSelections = useMemo(() => sanitizeDirectorSelections(directorSelections), [directorSelections]);
     const referenceById = useMemo(() => new Map(inputs.map((input) => [input.nodeId, input])), [inputs]);
     const candidates = useMemo(() => {
         if (!mention) return [];
@@ -185,6 +191,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                 />
                 {mention && candidates.length ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} /> : null}
             </div>
+            {onDirectorSelectionsChange ? <DirectorPicker selections={cleanDirectorSelections} onSelectionsChange={onDirectorSelectionsChange} /> : null}
             {imagePreview ? <Image src={imagePreview} alt={t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>
     );
