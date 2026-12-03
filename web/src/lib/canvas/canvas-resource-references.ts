@@ -1,7 +1,7 @@
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import i18n from "@/i18n";
+import { compressAttachmentImageDataUrl } from "@/lib/canvas/attachment-image";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
-import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { imageToDataUrl } from "@/services/image-storage";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
@@ -31,21 +31,19 @@ export async function resolveCanvasReferenceImages(references: CanvasResourceRef
     return Promise.all(references.filter((reference) => reference.kind === "image").map(async (reference) => {
         const node = nodesById.get(reference.nodeId);
         if (!node) throw new Error(i18n.t("agent.composer.mentions.resourceMissing", { title: reference.title }));
-        const metadata = node.metadata;
-        const dataUrl = await imageToDataUrl({ storageKey: metadata?.storageKey, url: reference.previewUrl });
+        const dataUrl = await imageToDataUrl({ storageKey: node.metadata?.storageKey, url: reference.previewUrl });
         if (!dataUrl.startsWith("data:image/")) throw new Error(i18n.t("agent.composer.mentions.imageReadFailed", { title: reference.title }));
-        const meta = metadata?.naturalWidth && metadata.naturalHeight
-            ? { width: metadata.naturalWidth, height: metadata.naturalHeight, mimeType: metadata.mimeType || dataUrl.match(/^data:([^;]+)/)?.[1] || "image/png" }
-            : await readImageMeta(dataUrl);
+        // 只压缩发给模型的副本，节点原图与预览 url 不动：巨图原样直发会让上游长时间无响应（口径见 attachment-image）。
+        const modelCopy = await compressAttachmentImageDataUrl(dataUrl);
         return {
             id: `canvas:${node.id}`,
             name: reference.title,
-            type: metadata?.mimeType || meta.mimeType,
-            size: metadata?.bytes || getDataUrlByteSize(dataUrl),
-            width: meta.width,
-            height: meta.height,
+            type: modelCopy.type,
+            size: modelCopy.size,
+            width: modelCopy.width,
+            height: modelCopy.height,
             url: reference.previewUrl || dataUrl,
-            dataUrl,
+            dataUrl: modelCopy.dataUrl,
         };
     }));
 }

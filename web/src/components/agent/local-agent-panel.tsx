@@ -9,12 +9,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 import i18n from "@/i18n";
 import { readAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { compressAttachmentImageDataUrl } from "@/lib/canvas/attachment-image";
 import { upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { imageMetadata } from "@/lib/canvas/canvas-node-factory";
 import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { captureCanvasView, selectionScreenRect } from "@/lib/canvas/canvas-screenshot";
-import { readImageMeta } from "@/lib/image-utils";
 import { randomId } from "@/lib/utils";
 import { uploadImage } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -1737,10 +1737,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             const next = await Promise.all(
                 images.slice(0, Math.max(0, MAX_ATTACHMENTS - prev.length)).map(async (file) => {
                     const dataUrl = await readDataUrl(file);
-                    const meta = await readImageMeta(dataUrl);
+                    // 发给模型的副本先压缩（原图只留在本地文件与预览 object URL 里）：巨图原样直发会让上游长时间无响应（口径见 attachment-image）。
+                    const modelCopy = await compressAttachmentImageDataUrl(dataUrl);
                     const url = URL.createObjectURL(file);
                     attachmentUrlsRef.current.add(url);
-                    return { id: createId(), name: file.name, type: file.type, size: file.size, width: meta.width, height: meta.height, url, dataUrl };
+                    return { id: createId(), name: file.name, type: modelCopy.type, size: modelCopy.size, width: modelCopy.width, height: modelCopy.height, url, dataUrl: modelCopy.dataUrl };
                 }),
             );
             const merged = [...prev, ...next];
