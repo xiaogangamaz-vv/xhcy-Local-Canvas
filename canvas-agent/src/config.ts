@@ -76,6 +76,7 @@ function initializeWorkspace(workspacePath: string) {
     const current = fs.existsSync(instructionsFile) ? fs.readFileSync(instructionsFile, "utf8") : "";
     if (!current || current.startsWith("# XHCY Canvas Agent")) fs.writeFileSync(instructionsFile, AGENT_PROMPT);
     seedBundledSkills(workspacePath);
+    seedBundledTeams(workspacePath);
     initializedWorkspaces.add(workspacePath);
 }
 
@@ -98,6 +99,28 @@ export function seedBundledSkills(workspacePath: string, bundledDir = path.join(
         if (!fs.existsSync(path.join(source, "SKILL.md"))) continue;
         const target = path.join(workspacePath, ".agents", "skills", entry.name);
         if (fs.existsSync(path.join(target, "SKILL.md"))) continue;
+        fs.cpSync(source, target, { recursive: true, force: true });
+    }
+}
+
+/**
+ * 把随包发布的团队包（M3e，如分镜团队）种进工作区的 .agents/teams，纪律与 seedBundledSkills 相同：
+ * 完整副本（已有 TEAM.md）不覆盖；目录缺失或残缺（没有 TEAM.md）时补种修复。
+ * bundledDir 可注入以便测试；默认读包内的 bundled-teams 目录。
+ */
+export function seedBundledTeams(workspacePath: string, bundledDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bundled-teams")) {
+    let entries: fs.Dirent[];
+    try {
+        entries = fs.readdirSync(bundledDir, { withFileTypes: true });
+    } catch {
+        return;
+    }
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const source = path.join(bundledDir, entry.name);
+        if (!fs.existsSync(path.join(source, "TEAM.md"))) continue;
+        const target = path.join(workspacePath, ".agents", "teams", entry.name);
+        if (fs.existsSync(path.join(target, "TEAM.md"))) continue;
         fs.cpSync(source, target, { recursive: true, force: true });
     }
 }

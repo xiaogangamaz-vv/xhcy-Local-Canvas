@@ -19,6 +19,7 @@ import {
     type SubjectLockImage,
     type SubjectReference,
 } from "@/lib/canvas/subject-library";
+import { SUBJECTS_CHANGED_EVENT } from "@/lib/canvas/subject-library-agent";
 import { assetCoverUrl, useAssetStore, type ImageAsset } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -78,6 +79,24 @@ export function SubjectLibraryPanel({ onUseSubject, style }: SubjectLibraryPanel
         });
         return () => {
             cancelled = true;
+        };
+    }, []);
+
+    // Agent 经 subjects_save 写入主体库后会广播变更事件：重新 load 对齐本地状态，刚存的条目不用刷新页面就出现。
+    // 正在编辑的草稿是独立 state，不受这次对齐影响；与挂载时的首读共用同一套 load 口径。
+    useEffect(() => {
+        let cancelled = false;
+        const onSubjectsChanged = () => {
+            void loadSubjectLibrary().then((loaded) => {
+                if (cancelled) return;
+                setSubjects(loaded.subjects);
+                setCorrupt(loaded.corrupt);
+            });
+        };
+        window.addEventListener(SUBJECTS_CHANGED_EVENT, onSubjectsChanged);
+        return () => {
+            cancelled = true;
+            window.removeEventListener(SUBJECTS_CHANGED_EVENT, onSubjectsChanged);
         };
     }, []);
 

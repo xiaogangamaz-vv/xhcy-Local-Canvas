@@ -7,9 +7,10 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { sanitizeDirectorSelections, type DirectorSelection } from "@/lib/canvas/director-presets";
+import { sanitizeReferenceOrder, sanitizeReferenceRoles, type ReferenceRole } from "@/lib/canvas/reference-roles";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
-import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
+import { CanvasNodeReferenceBar, type CanvasReferenceAnnotation } from "./canvas-node-reference-bar";
 import { DirectorPicker } from "./director-picker";
 import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
 
@@ -27,6 +28,11 @@ type CanvasConfigComposerProps = {
     /** 配置节点的导演风格勾选（原始 metadata 值，组件内消毒后展示）；与 onDirectorSelectionsChange 成对传入才渲染选择器区块。 */
     directorSelections?: DirectorSelection[];
     onDirectorSelectionsChange?: (selections: DirectorSelection[]) => void;
+    /** 配置节点的参考图角色标注与顺序（原始 metadata 值，组件内消毒后传给参考条）；两个回调成对传入才启用参考条上的标注编辑。 */
+    referenceRoles?: Record<string, ReferenceRole>;
+    referenceOrder?: string[];
+    onReferenceRolesChange?: (roles: Record<string, ReferenceRole>) => void;
+    onReferenceOrderChange?: (order: string[]) => void;
 };
 
 type Token =
@@ -39,7 +45,7 @@ type MentionState = {
 
 export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
-export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, directorSelections, onDirectorSelectionsChange }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, directorSelections, onDirectorSelectionsChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
@@ -49,6 +55,18 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
     const [imagePreview, setImagePreview] = useState<string | null>(null);
     const tokens = useMemo(() => parseComposerTokens(value), [value]);
     const cleanDirectorSelections = useMemo(() => sanitizeDirectorSelections(directorSelections), [directorSelections]);
+    // 参考图标注的消毒口径与生成侧一致：只认当前输入里真实存在的资源节点（组展开到子节点）。
+    const referenceAnnotation = useMemo<CanvasReferenceAnnotation | undefined>(() => {
+        if (!onReferenceRolesChange || !onReferenceOrderChange) return undefined;
+        const validIds = new Set(inputs.flatMap((input) => (input.type === "group" ? input.children.map((child) => child.nodeId) : [input.nodeId])));
+        return {
+            ownerId: nodeId,
+            roles: sanitizeReferenceRoles(referenceRoles, validIds),
+            order: sanitizeReferenceOrder(referenceOrder, validIds),
+            onRolesChange: onReferenceRolesChange,
+            onOrderChange: onReferenceOrderChange,
+        };
+    }, [inputs, nodeId, onReferenceOrderChange, onReferenceRolesChange, referenceOrder, referenceRoles]);
     const referenceById = useMemo(() => new Map(inputs.map((input) => [input.nodeId, input])), [inputs]);
     const candidates = useMemo(() => {
         if (!mention) return [];
@@ -137,7 +155,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                 </div>
                 <Button size="small" type="text" className="!h-7 !w-7 !min-w-7 !p-0" icon={<X className="size-3.5" />} onClick={onClose} />
             </div>
-            <CanvasNodeReferenceBar nodeId={nodeId} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
+            <CanvasNodeReferenceBar nodeId={nodeId} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} annotation={referenceAnnotation} />
             <div className="relative rounded-xl">
                 {!value.trim() ? <div className="pointer-events-none absolute left-3 top-2 text-sm leading-7" style={{ color: theme.node.placeholder }}>{t("canvas.composer.placeholder")}</div> : null}
                 <div

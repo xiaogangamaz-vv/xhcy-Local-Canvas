@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { AGENT_PROMPT } from "../config.js";
 import { CodexAppClient } from "./codex-client.js";
 import { assertDraftHasNoSensitiveValues, canvasSkillSource } from "./codex.js";
 
@@ -183,6 +184,37 @@ test("MCP 启动状态区分空对话预热与正常 turn 运行", async () => {
         { type: "agent_bootstrap", payload: { type: "mcp.complete", phase: "preheat", threadId: "thread-1", services: [{ name: "notion", authStatus: "notLoggedIn" }] } },
         { type: "agent_bootstrap", payload: { type: "mcp.startup", phase: "runtime", threadId: "thread-1", name: "notion", status: "ready", error: undefined, failureReason: undefined } },
     ]);
+});
+
+test("普通线程 start/resume 都带 developerInstructions=AGENT_PROMPT；草稿线程仍用自己的起草指令", async () => {
+    const writes: Array<Record<string, unknown>> = [];
+    const child = { stdin: { write: (line: string) => (writes.push(JSON.parse(line)), true) } };
+    const client = Reflect.construct(CodexAppClient, [child, () => undefined, emptyEventHistory]) as CodexAppClient;
+    const testClient = client as unknown as TestClient;
+
+    const starting = client.startThread("D:\\site", "request");
+    const startRequest = writes.find((item) => item.method === "thread/start");
+    assert.ok(startRequest);
+    assert.equal((startRequest.params as Record<string, unknown>).developerInstructions, AGENT_PROMPT);
+    testClient.handle({ id: startRequest.id, result: { thread: { id: "thread-1" } } });
+    await starting;
+
+    const resuming = client.resumeThread("thread-1", "D:\\site", "request");
+    const resumeRequest = writes.find((item) => item.method === "thread/resume");
+    assert.ok(resumeRequest);
+    assert.equal((resumeRequest.params as Record<string, unknown>).developerInstructions, AGENT_PROMPT);
+    testClient.handle({ id: resumeRequest.id, result: { thread: { id: "thread-1" } } });
+    await resuming;
+
+    const drafting = client.startSkillDraftThread("D:\\site");
+    const draftRequest = writes.filter((item) => item.method === "thread/start").at(-1);
+    assert.ok(draftRequest);
+    const draftInstructions = (draftRequest.params as Record<string, unknown>).developerInstructions;
+    assert.equal(typeof draftInstructions, "string");
+    assert.notEqual(draftInstructions, AGENT_PROMPT);
+    testClient.handleNotification("thread/started", { thread: { id: "draft-thread", ephemeral: true } });
+    testClient.handle({ id: draftRequest.id, result: { thread: { id: "draft-thread", ephemeral: true } } });
+    await drafting;
 });
 
 test("静默 Skill 草稿 turn 只返回结构化结果，不广播也不写历史", async () => {

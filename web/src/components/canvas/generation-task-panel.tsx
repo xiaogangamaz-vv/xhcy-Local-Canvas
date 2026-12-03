@@ -14,6 +14,7 @@ const RECENT_WINDOW_MS = 60 * 60 * 1000;
 const HISTORY_LIMIT = 100;
 
 type HistoryFilter = "all" | "succeeded" | "failed";
+type SourceFilter = "all" | "canvas" | "agent";
 const ERROR_COLOR = "#ef4444";
 const WARNING_COLOR = "#d97706";
 
@@ -33,6 +34,7 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
     const projects = useCanvasStore((state) => state.projects);
     const [collapsed, setCollapsed] = useState(false);
     const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
+    const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
     const [now, setNow] = useState(() => Date.now());
 
     const projectNames = useMemo(() => new Map(projects.map((project) => [project.id, project.title])), [projects]);
@@ -50,8 +52,9 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
         return tasks
             .filter((task) => isGenerationTaskTerminal(task.status) && !problemIds.has(task.id))
             .filter((task) => historyFilter === "all" || task.status === historyFilter)
+            .filter((task) => sourceFilter === "all" || task.source === sourceFilter)
             .sort((a, b) => (b.finishedAt || b.updatedAt).localeCompare(a.finishedAt || a.updatedAt));
-    }, [tasks, recentProblems, historyFilter]);
+    }, [tasks, recentProblems, historyFilter, sourceFilter]);
     const visibleHistory = useMemo(() => history.slice(0, HISTORY_LIMIT), [history]);
     const hasFinished = useMemo(() => tasks.some((task) => isGenerationTaskTerminal(task.status)), [tasks]);
     const visible = active.length > 0 || recentProblems.length > 0 || hasFinished;
@@ -141,6 +144,19 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
                                 </span>
                             ) : null}
                         </div>
+                        <div className="flex items-center gap-1 px-3 pb-1">
+                            {(["all", "canvas", "agent"] as SourceFilter[]).map((filter) => (
+                                <button
+                                    key={filter}
+                                    type="button"
+                                    className="rounded-md px-2 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                                    style={sourceFilter === filter ? { background: theme.toolbar.activeBg, color: theme.node.text } : { color: theme.node.muted }}
+                                    onClick={() => setSourceFilter(filter)}
+                                >
+                                    {t(`canvas.generationTask.sourceFilter.${filter}`)}
+                                </button>
+                            ))}
+                        </div>
                         {visibleHistory.map((task) => (
                             <TaskRow key={task.id} task={task} now={now} controls={controls} onFocusNode={onFocusNode} theme={theme} first={false} projectName={task.projectId ? projectNames.get(task.projectId) || task.projectId.slice(0, 8) : undefined} />
                         ))}
@@ -180,6 +196,11 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                     <div className="mt-0.5 flex items-center gap-1 text-[11px] font-medium leading-4" style={{ color: WARNING_COLOR }}>
                         <TriangleAlert className="size-3.5 shrink-0" />
                         {t("canvas.generationTask.unknownWarning")}
+                        {task.source === "agent" ? (
+                            <span className="font-normal" style={{ color: theme.node.muted }}>
+                                · {t("canvas.generationTask.sourceAgent")}
+                            </span>
+                        ) : null}
                     </div>
                 ) : (
                     <div className="mt-0.5 text-[11px] leading-4" style={{ color: theme.node.muted }}>
@@ -188,6 +209,7 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                         {task.status === "succeeded" ? t("canvas.generationTask.statusSucceeded") : null}
                         {task.status === "failed" ? t("canvas.generationTask.statusFailed") : null}
                         {task.status === "cancelled" ? t("canvas.generationTask.statusCancelled") : null}
+                        {task.source === "agent" ? ` · ${t("canvas.generationTask.sourceAgent")}` : null}
                         {projectName ? ` · ${projectName}` : null}
                     </div>
                 )}

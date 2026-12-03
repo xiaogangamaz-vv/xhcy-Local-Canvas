@@ -203,6 +203,77 @@ async function loadSkillPack(workspacePath: string | undefined, skillName: strin
     return { body, references };
 }
 
+/** 团队包成员：id 是 members/ 下的文件名（不带 .md），preset 按 id 或显示名（name）命中；skillName 缺省时子回合沿用父回合技能。 */
+export type TeamMember = { id: string; name: string; skillName?: string; prompt: string };
+
+/** 团队包：TEAM.md 的 frontmatter 给显示名与说明，members/*.md 逐个是成员定义。 */
+export type TeamPack = { id: string; name: string; description?: string; members: TeamMember[] };
+
+/** 团队包文件注入上限：与技能 references 同口径同值（单文件 32,000 字节、总量 64,000 字节），避免成员提示词把子回合上下文撑爆。 */
+const TEAM_FILE_MAX_BYTES = SKILL_REFERENCE_FILE_MAX_BYTES;
+const TEAM_TOTAL_MAX_BYTES = SKILL_REFERENCES_TOTAL_MAX_BYTES;
+
+/** 解析文件开头的 frontmatter 小节（--- 包裹的 key: value 行）；没有 frontmatter 时元信息为空、正文为全文。 */
+function parseFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
+    if (!raw.startsWith("---")) return { meta: {}, body: raw };
+    const end = raw.indexOf("\n---", 3);
+    if (end < 0) return { meta: {}, body: raw };
+    const meta: Record<string, string> = {};
+    for (const line of raw.slice(3, end).split("\n")) {
+        const match = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line.trim());
+        if (match) meta[match[1]] = match[2].trim();
+    }
+    return { meta, body: raw.slice(end + 4).replace(/^\r?\n/, "") };
+}
+
+/** 解析一个团队成员文件：frontmatter 给显示名（name）与可选技能（skill），正文是角色提示词；正文为空视为无效成员、返回 null。 */
+export function parseTeamMember(id: string, raw: string): TeamMember | null {
+    const { meta, body } = parseFrontmatter(raw);
+    const prompt = body.trim();
+    if (!prompt) return null;
+    return { id, name: meta.name || id, ...(meta.skill ? { skillName: meta.skill } : {}), prompt };
+}
+
+/**
+ * 读取工作区团队包：<工作区>/.agents/teams/<team>/TEAM.md + members/*.md（按文件名字典序）。
+ * 找不到包（无 TEAM.md、无 members 目录）或没有任何可用成员时返回 null，由调用方以工具级错误回给模型，不静默回退普通子任务。
+ */
+export async function loadTeamPack(workspacePath: string | undefined, teamName: string, emit: AgentEmit): Promise<TeamPack | null> {
+    if (!workspacePath || /[/\\]/.test(teamName) || teamName === "." || teamName === "..") return null;
+    const teamDir = path.join(workspacePath, ".agents", "teams", teamName);
+    let teamRaw: string;
+    try {
+        teamRaw = await fs.promises.readFile(path.join(teamDir, "TEAM.md"), "utf8");
+    } catch {
+        return null;
+    }
+    const { meta } = parseFrontmatter(teamRaw);
+    let fileNames: string[];
+    try {
+        fileNames = (await fs.promises.readdir(path.join(teamDir, "members"), { withFileTypes: true }))
+            .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".md"))
+            .map((entry) => entry.name)
+            .sort();
+    } catch {
+        return null;
+    }
+    const members: TeamMember[] = [];
+    let totalBytes = Buffer.byteLength(teamRaw, "utf8");
+    for (const fileName of fileNames) {
+        if (totalBytes >= TEAM_TOTAL_MAX_BYTES) {
+            emit("agent_log", { text: `团队包「${teamName}」文件总量已达注入上限，其余成员本轮不加载` });
+            break;
+        }
+        const raw = await fs.promises.readFile(path.join(teamDir, "members", fileName), "utf8");
+        const truncated = Buffer.byteLength(raw, "utf8") > TEAM_FILE_MAX_BYTES ? `${raw.slice(0, TEAM_FILE_MAX_BYTES)}\n（该成员文件过长，已截断）` : raw;
+        totalBytes += Buffer.byteLength(truncated, "utf8");
+        const member = parseTeamMember(fileName.replace(/\.md$/i, ""), truncated);
+        if (member) members.push(member);
+    }
+    if (!members.length) return null;
+    return { id: teamName, name: meta.name || teamName, ...(meta.description ? { description: meta.description } : {}), members };
+}
+
 /** 稳定序列化：对象键递归排序后 JSON 化，同一份参数不论键序都得到同一字符串（失败熔断指纹用）。 */
 function stableStringify(value: unknown): string {
     if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
@@ -481,6 +552,9 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                         }
                     }
                     messages.push({ role: "tool", tool_call_id: call.id, content });
+                    if (outcome.images?.length) {
+                        messages.push({ role: "user", content: [{ type: "text", text: "（generation_get_status 带回的结果图如下，供你按生成前列出的保留清单逐项核对产物；缺项或走样要明说并给出重做方案，不要默认成功）" }, ...outcome.images.map((url): NativeContentPart => ({ type: "image_url", image_url: { url } }))] });
+                    }
                 }
                 // 逐步落盘：每个工具步完成就回存一次，进程崩溃/被杀时已完成步骤（尤其已付费的生成）不丢、也不会被重复提交。
                 if (conversationId) historyStore.set(conversationId, stripHistoryImages([...history, ...messages.slice(turnStart)]), { model: deps.modelConfig.model });
@@ -684,7 +758,29 @@ function requestNativeApproval(call: NativeToolCall, input: unknown, emit: Agent
 }
 
 /** 一次工具调用的结果：回填给模型的内容、失败时的原始错误（供回合熔断判定）、调用指纹。 */
-type NativeToolOutcome = { content: string; error?: string; fingerprint: string };
+type NativeToolOutcome = { content: string; error?: string; fingerprint: string; images?: string[] };
+
+/** generation_get_status 的回执条目可能带 resultImage（M3c 结果图回路）：把图从 JSON 文本里摘出来单独走视觉内容块，避免模型只看到一串 base64 文本、也避免双倍体积。 */
+function extractGenerationResultImages(name: string, result: unknown): string[] {
+    if (name !== "generation_get_status" || !result || typeof result !== "object") return [];
+    const images: string[] = [];
+    const walk = (value: unknown): void => {
+        if (Array.isArray(value)) {
+            value.forEach(walk);
+            return;
+        }
+        if (value && typeof value === "object") {
+            const record = value as Record<string, unknown>;
+            if (typeof record.resultImage === "string" && record.resultImage) {
+                images.push(record.resultImage);
+                delete record.resultImage;
+            }
+            Object.values(record).forEach(walk);
+        }
+    };
+    walk(result);
+    return images;
+}
 
 /**
  * 已定稿节点强确认门（仅 native）：本次调用翻译出的 ops 若包含对已定稿节点的删除/覆盖，
@@ -719,12 +815,13 @@ async function requestFinalizedApproval(call: NativeToolCall, input: unknown, em
     return { content: note, fingerprint };
 }
 
-/** 一条子任务的汇总结果：状态如实（done/error/aborted），reply 截断到 SUBAGENT_REPLY_MAX，toolCalls 是子回合实际发起的工具调用数。 */
-type SubagentTaskResult = { name: string; status: "done" | "error" | "aborted"; reply: string; toolCalls: number };
+/** 一条子任务的汇总结果：状态如实（done/error/aborted），reply 截断到 SUBAGENT_REPLY_MAX，toolCalls 是子回合实际发起的工具调用数；经团队包成员执行的带 member 显示名。 */
+type SubagentTaskResult = { name: string; member?: string; status: "done" | "error" | "aborted"; reply: string; toolCalls: number };
 
 /**
  * 执行 run_subagents：把 1..4 条子任务并行分发成临时 native 子回合（同模型、全新会话、不落历史），收齐后汇总回父回合。
  * 子回合的系统上下文与父回合一致（同样的 AGENT_PROMPT、技能与项目记忆注入），用户消息 = guide（若有）+ task；
+ * 带 team/preset 命中团队包成员时（M3e），该条子回合的用户消息前置成员角色提示词、技能换成成员声明的，其余口径不变；
  * 工具边界、停止级联与记账口径见 SUBAGENT_DENIED_TOOLS、options.subagent 与 options.parentSignal 的说明。
  * 单条子任务失败/被停不拖垮整批（allSettled 语义），状态逐条如实回给父模型。
  */
@@ -739,8 +836,35 @@ async function executeRunSubagents(call: NativeToolCall, input: unknown, emit: A
         return { content: `工具调用失败：${note}`, error: note, fingerprint };
     }
     const { tasks, guide } = parsed.data;
+    // 团队包（M3e）：team/preset 尚未进工具 schema（中央集成补），这里从原始入参防御式读取，schema 补齐后同样生效。
+    // 指定了 team 或 preset 却查不到包/成员时以工具级错误明确回绝，不静默回退成普通子任务；不带 team/preset 的老调用走原路径、行为不变。
+    const rawInput = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    const rawTasks = Array.isArray(rawInput.tasks) ? rawInput.tasks : [];
+    const teamName = typeof rawInput.team === "string" ? rawInput.team.trim() : "";
+    const presetOf = (index: number) => {
+        const rawTask = rawTasks[index] && typeof rawTasks[index] === "object" ? rawTasks[index] as Record<string, unknown> : {};
+        return typeof rawTask.preset === "string" ? rawTask.preset.trim() : "";
+    };
+    const failDispatch = (note: string): NativeToolOutcome => {
+        emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, error: { message: note } } });
+        return { content: `工具调用失败：${note}`, error: note, fingerprint };
+    };
+    let teamPack: TeamPack | null = null;
+    if (teamName || tasks.some((_, index) => presetOf(index))) {
+        if (!teamName) return failDispatch("run_subagents 指定了 preset 却没有指定 team：preset 是团队包里的成员名，必须与 team（团队包名）一起传。");
+        teamPack = await loadTeamPack(deps.workspacePath, teamName, emit);
+        if (!teamPack) return failDispatch(`找不到团队包「${teamName}」：工作区 .agents/teams 下没有这个包，或包内没有可用成员。请确认团队包名称，或去掉 team 改用普通子任务分发。`);
+        const missingPreset = tasks.map((_, index) => presetOf(index)).find((preset) => preset && !teamPack!.members.some((member) => member.id === preset || member.name === preset));
+        if (missingPreset) return failDispatch(`团队包「${teamPack.name}」里没有成员「${missingPreset}」：现有成员为 ${teamPack.members.map((member) => `${member.name}（${member.id}）`).join("、")}。请改用现有成员，或去掉 preset。`);
+    }
+    const memberOf = (index: number): TeamMember | undefined => {
+        const preset = presetOf(index);
+        if (!teamPack || !preset) return undefined;
+        return teamPack.members.find((member) => member.id === preset || member.name === preset);
+    };
     const runOne = async (task: { name?: string; task: string }, index: number): Promise<SubagentTaskResult> => {
-        const taskName = String(task.name || "").trim() || `子任务 ${index + 1}`;
+        const member = memberOf(index);
+        const taskName = String(task.name || "").trim() || member?.name || `子任务 ${index + 1}`;
         emit("agent_log", { text: `子任务「${taskName}」开始执行` });
         // 子回合事件通道：正文只收集不转发（转发会污染父回合的消息流），工具活动转发给面板看，
         // 审批事件转发（子回合若触发已定稿强确认，用户得能应答），其余（agent_done/agent_error/用量）一律不转发，成败由汇总结果说话。
@@ -760,9 +884,12 @@ async function executeRunSubagents(call: NativeToolCall, input: unknown, emit: A
             }
             if (event.type === "item.completed" && event.item?.type === "agent_message") completedTexts.push(String(event.item.text || ""));
         };
+        // 命中成员时：用户消息 = 成员角色提示词 + guide + task，技能用成员声明的（没声明则沿用父回合）；无成员时与原有组装逐字节一致。
+        const message = member ? [member.prompt, guide, task.task].filter((part) => part && part.trim()).join("\n\n") : guide ? `${guide}\n\n${task.task}` : task.task;
+        const skillName = member?.skillName || gate.skillName;
         try {
-            const result = await runNativeTurn(guide ? `${guide}\n\n${task.task}` : task.task, childEmit, deps, {
-                ...(gate.skillName ? { skillName: gate.skillName } : {}),
+            const result = await runNativeTurn(message, childEmit, deps, {
+                ...(skillName ? { skillName } : {}),
                 ...(gate.projectId ? { projectId: gate.projectId } : {}),
                 ...(gate.signal ? { parentSignal: gate.signal } : {}),
                 subagent: { ...(gate.conversationId ? { parentConversationId: gate.conversationId } : {}), parentTxnId: gate.txnId ?? "" },
@@ -770,11 +897,11 @@ async function executeRunSubagents(call: NativeToolCall, input: unknown, emit: A
             const status: SubagentTaskResult["status"] = result.aborted ? "aborted" : result.error ? "error" : "done";
             const reply = completedTexts.at(-1) || (result.error ? result.error : "");
             emit("agent_log", { text: `子任务「${taskName}」结束：${status}` });
-            return { name: taskName, status, reply: reply.slice(0, SUBAGENT_REPLY_MAX), toolCalls };
+            return { name: taskName, ...(member ? { member: member.name } : {}), status, reply: reply.slice(0, SUBAGENT_REPLY_MAX), toolCalls };
         } catch (error) {
             // runNativeTurn 正常以 TurnResult 回报失败，不抛错；这里只兜底编程级异常，同样按单条 error 收尾不拖垮整批。
             emit("agent_log", { text: `子任务「${taskName}」结束：error` });
-            return { name: taskName, status: "error", reply: errorMessage(error).slice(0, SUBAGENT_REPLY_MAX), toolCalls };
+            return { name: taskName, ...(member ? { member: member.name } : {}), status: "error", reply: errorMessage(error).slice(0, SUBAGENT_REPLY_MAX), toolCalls };
         }
     };
     const settled = await Promise.allSettled(tasks.map((task, index) => runOne(task, index)));
@@ -839,8 +966,9 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
     emit("agent_event", { agent: "native", type: "item.started", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input } });
     try {
         const result = await deps.callTool(name, input);
+        const resultImages = extractGenerationResultImages(name, result);
         emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, result } });
-        return { content: typeof result === "string" ? result : JSON.stringify(result ?? null), fingerprint };
+        return { content: typeof result === "string" ? result : JSON.stringify(result ?? null), fingerprint, ...(resultImages.length ? { images: resultImages } : {}) };
     } catch (error) {
         const message = errorMessage(error);
         emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, error: { message } } });

@@ -44,6 +44,25 @@ describe("useGenerationTaskStore", () => {
         expect(retry.clientOperationId).not.toBe(first.clientOperationId);
     });
 
+    test("startTask records the agent origin stamp only when one is passed", () => {
+        const agentTask = store().startTask({ source: "agent", kind: "image", nodeId: "node-1", agentTurnId: "turn-42" });
+        expect(agentTask.source).toBe("agent");
+        expect(agentTask.agentTurnId).toBe("turn-42");
+        expect(agentTask.deliveredResult).toBeUndefined();
+        const manualTask = store().startTask({ source: "canvas", kind: "image", nodeId: "node-2" });
+        expect(manualTask.agentTurnId).toBeUndefined();
+    });
+
+    test("upsertTask can stamp deliveredResult without touching other fields", () => {
+        const task = store().startTask({ source: "agent", kind: "image", nodeId: "node-1", agentTurnId: "turn-7" });
+        store().finishTask(task.id, { status: "succeeded" });
+        store().upsertTask({ id: task.id, deliveredResult: true });
+        const saved = store().tasks.find((item) => item.id === task.id);
+        expect(saved?.deliveredResult).toBe(true);
+        expect(saved?.status).toBe("succeeded");
+        expect(saved?.agentTurnId).toBe("turn-7");
+    });
+
     test("finishTask stamps the terminal state and finishedAt", () => {
         const task = store().startTask({ source: "agent", kind: "audio" });
         store().finishTask(task.id, { status: "submission_unknown", error: "lost" });

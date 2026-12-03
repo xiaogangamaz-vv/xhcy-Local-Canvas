@@ -43,11 +43,39 @@ export const toolNames = [
     "prompts_search",
     "assets_list",
     "assets_add",
+    "canvas_subjects_save",
+    "canvas_subjects_list",
     "project_memory_update",
     "ask_user",
     "run_subagents",
 ] as const;
 export type ToolName = (typeof toolNames)[number];
+
+const subjectKindSchema = z.enum(["character", "scene", "prop", "other"]);
+const subjectProfileSchema = z.object({ appearance: z.string().optional(), outfit: z.string().optional(), personality: z.string().optional() });
+/**
+ * 主体锁定图只存引用不存字节：assetId / storageKey / url 任一带 data: 前缀（图片字节）一律在 schema 层拒绝，
+ * 报错文案直接回给模型改传引用。web 侧执行层另有一道同样的校验兜底（回执逐条报错）。
+ */
+const subjectLockImageSchema = z
+    .object({ assetId: z.string().optional(), storageKey: z.string().optional(), url: z.string().optional(), role: z.string().optional(), note: z.string().optional() })
+    .superRefine((image, ctx) => {
+        for (const field of ["assetId", "storageKey", "url"] as const) {
+            const value = image[field];
+            if (typeof value === "string" && value.startsWith("data:")) {
+                ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: "主体锁定图只存引用（assetId / storageKey），不接受 data: 开头的图片字节；请先把图片落成画布节点或素材，再传它的引用" });
+            }
+        }
+    });
+/** subjects_save 的入参形状：op 与专用工具 canvas_subjects_save 共用一份，避免两处口径漂移。 */
+const subjectSaveShape = {
+    name: z.string().min(1),
+    kind: subjectKindSchema.optional(),
+    themeId: z.string().optional(),
+    profile: subjectProfileSchema.optional(),
+    lockImages: z.array(subjectLockImageSchema).optional(),
+    tags: z.array(z.string()).optional(),
+};
 
 export const canvasOpSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("add_node"), nodeType: nodeTypeSchema.optional(), id: z.string().optional(), title: z.string().optional(), x: z.number().optional(), y: z.number().optional(), width: z.number().optional(), height: z.number().optional(), position: positionSchema.optional(), metadata: recordSchema.optional() }).passthrough(),
@@ -61,6 +89,7 @@ export const canvasOpSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("set_viewport"), viewport: viewportSchema }).passthrough(),
     z.object({ type: z.literal("select_nodes"), ids: z.array(z.string()) }).passthrough(),
     z.object({ type: z.literal("run_generation"), nodeId: z.string(), mode: generationModeSchema.optional(), prompt: z.string().optional() }).passthrough(),
+    z.object({ type: z.literal("subjects_save"), ...subjectSaveShape }).passthrough(),
 ]);
 
 const textNodeSchema = z.object({
@@ -99,8 +128,8 @@ const generationFlowSchema = z.object({
 export const toolInputSchemas = {
     site_navigate: z.object({ path: z.string() }),
     canvas_list_projects: z.object({ keyword: z.string().optional(), page: z.number().optional(), pageSize: z.number().optional() }),
-    canvas_get_state: z.object({}).passthrough(),
-    canvas_get_node: z.object({ nodeId: z.string().min(1) }),
+    canvas_get_state: z.object({ cursor: z.string().optional(), fields: z.array(z.string()).optional() }).passthrough(),
+    canvas_get_node: z.object({ nodeId: z.string().min(1), fields: z.array(z.string()).optional() }),
     canvas_get_selection: z.object({}).passthrough(),
     canvas_export_snapshot: z.object({}).passthrough(),
     canvas_apply_ops: z.object({ ops: z.array(canvasOpSchema), validateOnly: z.boolean().optional() }),
@@ -132,6 +161,8 @@ export const toolInputSchemas = {
     prompts_search: z.object({ keyword: z.string().optional(), category: z.string().optional(), tags: z.array(z.string()).optional(), page: z.number().optional(), pageSize: z.number().optional() }),
     assets_list: z.object({ kind: z.enum(["all", "text", "image", "video"]).optional(), keyword: z.string().optional(), page: z.number().optional(), pageSize: z.number().optional() }),
     assets_add: z.object({ kind: z.enum(["text", "image", "audio"]), title: z.string(), content: z.string().optional(), imageUrl: z.string().optional(), tags: z.array(z.string()).optional(), source: z.string().optional(), note: z.string().optional() }),
+    canvas_subjects_save: z.object(subjectSaveShape),
+    canvas_subjects_list: z.object({}).passthrough(),
     project_memory_update: z.object({ projectId: z.string().min(1), label: z.string().min(1), content: z.string().optional(), invalidate: z.boolean().optional() }),
     // 形状只做宽松校验（选项/问题数量、选择数范围、应答规则等语义校验在 agent/asks.ts 的 validateAskSpec 里，
     // 非法时以可读的工具级错误回给模型修正，而不是 zod 的原始报错）。
@@ -152,7 +183,8 @@ export const toolInputSchemas = {
     }),
     // 子任务分发：tasks 1..4 条、每条 task 非空是硬约束，直接在 schema 层卡住；语义执行在 native 回合内（agent/native.ts）。
     run_subagents: z.object({
-        tasks: z.array(z.object({ name: z.string().optional(), task: z.string().min(1) })).min(1).max(4),
+        team: z.string().optional(),
+        tasks: z.array(z.object({ name: z.string().optional(), task: z.string().min(1), preset: z.string().optional() })).min(1).max(4),
         guide: z.string().optional(),
     }),
 } satisfies Record<ToolName, z.AnyZodObject>;
@@ -160,11 +192,11 @@ export const toolInputSchemas = {
 export const toolDescriptions: Record<ToolName, string> = {
     site_navigate: "跳转网站页面。path 可为 / (首页)、/canvas (我的画布)、/canvas/:id (指定画布)、/image (生图工作台)、/video (视频创作台)、/prompts (提示词库)、/assets (我的素材)、/config (配置)。操作画布前若不在画布页，先用本工具打开画布。",
     canvas_list_projects: "列出用户全部画布（仅标题、创建/更新时间、节点数、连线数，不含完整数据），支持 keyword 搜索和 page/pageSize 分页。返回的 id 可配合 site_navigate 跳转到 /canvas/:id 打开对应画布。",
-    canvas_get_state: "读取当前网页画布的节点、连线、选区和视口（长文本会被截断，只适合看全局；视口外的节点只给位置与尺寸、不带元数据，计数在 distantNodeCount）。",
-    canvas_get_node: "按节点 ID 读取单个节点的完整内容（文本不截断）；读回《项目状态》、卖点库、分镜表等长文本节点时用它。",
+    canvas_get_state: "读取当前网页画布的节点、连线、选区和视口（长文本会被截断，只适合看全局；视口外的节点只给位置与尺寸、不带元数据，计数在 distantNodeCount）。总量超 64KiB 时按节点分页：用 cursor 逐页翻、看回执 pagination.nextCursor；fields 可只取需要的字段（如 [\"id\",\"type\",\"title\",\"metadata.prompt\"]）。",
+    canvas_get_node: "按节点 ID 读取单个节点的内容；图片 dataUrl 只回元信息（类型/字节数），超长文本字段会截断并在回执 truncations 里点名字段与原长；读回《项目状态》、卖点库、分镜表等长文本节点时用它，fields 可只取需要的字段。",
     canvas_get_selection: "读取当前网页画布选中的节点。",
     canvas_export_snapshot: "导出当前画布快照，用于理解布局。",
-    canvas_apply_ops: "批量操作当前网页画布。ops 支持 add_node、update_node、delete_node、delete_connections、connect_nodes、insert_between（在一条已有连线中间插入新节点）、align_nodes（按 left/right/top/bottom/centerX/centerY 对齐一组节点）、distribute_nodes（横向/纵向等距分布一组节点）、set_viewport、select_nodes、run_generation。传 validateOnly: true 时只干跑校验并返回逐条回执，不改动画布——大批量改动先干跑再真跑。",
+    canvas_apply_ops: "批量操作当前网页画布。ops 支持 add_node、update_node、delete_node、delete_connections、connect_nodes、insert_between（在一条已有连线中间插入新节点）、align_nodes（按 left/right/top/bottom/centerX/centerY 对齐一组节点）、distribute_nodes（横向/纵向等距分布一组节点）、set_viewport、select_nodes、run_generation、subjects_save（按 name+kind 把主体存入主体库，同名同类则更新，回执带 subject id 与 created/updated；锁定图只传引用不传图片字节）。传 validateOnly: true 时只干跑校验并返回逐条回执，不改动画布——大批量改动先干跑再真跑。",
     canvas_create_node: "创建任意类型节点：text、image、config、video、audio、character。适合创建占位图、媒体占位、配置节点或自定义 metadata 节点。",
     canvas_create_attachment_nodes: "把当前对话中用户上传的图片附件创建成真实画布图片节点。attachmentIds 使用本轮附件清单中的 ID；返回的节点 ID 可传给 canvas_create_generation_flow.referenceNodeIds 作为生成参考图。",
     canvas_create_text_node: "在当前画布创建单个文本节点。",
@@ -193,7 +225,9 @@ export const toolDescriptions: Record<ToolName, string> = {
     prompts_search: "搜索提示词库（第三方提示词合集），支持 keyword、category、tags 过滤和 page/pageSize 分页，返回标题、提示词、分类、标签、封面等。",
     assets_list: "列出用户「我的素材」，支持 kind（text/image/video）过滤、keyword 搜索和 page/pageSize 分页。为控制体积不返回图片/视频原始 data，仅返回封面与元信息。",
     assets_add: "向「我的素材」新增素材。kind=text 时用 content 传文本内容；kind=image 时用 imageUrl 传图片地址或 dataURL；kind=audio 时同样用 imageUrl 传音频地址或 dataURL。可附带 title、tags、source、note。",
+    canvas_subjects_save: "把一个主体（角色/场景/道具）存入主体库——跨项目复用的主体库，不是某个画布项目里的节点。按 name + kind 查：已有同名同类主体则更新它，没有则新建；回执里带 subject id 与 created/updated 标记，存完核对回执再报存档完成。profile 分三段写：appearance（外观/形制构成）、outfit（服装/材质陈设）、personality（性格/气质氛围）。lockImages 只传图片引用（assetId / storageKey，可带 url 展示快照与 role 视图名，如「正面」「主全景」），每张至少给 assetId 或 storageKey；绝不传 data: 开头的图片字节——图片要先落成画布节点或素材再引用。存场景主体时 kind=scene，themeId 传场景主题 id。",
+    canvas_subjects_list: "列出主体库现有主体（id、名称、kind、themeId、锁定图数量），不含图片字节。存主体前先查有没有同名同类，避免重复建；引用某个主体前先用它确认条目存在、锁定图齐不齐。",
     project_memory_update: "维护当前画布项目的长期记忆（已确认决策、卖点库、角色设定、风格约束、项目状态等跨会话事实）。projectId 传当前画布项目 id（见 canvas_get_state 返回的 projectId，或开局注入的项目记忆一节里标注的 id），label 用稳定名（如《项目状态》、卖点库、已确认决策、角色设定、风格约束）。传 content 做新增/更新；传 invalidate: true 把该 label 的旧条目标记失效（失效条目保留备查、不再注入，旧条目被推翻时先失效再写新条目）。新会话开局时有效条目会自动注入上下文。关键确认、定版、卖点定稿后应同步调用本工具。由本地 Agent 直接处理，不经过画布网页。",
     ask_user: "暂停当前回合，在画布的 Agent 面板里向用户发一张结构化提问卡，等用户点选作答后才返回（最长等 540 秒）。只在决定确实属于用户、且能列出明确选项时用：创意方向拍板、破坏性操作确认、长耗时生成前的关键选择。不要拿它问开放式问题，也不要问你自己能从画布或上下文查到的事。单问：传 prompt + options（2..12 个，每个 {label, id?, description?}），maxSelections 缺省 1（单选），多选时调大它，minSelections 是最少必选数，allowOther: true 时用户可另填自由文本。多问：改传 questions（1..8 题，每题 {prompt, options?, maxSelections?, allowOther?, required?}，可加顶层 prompt 说明为何发问），一组相关问题一次问完。注意参数形状：questions 必须始终是数组，只问一题也要包成单元素数组 questions: [{…}]，不要把单个问题对象直接当 questions 传，也不要把整个入参序列化成 JSON 字符串再传。返回 {status:\"answered\", selected, otherText} 或多问的 {status:\"answered\", answers:{题id:{selected, otherText}}}。status 为 cancelled（用户跳过）或 expired（超时未答）时表示用户没有作答：不要替用户做这个决定，也不要立即重复提问，基于已有信息保守继续，或结束本轮并说明在等用户确认。",
-    run_subagents: "把 2..4 件互相独立的子任务并行分发给子代理执行，收齐结论后汇总（适合多路调研、并行核对、拆开核查这类不需要彼此等待的活；有先后依赖的步骤不要拆）。tasks 每条给 name（短名）与 task（把要做的事、要查的对象、期望产出写清），guide 写所有子任务共用的背景（项目、画布现状、口径）。每个子代理是全新会话：看不到本回合的对话历史，只能靠 guide+task 理解任务；能读写画布，但不能再分发子任务、不能向用户提问、不能调用任何生成工具（生成决策由你汇总后走正常确认流程）。返回 {results:[{name, status:\"done\"|\"error\"|\"aborted\", reply, toolCalls}]}，reply 每条最长 800 字，单条失败不影响其余。仅内置 Agent（原生模式）可用。",
+    run_subagents: "把 2..4 件互相独立的子任务并行分发给子代理执行，收齐结论后汇总（适合多路调研、并行核对、拆开核查这类不需要彼此等待的活；有先后依赖的步骤不要拆）。tasks 每条给 name（短名）与 task（把要做的事、要查的对象、期望产出写清），guide 写所有子任务共用的背景（项目、画布现状、口径）。每个子代理是全新会话：看不到本回合的对话历史，只能靠 guide+task 理解任务；能读写画布，但不能再分发子任务、不能向用户提问、不能调用任何生成工具（生成决策由你汇总后走正常确认流程）。返回 {results:[{name, status:\"done\"|\"error\"|\"aborted\", reply, toolCalls}]}，reply 每条最长 800 字，单条失败不影响其余。仅内置 Agent（原生模式）可用。可传 team 指定团队包（如 storyboard-team），每条 task 可传 preset 指定包内成员（成员自带角色提示词与技能）；查无此 team/preset 会明确报错。",
 };

@@ -2,6 +2,7 @@ import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 import { getNodeSpec, isRegisteredNodeType } from "@/lib/canvas/node-registry";
+import type { SubjectKind, SubjectLockImage, SubjectProfile } from "@/lib/canvas/subject-library";
 import { readNodeStoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import { postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/canvas/storyboard-postprocess";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type ViewportTransform } from "@/types/canvas";
@@ -17,9 +18,11 @@ export type CanvasAgentOp =
     | { type: "distribute_nodes"; ids: string[]; direction: "horizontal" | "vertical" }
     | { type: "set_viewport"; viewport: ViewportTransform }
     | { type: "select_nodes"; ids: string[] }
-    | { type: "run_generation"; nodeId: string; mode?: "text" | "image" | "video" | "audio"; prompt?: string };
+    | { type: "run_generation"; nodeId: string; mode?: "text" | "image" | "video" | "audio"; prompt?: string }
+    /** 主体存档：不落画布节点，由面板层摘出后直调主体库执行（见 subject-library-agent），这里只登记为已知类型。 */
+    | { type: "subjects_save"; name: string; kind?: SubjectKind; themeId?: string; profile?: Partial<SubjectProfile>; lockImages?: SubjectLockImage[]; tags?: string[] };
 
-const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation"]);
+const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save"]);
 
 /** 把数字字符串宽容地转成数字（模型偶尔会把坐标写成字符串）；转不了就原样返回，交给主流程按失败处理。 */
 function coerceNumber(value: unknown): unknown {
@@ -75,6 +78,8 @@ export type CanvasAgentOpReceipt = {
     deletedNodeIds: string[];
     createdConnections: Array<{ id: string; fromNodeId: string; toNodeId: string }>;
     deletedConnectionIds: string[];
+    /** subjects_save 的落库结果（面板层执行主体库写入后并入；纯画布节点分发/试算时缺省）。 */
+    subjects?: Array<{ id: string; name: string; kind: string; action: "created" | "updated" }>;
 };
 
 export function summarizeCanvasAgentOps(ops?: CanvasAgentOp[]) {
@@ -133,6 +138,9 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             return;
         }
         if (op.type === "run_generation") return;
+        // subjects_save 不碰画布状态：与 run_generation 一样在上层被摘出单独执行，这里不计 applied/failed，
+        // 由面板层把主体库执行结果（applied/failed/subjects）按原下标并回这批回执。
+        if (op.type === "subjects_save") return;
         if (op.type === "add_node") {
             // 幂等：带确定性 id 且节点已存在时不重复建，把既有节点计入回执（Agent 重试同一调用不会建出副本）。
             if (op.id) {

@@ -5,8 +5,8 @@ import { GENERATION_TOOL_NAMES } from "../agent/cost-ledger.js";
 import { toolNames } from "./schemas.js";
 import { EXTERNAL_GENERATION_REFUSAL, externalGenerationRefusal, isGenerationTool, toolCatalog, toolsForProfile } from "./tool-catalog.js";
 
-test("tool catalog covers exactly the 38 schema tools", () => {
-    assert.equal(toolNames.length, 38);
+test("tool catalog covers exactly the 40 schema tools", () => {
+    assert.equal(toolNames.length, 40);
     assert.deepEqual(new Set(Object.keys(toolCatalog)), new Set(toolNames));
 });
 
@@ -17,10 +17,10 @@ test("only the attachment registry, site navigation, ask_user and run_subagents 
 
 test("toolsForProfile hides internal tools from the external profile only", () => {
     const internal = toolsForProfile("internal");
-    assert.equal(internal.length, 38);
+    assert.equal(internal.length, 40);
     assert.deepEqual(new Set(internal), new Set(toolNames));
     const external = toolsForProfile("external");
-    assert.equal(external.length, 34);
+    assert.equal(external.length, 36);
     assert.ok(!external.includes("canvas_create_attachment_nodes"));
     assert.ok(!external.includes("site_navigate"));
     assert.ok(!external.includes("ask_user"));
@@ -39,6 +39,15 @@ test("run_subagents sits in the interact domain, internal and non-generation", (
     assert.deepEqual(toolCatalog.run_subagents, { domain: "interact", visibility: "internal" });
     assert.equal(isGenerationTool("run_subagents"), false);
     assert.ok(!toolsForProfile("external").includes("run_subagents"));
+});
+
+test("subjects tools sit in the assets domain, public and non-generation", () => {
+    assert.deepEqual(toolCatalog.canvas_subjects_save, { domain: "assets", visibility: "public" });
+    assert.deepEqual(toolCatalog.canvas_subjects_list, { domain: "assets", visibility: "public" });
+    assert.equal(isGenerationTool("canvas_subjects_save"), false);
+    assert.equal(isGenerationTool("canvas_subjects_list"), false);
+    assert.ok(toolsForProfile("external").includes("canvas_subjects_save"));
+    assert.ok(toolsForProfile("external").includes("canvas_subjects_list"));
 });
 
 test("project memory tool sits in the memory domain, public and non-generation", () => {

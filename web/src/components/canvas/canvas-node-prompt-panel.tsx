@@ -14,8 +14,9 @@ import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
-import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
+import { resolveReferenceRoleOwner, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { sanitizeReferenceOrder, sanitizeReferenceRoles } from "@/lib/canvas/reference-roles";
+import { CanvasNodeReferenceBar, type CanvasReferenceAnnotation } from "./canvas-node-reference-bar";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -49,6 +50,18 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const isEditingExistingContent = hasTextContent || hasImageContent;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
+    // 参考图角色标注归属直连的配置节点（参考条展开的是它的输入）；写回走既有 onConfigChange 按节点 id 打补丁。
+    // 这里不按有效 id 消毒：条目按实际展开结果匹配，生成侧消费时再按画布节点消毒，悬空标注不会生效。
+    const roleOwner = resolveReferenceRoleOwner(node, connectedNodes);
+    const referenceAnnotation: CanvasReferenceAnnotation | undefined = roleOwner
+        ? {
+              ownerId: roleOwner.id,
+              roles: sanitizeReferenceRoles(roleOwner.metadata?.referenceRoles),
+              order: sanitizeReferenceOrder(roleOwner.metadata?.referenceOrder),
+              onRolesChange: (roles) => onConfigChange(roleOwner.id, { referenceRoles: roles }),
+              onOrderChange: (order) => onConfigChange(roleOwner.id, { referenceOrder: order }),
+          }
+        : undefined;
 
     // Restore prompts only when switching nodes; preserve the current input after generation on the same node.
     useEffect(() => {
@@ -81,7 +94,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
+            <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} annotation={referenceAnnotation} />
             <CanvasPromptChipInput
                 value={prompt}
                 references={mentionReferences}
@@ -165,7 +178,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
             </div>
             <Modal title={t("canvas.promptPanel.editorTitle")} open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-                    <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
+                    <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} annotation={referenceAnnotation} />
                     <CanvasPromptChipInput
                         value={prompt}
                         references={mentionReferences}

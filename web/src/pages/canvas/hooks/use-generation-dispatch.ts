@@ -31,7 +31,7 @@ import { registerGenerationControls } from "@/lib/canvas/generation-controls";
 import { acquireGenerationSlot, cancelQueuedGeneration, releaseGenerationSlot } from "@/lib/canvas/generation-scheduler";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
-import { useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
+import { useGenerationTaskStore, type GenerationTaskOrigin, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeImage, type CanvasNodeText } from "@/types/canvas";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
@@ -52,7 +52,7 @@ function finishBoundGenerationTask(node: CanvasNodeData, patch: Partial<Generati
     if (task && (task.status === "running" || task.status === "queued")) taskStore.finishTask(task.id, patch);
 }
 
-type GenerateNodeFn = (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => Promise<void>;
+type GenerateNodeFn = (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, origin?: GenerationTaskOrigin) => Promise<void>;
 
 type GenerationDispatchParams = {
     projectId: string;
@@ -228,7 +228,9 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
     );
 
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, origin?: GenerationTaskOrigin) => {
+            // 只有 Agent 桥接调用会带 origin；面板手动生成一律记 "canvas"。本链内所有 startTask 共用这一份。
+            const taskOrigin: { source: "canvas" | "agent"; agentTurnId?: string } = origin?.source === "agent" ? { source: "agent", ...(origin.agentTurnId ? { agentTurnId: origin.agentTurnId } : {}) } : { source: "canvas" };
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
@@ -244,7 +246,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                 if (!scene) return;
                 setRunningNodeId(nodeId);
                 const controller = startGenerationRequest(nodeId, nodeId, nodeId);
-                const builtinTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "image", nodeId, projectId, model: generationConfig.model, promptSummary: scene, status: "queued" });
+                const builtinTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "image", nodeId, projectId, model: generationConfig.model, promptSummary: scene, status: "queued" });
                 setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined, taskId: builtinTask.id, taskClientOperationId: builtinTask.clientOperationId } } : node)));
                 try {
                     await acquireGenerationSlot(builtinTask.id, controller.signal);
@@ -328,7 +330,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     const rootId = reuseImageNode ? nodeId : nanoid();
                     const imageIds = Array.from({ length: count }, () => nanoid());
                     pendingChildIds = [rootId];
-                    activeTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "image", nodeId: rootId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
+                    activeTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "image", nodeId: rootId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
                     const rootNode: CanvasNodeData = {
                         id: rootId,
                         type: CanvasNodeType.Image,
@@ -473,7 +475,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     const reuseVideoNode = sourceNode?.type === CanvasNodeType.Video && (overwriteExisting || isEmptyVideoNode);
                     const videoId = reuseVideoNode ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
-                    activeTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "video", nodeId: videoId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
+                    activeTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "video", nodeId: videoId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
                     const videoNode: CanvasNodeData = {
                         id: videoId,
                         type: CanvasNodeType.Video,
@@ -534,7 +536,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     const reuseAudioNode = sourceNode?.type === CanvasNodeType.Audio && (overwriteExisting || isEmptyAudioNode);
                     const audioId = reuseAudioNode ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
-                    activeTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "audio", nodeId: audioId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
+                    activeTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "audio", nodeId: audioId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
                     const audioNode: CanvasNodeData = {
                         id: audioId,
                         type: CanvasNodeType.Audio,
@@ -576,7 +578,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                 const reuseTextNode = sourceNode?.type === CanvasNodeType.Text && (overwriteExisting || isEmptyTextNode);
                 const rootId = reuseTextNode ? nodeId : nanoid();
                 const textIds = Array.from({ length: textCount }, () => nanoid());
-                activeTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: "text", nodeId: rootId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
+                activeTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "text", nodeId: rootId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
                 const rootNode: CanvasNodeData = {
                     id: rootId,
                     type: CanvasNodeType.Text,
@@ -774,9 +776,13 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
             const retryImages = retryReferenceImages || [];
 
             // Retries chain onto the node's previous task record (same attempt group) instead of
-            // starting an untracked new submission.
+            // starting an untracked new submission. The retry also inherits the original task's
+            // source: retrying an Agent-triggered task stays an Agent task (with its turn id),
+            // even when the user clicks the retry button by hand.
             const retryKind = node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image";
-            const retryTask = useGenerationTaskStore.getState().startTask({ source: "canvas", kind: retryKind, retryOf: node.metadata?.taskId, nodeId: node.id, projectId, model: generationConfig.model, promptSummary: prompt, status: "queued" });
+            const previousTask = node.metadata?.taskId ? useGenerationTaskStore.getState().tasks.find((item) => item.id === node.metadata?.taskId) : undefined;
+            const retryOrigin: { source: "canvas" | "agent"; agentTurnId?: string } = previousTask?.source === "agent" ? { source: "agent", ...(previousTask.agentTurnId ? { agentTurnId: previousTask.agentTurnId } : {}) } : { source: "canvas" };
+            const retryTask = useGenerationTaskStore.getState().startTask({ ...retryOrigin, kind: retryKind, retryOf: node.metadata?.taskId, nodeId: node.id, projectId, model: generationConfig.model, promptSummary: prompt, status: "queued" });
             let retryTaskFinished = false;
             const finishRetryTask = (patch: Partial<GenerationTaskRecord>) => {
                 if (retryTaskFinished) return;

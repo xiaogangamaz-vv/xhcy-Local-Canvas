@@ -73,6 +73,14 @@ export function getConfigResourceInputNodes(configNodeId: string, nodes: CanvasN
     return getContextInputNodes(configNodeId, nodes, connections);
 }
 
+// 参考图角色标注的归属配置节点：面板节点本身是配置节点时归它；否则归它直连的配置节点
+// （结果节点面板里展开的是该配置节点的输入，标注写回该配置）；两者都没有时无归属——
+// 直连生成不提供标注，角色只属于配置节点编排（与导演选择器同口径）。
+export function resolveReferenceRoleOwner(node: CanvasNodeData, connectedNodes: CanvasNodeData[]): CanvasNodeData | undefined {
+    if (node.type === CanvasNodeType.Config) return node;
+    return connectedNodes.find((item) => item.type === CanvasNodeType.Config);
+}
+
 function getContextInputNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     return connections
         .filter((connection) => connection.toNodeId === nodeId)

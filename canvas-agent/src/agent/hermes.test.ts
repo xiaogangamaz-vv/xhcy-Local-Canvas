@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 
-import { CONFIG_DIR } from "../config.js";
+import { AGENT_PROMPT, CONFIG_DIR } from "../config.js";
 import { createTurnHandle, getProvider, listProviders, type TurnResult } from "./host.js";
-import { HERMES_PREAMBLE, HermesProvider, hermesArgs, hermesChatCwdPath, hermesProvider, hermesSettingsFrom, hermesTunnel, resolveHermesCommand } from "./hermes.js";
+import { HERMES_PREAMBLE, HERMES_SESSION_PREAMBLE, HermesProvider, hermesArgs, hermesChatCwdPath, hermesProvider, hermesSettingsFrom, hermesTunnel, resolveHermesCommand } from "./hermes.js";
 import "./providers.js";
 import type { AgentEmit } from "./types.js";
 
@@ -172,7 +172,10 @@ test("hermes 本地模式：probe 实探版本；send 全链路（stdio MCP、�
     const prompt = record.find((entry) => entry.method === "session/prompt");
     const blocks = (prompt?.params as { prompt?: Array<{ type: string; text?: string }> })?.prompt || [];
     assert.equal(blocks.length, 2);
-    assert.equal(blocks[0].text, HERMES_PREAMBLE);
+    // 新会话前导 = 操作前导在前 + AGENT_PROMPT 通用指令全文在后，通用指令确定性进会话。
+    assert.equal(blocks[0].text, HERMES_SESSION_PREAMBLE);
+    assert.ok(blocks[0].text?.startsWith(HERMES_PREAMBLE));
+    assert.ok(blocks[0].text?.endsWith(AGENT_PROMPT));
     assert.equal(blocks[1].text, "看看画布");
     const deltas = events.filter((event) => event.type === "agent_event").map((event) => (event.payload.item as Record<string, unknown>)?.delta);
     assert.ok(deltas.includes("远程你好"));

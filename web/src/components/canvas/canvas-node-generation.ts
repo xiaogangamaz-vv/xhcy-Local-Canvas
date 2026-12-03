@@ -7,6 +7,7 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/ty
 import { getGenerationResourceNodes, getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { buildDirectorPrompt, buildDirectorStyleLabel, sanitizeDirectorSelections } from "@/lib/canvas/director-presets";
+import { buildReferenceRoleManifest, orderReferenceItems, sanitizeReferenceOrder, sanitizeReferenceRoles } from "@/lib/canvas/reference-roles";
 
 export type NodeGenerationContext = {
     prompt: string;
@@ -45,7 +46,8 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const sourceNode = nodes.find((node) => node.id === nodeId);
     if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
         const composerContext = buildComposerGenerationContext(inputs, prompt);
-        if (composerContext) return appendDirectorSuffix(composerContext, sourceNode);
+        // @ 路径的参考图顺序由提及顺序决定，与持久化顺序冲突时以提及为准（honorOrder=false），角色清单仍按最终顺序生成。
+        if (composerContext) return appendDirectorSuffix(applyReferenceAnnotation(composerContext, sourceNode, nodes, false), sourceNode);
     }
 
     const resourceInputs = flattenGenerationInputs(inputs);
@@ -56,18 +58,38 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const referenceAudios = resourceInputs.map((input) => input.audio).filter((audio): audio is ReferenceAudio => Boolean(audio));
 
     return appendDirectorSuffix(
-        {
-            prompt: upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
-            referenceImages,
-            referenceVideos,
-            referenceAudios,
-            textCount: resourceInputs.filter((input) => input.type === "text").length,
-            imageCount: referenceImages.length,
-            videoCount: referenceVideos.length,
-            audioCount: referenceAudios.length,
-        },
+        applyReferenceAnnotation(
+            {
+                prompt: upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
+                referenceImages,
+                referenceVideos,
+                referenceAudios,
+                textCount: resourceInputs.filter((input) => input.type === "text").length,
+                imageCount: referenceImages.length,
+                videoCount: referenceVideos.length,
+                audioCount: referenceAudios.length,
+            },
+            sourceNode,
+            nodes,
+            true,
+        ),
         sourceNode,
     );
+}
+
+// 参考图角色标注的唯一消费点：与导演后缀同口径，只认配置节点自身 metadata 的结构化字段，定稿时才生效。
+// honorOrder=true（标准路径）按 referenceOrder 重排参考图；false（@ 路径）顺序以提及为准、不重排。
+// 角色清单按重排后的最终顺序编号拼到提示词末尾（导演后缀再拼在其后）；无任何标注且顺序无变化时原样返回，
+// 保证未标注节点的上下文与未引入本功能时逐字节一致。
+function applyReferenceAnnotation(context: NodeGenerationContext, sourceNode: CanvasNodeData | undefined, nodes: CanvasNodeData[], honorOrder: boolean): NodeGenerationContext {
+    if (sourceNode?.type !== CanvasNodeType.Config || !context.referenceImages.length) return context;
+    const validIds = new Set(nodes.map((node) => node.id));
+    const roles = sanitizeReferenceRoles(sourceNode.metadata?.referenceRoles, validIds);
+    const order = sanitizeReferenceOrder(sourceNode.metadata?.referenceOrder, validIds);
+    const referenceImages = honorOrder ? orderReferenceItems(context.referenceImages, order) : context.referenceImages;
+    const manifest = buildReferenceRoleManifest(referenceImages, roles, i18n.language?.startsWith("en") ? "en" : "zh");
+    if (!manifest && referenceImages === context.referenceImages) return context;
+    return { ...context, referenceImages, prompt: manifest ? (context.prompt ? `${context.prompt}\n\n${manifest}` : manifest) : context.prompt };
 }
 
 // 导演后缀的唯一拼装点：纯文本路径与 composer/@ 路径定稿后都汇合到这里，只拼一次。

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { CONFIG_DIR, loadConfig, type CanvasAgentConfig } from "../config.js";
+import { AGENT_PROMPT, CONFIG_DIR, loadConfig, type CanvasAgentConfig } from "../config.js";
 import type { JsonRecord } from "../utils/value.js";
 import { ACP_SESSION_TIMEOUT_MS, AcpProviderBase, AcpTransport, type AcpCommandResolution, type AcpLaunch } from "./acp.js";
 import { canvasAgentMcpCommand } from "./codex-client.js";
@@ -15,7 +15,8 @@ import type { TurnRequest } from "./host.js";
  * - 可选 profile 经 `-p <name>` 前置到 --version / acp 两条命令（上游 _hermes_args）；
  * - 选模型与上游同序：session/set_model 之后必须再发一次 session/resume 才会生效；
  * - 新会话首个文本块前插入会话前导（上游 _prompt_blocks 插入 host.session_preamble；我们的
- *   前导文案按 xhcy-canvas 的工具面改写，见 HERMES_PREAMBLE）；
+ *   前导 = 按 xhcy-canvas 工具面改写的操作前导 HERMES_PREAMBLE + AGENT_PROMPT 通用指令全文，
+ *   见 HERMES_SESSION_PREAMBLE）；
  * - 模型目录/当前模型就是 ACP 标准 models 字段，基类默认实现即上游 model_options_from，不覆盖。
  *
  * SSH 远程模式（上游 _launch 的远程分支）：ssh 同一条命令带 -T、BatchMode/ConnectTimeout 与
@@ -37,6 +38,13 @@ export const HERMES_TUNNEL_PORTS = [20000, 59999] as const;
 /** 新会话前导（上游 session_preamble 的 xhcy-canvas 版）：先读画布现状、只经 MCP 工具够到画布。 */
 export const HERMES_PREAMBLE =
     "[XHCY Canvas] 你正在通过 XHCY Canvas 的聊天为用户工作。用户的画布只能通过本会话挂载的 xhcy-canvas MCP 工具访问；它可能运行在另一台机器上，因此你本机上的 127.0.0.1、本地文件与本地服务都不代表用户的画布。不要用终端、curl 等方式去访问、启动或停止画布服务。开始时先调用 canvas_get_state 读取画布现状，再按用户的任务行动。";
+
+/**
+ * 实际插入的新会话前导全文：先 HERMES_PREAMBLE（本会话的操作前导：工具面与首步动作），
+ * 后附 AGENT_PROMPT 通用指令全文——Hermes 没有别的系统指令通道，通用指令只能随前导进会话；
+ * 顺序取「先具体操作、后通用规则」，与前导在用户正文之前的 framing 位置一致。
+ */
+export const HERMES_SESSION_PREAMBLE = `${HERMES_PREAMBLE}\n\n${AGENT_PROMPT}`;
 
 /** Hermes 生效配置（由 canvas-agent.json 的 hermes 段解析而来；sshHost 已拼好 user@）。 */
 export type HermesSettings = { sshHost: string; profile: string };
@@ -180,9 +188,9 @@ export class HermesProvider extends AcpProviderBase {
         };
     }
 
-    /** 会话前导只在新会话插入（基类按 turn.resumeToken 是否为空决定），文案见 HERMES_PREAMBLE。 */
+    /** 会话前导只在新会话插入（基类按 turn.resumeToken 是否为空决定），文案见 HERMES_SESSION_PREAMBLE（操作前导 + 通用指令）。本地与 SSH 远程共用此组装点。 */
     protected override promptPreamble(_turn: TurnRequest): string {
-        return HERMES_PREAMBLE;
+        return HERMES_SESSION_PREAMBLE;
     }
 
     /**

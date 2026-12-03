@@ -20,6 +20,12 @@ export type GenerationTaskRecord = {
     source: GenerationTaskSource;
     kind: GenerationTaskKind;
     status: GenerationTaskStatus;
+    // Bridge-minted per-turn id for Agent-dispatched runs (absent on manual runs). It correlates a
+    // task with the web-side Agent turn that caused it; the Agent-side audit uses its own txnId.
+    agentTurnId?: string;
+    // Set once generation_get_status has handed this task's result image back to the Agent (pull
+    // look-back delivers each result at most once).
+    deliveredResult?: boolean;
     nodeId?: string;
     projectId?: string;
     upstreamTaskId?: string;
@@ -35,10 +41,17 @@ export type GenerationTaskRecord = {
     finishedAt?: string;
 };
 
+// Origin stamp the agent bridge passes down the dispatch chain for Agent-triggered generations.
+export type GenerationTaskOrigin = {
+    source: "agent";
+    agentTurnId?: string;
+};
+
 export type StartTaskInput = {
     source: GenerationTaskSource;
     kind: GenerationTaskKind;
     retryOf?: string;
+    agentTurnId?: string;
     nodeId?: string;
     projectId?: string;
     upstreamTaskId?: string;
@@ -106,6 +119,7 @@ export const useGenerationTaskStore = create<GenerationTaskStore>()(
                     // Retries stay in the same attempt group as the task they retry.
                     attemptGroupId: previous?.attemptGroupId ?? nanoid(),
                     source: input.source,
+                    ...(input.agentTurnId ? { agentTurnId: input.agentTurnId } : {}),
                     kind: input.kind,
                     status: input.status ?? "running",
                     nodeId: input.nodeId,

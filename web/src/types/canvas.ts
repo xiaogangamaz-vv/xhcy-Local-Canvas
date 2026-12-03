@@ -1,5 +1,6 @@
 import type { StoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import type { DirectorSelection } from "@/lib/canvas/director-presets";
+import type { ReferenceRole } from "@/lib/canvas/reference-roles";
 
 export type Position = {
     x: number;
@@ -94,6 +95,9 @@ export type CanvasNodeMetadata = {
     storyboard?: StoryboardMirror;
     // 生成配置节点的导演风格勾选（结构化数据；生成定稿时才拼成提示词后缀，不写进提示词文本）。读出时经 sanitizeDirectorSelections 消毒。
     directorSelections?: DirectorSelection[];
+    // 生成配置节点的参考图角色标注与顺序（结构化数据，键为参考图来源节点 id；生成定稿时才按顺序重排参考图并拼角色清单，不写进提示词文本）。读出时经 reference-roles 消毒。
+    referenceRoles?: Record<string, ReferenceRole>;
+    referenceOrder?: string[];
     // 结果节点的生成来源：由哪个生成配置节点生成、该次生成实际带上的导演风格短标签（无风格时不记 directorStyle）。
     configNodeId?: string;
     directorStyle?: string;

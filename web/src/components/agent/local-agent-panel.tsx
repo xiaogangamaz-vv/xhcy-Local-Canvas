@@ -23,7 +23,8 @@ import { useShallow } from "zustand/react/shallow";
 import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentProviderDiagnostics, type AgentPendingAsk, type AgentPendingToolCall, type AgentPermissionMode, type AgentQueuedMessage, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
 import { decodeChannelModel, encodeChannelModel, resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
 import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
-import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
+import { type CanvasAgentOp, type CanvasAgentOpReceipt, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
+import { executeSubjectSaveOps, listSubjectSummaries, notifySubjectsChanged, validateSubjectSaveInput } from "@/lib/canvas/subject-library-agent";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
 import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptClaudeTurn, interruptCodexTurn, interruptNativeTurn, interruptProviderTurn, postAskAnswer, postClaudeTurn, postCodexApproval, postNativeTurn, postProviderTurn, postState, postToolResult, rewindNativeConversation, type AgentClaudeAttachment, type AgentNativeAttachment, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
@@ -1750,6 +1751,19 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     };
 
     const runToolCall = async (endpoint: string, token: string, payload: AgentPendingToolCall) => {
+        if (payload.name === "canvas_subjects_list") {
+            // 主体库在网页本地存储里：与生成状态查询同路，由面板直接读库回答，只回元信息不含图片字节。
+            try {
+                addEventLog(toolName(payload.name), payload, payload);
+                const result = await listSubjectSummaries();
+                await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, result });
+                addEventLog(rt("toolCompleted", { tool: toolName(payload.name) }), result, result);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : rt("toolExecutionFailed");
+                await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, error: message });
+            }
+            return;
+        }
         if (isSiteTool(payload.name)) {
             try {
                 addEventLog(toolName(payload.name), payload, payload);
@@ -1774,16 +1788,42 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             } else if (payload.name === "canvas_apply_ops") {
                 const context = canvasContextRef.current;
                 if (!context) throw new Error(rt("openCanvasFirst"));
+                // subjects_save 不走画布节点分发：在这一层从 ops 里摘出（保留原下标），由面板直调主体库执行，
+                // 结果再按下标并回这批回执；画布分发对它只是跳过不计账（见 canvas-agent-ops）。
+                const subjectEntries = appliedOps.flatMap((op, index) => (op.type === "subjects_save" ? [{ index, input: op }] : []));
                 if (input.validateOnly) {
-                    // 干跑：只试算回执，不改画布、不回写状态。
+                    // 干跑：只试算回执，不改画布、不回写状态；主体 op 只做入参校验，不真写主体库。
                     const trial = context.validateOps(appliedOps) as CanvasAgentSnapshot;
-                    result = { ok: !(trial.receipt?.failed.length), validateOnly: true, ...(trial.receipt || { applied: 0, failed: [] }) };
+                    const receipt: CanvasAgentOpReceipt = trial.receipt ? { ...trial.receipt, failed: [...trial.receipt.failed] } : { applied: 0, failed: [], createdNodes: [], updatedNodeIds: [], deletedNodeIds: [], createdConnections: [], deletedConnectionIds: [] };
+                    for (const entry of subjectEntries) {
+                        const invalid = validateSubjectSaveInput(entry.input);
+                        if (invalid) receipt.failed.push({ index: entry.index, type: "subjects_save", error: invalid });
+                        else receipt.applied += 1;
+                    }
+                    receipt.failed.sort((a, b) => a.index - b.index);
+                    result = { ok: !receipt.failed.length, validateOnly: true, ...receipt };
                 } else {
                     // 事务化：bridge 内先干跑、全过才真跑、真跑失败整体回滚；回滚/干跑失败时画布没变，高亮不记。
-                    const applied = context.applyOps(appliedOps, { transactional: true }) as CanvasAgentSnapshot;
+                    const applied = context.applyOps(appliedOps, { transactional: true, agentTurnId: typeof payload.input?.__txnId === "string" ? payload.input.__txnId : undefined }) as CanvasAgentSnapshot;
                     void postState(endpoint, token, clientIdRef.current, applied);
-                    if (!applied.receipt?.failed.length) recordAgentTouched(applied);
-                    result = { ok: !(applied.receipt?.failed.length), ...(applied.receipt || { applied: appliedOps.length, failed: [] }), projectId: applied.projectId, title: applied.title };
+                    const receipt: CanvasAgentOpReceipt = applied.receipt ? { ...applied.receipt, failed: [...applied.receipt.failed] } : { applied: appliedOps.length, failed: [], createdNodes: [], updatedNodeIds: [], deletedNodeIds: [], createdConnections: [], deletedConnectionIds: [] };
+                    if (subjectEntries.length) {
+                        if (receipt.failed.length) {
+                            // 同批画布操作没全过：主体存档不单独落库，逐条记失败，保持整批成败口径一致。
+                            for (const entry of subjectEntries) receipt.failed.push({ index: entry.index, type: "subjects_save", error: "同批画布操作未全部成功，主体存档未执行" });
+                            receipt.failed.sort((a, b) => a.index - b.index);
+                        } else {
+                            const outcome = await executeSubjectSaveOps(subjectEntries);
+                            receipt.applied += outcome.applied;
+                            receipt.failed.push(...outcome.failed);
+                            receipt.failed.sort((a, b) => a.index - b.index);
+                            if (outcome.subjects.length) receipt.subjects = outcome.subjects;
+                            // 落库成功才广播：主体库面板监听后重新 load，Agent 刚存的条目立刻可见。
+                            if (outcome.applied) notifySubjectsChanged();
+                        }
+                    }
+                    if (!receipt.failed.length) recordAgentTouched(applied);
+                    result = { ok: !receipt.failed.length, ...receipt, projectId: applied.projectId, title: applied.title };
                 }
             } else if (payload.name === "canvas_create_attachment_nodes") {
                 const context = canvasContextRef.current;

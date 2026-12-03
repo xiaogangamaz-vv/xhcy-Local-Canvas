@@ -2693,6 +2693,10 @@ function InfiniteCanvasPage() {
                     onChange={(composerContent) => handleConfigNodeChange(panelNode.id, { composerContent })}
                     directorSelections={panelNode.metadata?.directorSelections}
                     onDirectorSelectionsChange={(selections) => handleConfigNodeChange(panelNode.id, { directorSelections: selections })}
+                    referenceRoles={panelNode.metadata?.referenceRoles}
+                    referenceOrder={panelNode.metadata?.referenceOrder}
+                    onReferenceRolesChange={(roles) => handleConfigNodeChange(panelNode.id, { referenceRoles: roles })}
+                    onReferenceOrderChange={(order) => handleConfigNodeChange(panelNode.id, { referenceOrder: order })}
                     onClose={() => setDialogNodeId(null)}
                     onDisconnectReference={disconnectNodeReference}
                     onStartReferenceSelection={startNodeReferenceSelection}

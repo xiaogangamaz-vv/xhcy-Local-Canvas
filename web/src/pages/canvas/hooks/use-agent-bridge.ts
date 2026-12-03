@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 import { useAgentStore } from "@/stores/use-agent-store";
+import type { GenerationTaskOrigin } from "@/stores/use-generation-task-store";
 import { layoutAgentCreatedNodes } from "@/lib/canvas/agent-layout";
 import { applyCanvasAgentOps, type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ContextMenuState, type ViewportTransform } from "@/types/canvas";
 
-type GenerateNodeRef = MutableRefObject<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => Promise<void>) | null>;
+type GenerateNodeRef = MutableRefObject<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, origin?: GenerationTaskOrigin) => Promise<void>) | null>;
 
 type AgentBridgeParams = {
     projectId: string;
@@ -81,6 +83,9 @@ export function useAgentBridge(params: AgentBridgeParams) {
     // 回合级撤销：beginAgentTurn 后，本回合首次真正落地的 apply 才存撤销快照，同回合后续 apply 不覆盖。
     const turnBegunRef = useRef(false);
     const turnSnapshotTakenRef = useRef(false);
+    // 本轮关联标识：beginAgentTurn 时铸造，本回合内经桥接发起的生成据此打 agentTurnId。
+    // 这是 web 侧的回合 id，与 Agent 侧审计的 txnId 是两套值（按回合一一对应、靠时序关联）。
+    const agentTurnIdRef = useRef<string | null>(null);
     const projectTitle = title || i18n.t("canvas.project.untitled");
 
     const focusNodeIds = useMemo(() => Array.from(new Set(canvasReferences.map((ref) => ref.nodeId).filter(Boolean))), [canvasReferences]);
@@ -89,10 +94,11 @@ export function useAgentBridge(params: AgentBridgeParams) {
     const beginAgentTurn = useCallback(() => {
         turnBegunRef.current = true;
         turnSnapshotTakenRef.current = false;
+        agentTurnIdRef.current = nanoid();
     }, []);
 
     const applyAgentOps = useCallback(
-        (ops?: CanvasAgentOp[], options?: { transactional?: boolean }) => {
+        (ops?: CanvasAgentOp[], options?: { transactional?: boolean; agentTurnId?: string }) => {
             const safeOps = Array.isArray(ops) ? ops.filter((op) => op?.type) : [];
             const before: CanvasAgentSnapshot = { projectId, title: projectTitle, nodes: nodesRef.current, connections: connectionsRef.current, selectedNodeIds: Array.from(selectedNodeIdsRef.current), viewport: viewportRef.current, focusNodeIds: currentFocusNodeIds() };
             const generationOps = safeOps.filter((op): op is Extract<CanvasAgentOp, { type: "run_generation" }> => op.type === "run_generation" && Boolean(op.nodeId));
@@ -121,11 +127,14 @@ export function useAgentBridge(params: AgentBridgeParams) {
             setViewport(next.viewport);
             setContextMenu(null);
             if (generationOps.length) {
+                // 桥接发起的生成一律是 Agent 来源：带上本轮标识，派发侧据此给任务记录打标。
+                const effectiveAgentTurnId = options?.agentTurnId ?? agentTurnIdRef.current;
+                const generationOrigin: GenerationTaskOrigin = { source: "agent", ...(effectiveAgentTurnId ? { agentTurnId: effectiveAgentTurnId } : {}) };
                 queueMicrotask(() =>
                     generationOps.forEach((op) => {
                         const target = nodesRef.current.find((node) => node.id === op.nodeId);
                         const prompt = op.prompt?.trim() ? op.prompt : (target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "");
-                        void generateNodeRef.current?.(op.nodeId, op.mode || target?.metadata?.generationMode || "image", prompt);
+                        void generateNodeRef.current?.(op.nodeId, op.mode || target?.metadata?.generationMode || "image", prompt, generationOrigin);
                     }),
                 );
             }

@@ -53,6 +53,8 @@ export const toolCatalog: Record<ToolName, ToolCatalogEntry> = {
     prompts_search: { domain: "assets", visibility: "public" },
     assets_list: { domain: "assets", visibility: "public" },
     assets_add: { domain: "assets", visibility: "public" },
+    canvas_subjects_save: { domain: "assets", visibility: "public" },
+    canvas_subjects_list: { domain: "assets", visibility: "public" },
     project_memory_update: { domain: "memory", visibility: "public" },
     // 向用户提问依赖本产品的面板提问卡，外部 MCP 客户端没有这张卡，故只给第一方通道。
     ask_user: { domain: "interact", visibility: "internal" },

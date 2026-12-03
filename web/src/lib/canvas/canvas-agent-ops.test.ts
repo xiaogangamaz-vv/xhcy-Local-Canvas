@@ -120,3 +120,26 @@ describe("storyboard mirror writes pass through the deterministic post-processin
         expect(shots[1]?.videoNodeId).toBe("vid-3");
     });
 });
+
+describe("subjects_save op handling in canvas dispatch", () => {
+    test("is a known op type and is skipped without touching canvas state or the receipt counts", () => {
+        const base = snapshot([node("a", 0, 0)]);
+        const result = applyCanvasAgentOps(base, [{ type: "subjects_save", name: "江南古镇 · 雨夜", kind: "scene", lockImages: [{ storageKey: "img-1", role: "主全景" }] }]);
+        // 不报「未知操作类型」，也不计 applied/failed——主体库执行结果由面板层按原下标并回回执。
+        expect(result.receipt?.failed).toEqual([]);
+        expect(result.receipt?.applied).toBe(0);
+        expect(result.nodes.map((item) => item.id)).toEqual(["a"]);
+        expect(result.receipt?.subjects).toBeUndefined();
+    });
+
+    test("mixed batches still apply the canvas ops around a subjects_save", () => {
+        const base = snapshot([node("a", 0, 0)]);
+        const result = applyCanvasAgentOps(base, [
+            { type: "subjects_save", name: "林小满", kind: "character" },
+            { type: "add_node", id: "n1", title: "说明", position: { x: 10, y: 20 } },
+        ]);
+        expect(result.receipt?.failed).toEqual([]);
+        expect(result.receipt?.applied).toBe(1);
+        expect(result.nodes.map((item) => item.id)).toContain("n1");
+    });
+});

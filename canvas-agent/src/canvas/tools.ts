@@ -111,6 +111,228 @@ export function fullCanvasNode(node: CanvasNode) {
     return { id: node.id, type: node.type, title: node.title, position: node.position, width: node.width, height: node.height, metadata: { ...(node.metadata || {}) } };
 }
 
+/**
+ * 画布读工具的响应总量上限（字节）：借 Toonflow 协议纪律的 64KiB 读预算——单次读响应序列化后不得超过此值，
+ * canvas_get_state 超限时按节点分页交付，canvas_get_node 则逐字段截断并点名。
+ * （数值出处：Toonflow 协议纪律，立项清单 M3d 明示借用；新增边界值已在变更说明中告知用户。）
+ */
+export const CANVAS_READ_BUDGET_BYTES = 64 * 1024;
+
+/** canvas_get_node 的单字段截断阈值（字符）：与技能 references 单文件上限 32,000 同口径，阈值内的长文本节点仍可全文读回。 */
+export const CANVAS_NODE_FIELD_MAX_CHARS = 32_000;
+
+/** 一条截断记录：字段路径、原长度与截断类别；随回执返回——截断与分页永不静默。 */
+export type CanvasReadTruncation = { field: string; originalLength: number; kind: "dataUrl" | "text" };
+
+/** 序列化后的 UTF-8 字节数（读预算按字节计，与 Toonflow 口径一致）。 */
+function jsonBytes(value: unknown) {
+    return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+}
+
+/** fields 投影解析结果：node 是节点级白名单键集合（size 映射条目自带的 width/height）；metadataKeys 为 null 表示 metadata 整段保留，否则只保留点名的子键。 */
+export type CanvasReadFields = { node: ReadonlySet<string>; metadataKeys: ReadonlySet<string> | null };
+
+const READ_FIELD_KEYS = new Set(["id", "type", "title", "position", "size", "metadata"]);
+
+/**
+ * 防御式解析 fields 入参（字符串数组，每项是节点级键名或 metadata.<子键>）；
+ * 参数缺失、不是数组或全是非法键名时返回 null（= 不投影，走原有全量口径）。
+ */
+export function parseReadFields(raw: unknown): CanvasReadFields | null {
+    if (!Array.isArray(raw)) return null;
+    const node = new Set<string>();
+    let metadataKeys: Set<string> | null = null;
+    let wholeMetadata = false;
+    for (const item of raw) {
+        if (typeof item !== "string") continue;
+        const field = item.trim();
+        if (READ_FIELD_KEYS.has(field)) {
+            node.add(field);
+            if (field === "metadata") wholeMetadata = true;
+            continue;
+        }
+        if (field.startsWith("metadata.") && field.length > "metadata.".length) {
+            node.add("metadata");
+            (metadataKeys ??= new Set()).add(field.slice("metadata.".length));
+        }
+    }
+    if (!node.size) return null;
+    return { node, metadataKeys: wholeMetadata ? null : metadataKeys };
+}
+
+/** 把 fields 投影应用到一个节点条目（get_state 三档条目与 get_node 全量条目共用）；条目本来没有的键不凭空造。 */
+export function projectNodeEntry(entry: Record<string, unknown>, fields: CanvasReadFields): Record<string, unknown> {
+    const result: Record<string, unknown> = {};
+    if (fields.node.has("id") && "id" in entry) result.id = entry.id;
+    if (fields.node.has("type") && "type" in entry) result.type = entry.type;
+    if (fields.node.has("title") && "title" in entry) result.title = entry.title;
+    if (fields.node.has("position") && "position" in entry) result.position = entry.position;
+    if (fields.node.has("size")) {
+        if ("width" in entry) result.width = entry.width;
+        if ("height" in entry) result.height = entry.height;
+    }
+    if (fields.node.has("metadata") && entry.metadata && typeof entry.metadata === "object" && !Array.isArray(entry.metadata)) {
+        if (!fields.metadataKeys) result.metadata = entry.metadata;
+        else {
+            const source = entry.metadata as Record<string, unknown>;
+            const picked: Record<string, unknown> = {};
+            for (const key of fields.metadataKeys) if (key in source) picked[key] = source[key];
+            result.metadata = picked;
+        }
+    }
+    return result;
+}
+
+const DATA_URL_PATTERN = /^data:([^;,]+)?(;base64)?,/;
+
+/** 判断字符串是否为较长的 data URL（图片原图常以此形态躺在 metadata 里，单条可达 MB 级）；命中返回类型与解码后字节数估算。 */
+function dataUrlOf(value: string): { mime: string; bytes: number } | null {
+    if (value.length < 256) return null;
+    const match = DATA_URL_PATTERN.exec(value);
+    if (!match) return null;
+    const payload = value.slice(value.indexOf(",") + 1);
+    const bytes = match[2] ? Math.max(0, Math.floor((payload.length * 3) / 4) - (payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0)) : Buffer.byteLength(payload, "utf8");
+    return { mime: match[1] || "application/octet-stream", bytes };
+}
+
+/**
+ * 递归保护一个值：data URL 一律换成元信息对象（原图走既有附件通道，不经读工具回传）；
+ * truncateText 时再把超阈值的长文本截断并注原长（沿用摘要档的注记文风）。每次截断都按字段路径记进 notes（同字段只记第一条，即原始长度）。
+ * 容器一律重建，绝不原地改快照里的数据。
+ */
+function guardValue(value: unknown, path: string, notes: Map<string, CanvasReadTruncation>, options: { truncateText: boolean; textMax: number }): unknown {
+    if (typeof value === "string") {
+        const dataUrl = dataUrlOf(value);
+        if (dataUrl) {
+            if (!notes.has(path)) notes.set(path, { field: path, originalLength: value.length, kind: "dataUrl" });
+            return { dataUrlOmitted: true, mimeType: dataUrl.mime, byteLength: dataUrl.bytes };
+        }
+        if (options.truncateText && value.length > options.textMax) {
+            if (!notes.has(path)) notes.set(path, { field: path, originalLength: value.length, kind: "text" });
+            return `${value.slice(0, options.textMax)}…（已截断，原 ${value.length} 字符）`;
+        }
+        return value;
+    }
+    if (Array.isArray(value)) return value.map((item, index) => guardValue(item, `${path}[${index}]`, notes, options));
+    if (value && typeof value === "object") {
+        const result: Record<string, unknown> = {};
+        for (const [key, item] of Object.entries(value)) result[key] = guardValue(item, path ? `${path}.${key}` : key, notes, options);
+        return result;
+    }
+    return value;
+}
+
+/** 在（已被 guardValue 重建过的）对象树里找最长的字符串叶子，返回其父容器、键、值与路径；没有字符串时返回 null。 */
+function findLongestStringLeaf(root: unknown, rootPath: string): { parent: Record<string | number, unknown>; key: string | number; value: string; path: string } | null {
+    let best: { parent: Record<string | number, unknown>; key: string | number; value: string; path: string } | null = null;
+    const walk = (value: unknown, parent: Record<string | number, unknown> | null, key: string | number, path: string) => {
+        if (typeof value === "string") {
+            if (parent && (!best || value.length > best.value.length)) best = { parent, key, value, path };
+            return;
+        }
+        if (Array.isArray(value)) value.forEach((item, index) => walk(item, value as unknown as Record<string | number, unknown>, index, `${path}[${index}]`));
+        else if (value && typeof value === "object") Object.entries(value).forEach(([childKey, child]) => walk(child, value as Record<string | number, unknown>, childKey, path ? `${path}.${childKey}` : childKey));
+    };
+    walk(root, null, "", rootPath);
+    return best;
+}
+
+/** 反复把最长文本对半截断，直到整个值装进 maxBytes 或没有可截的长文本；每次截断按字段记进 notes。 */
+function shrinkToFit<T>(value: T, maxBytes: number, rootPath: string, notes: Map<string, CanvasReadTruncation>): T {
+    let guard = 0;
+    while (jsonBytes(value) > maxBytes && guard < 24) {
+        guard += 1;
+        const leaf = findLongestStringLeaf(value, rootPath);
+        if (!leaf || leaf.value.length <= 200) break;
+        const keep = Math.max(100, Math.floor(leaf.value.length / 2));
+        if (!notes.has(leaf.path)) notes.set(leaf.path, { field: leaf.path, originalLength: leaf.value.length, kind: "text" });
+        leaf.parent[leaf.key] = `${leaf.value.slice(0, keep)}…（已截断，原 ${leaf.value.length} 字符）`;
+    }
+    return value;
+}
+
+/**
+ * canvas_get_node 的受保护读回（有意的行为变更，此前是全量零截断，一个图片节点能回 MB 级 dataUrl 撑爆上下文）：
+ * metadata 里的 data URL 只给元信息、超阈值长文本截断注原长、总量仍超读预算时再逐轮压最长文本；
+ * 截断清单以 truncations 随回执返回（无截断时不带该字段）。fields 给定时先投影、只保护要交付的部分。
+ */
+export function protectedCanvasNode(node: CanvasNode, rawFields?: unknown) {
+    const fields = parseReadFields(rawFields);
+    const full = fullCanvasNode(node) as unknown as Record<string, unknown>;
+    const projected = fields ? projectNodeEntry(full, fields) : full;
+    const notes = new Map<string, CanvasReadTruncation>();
+    const guarded = guardValue(projected, "", notes, { truncateText: true, textMax: CANVAS_NODE_FIELD_MAX_CHARS }) as Record<string, unknown>;
+    const fitted = shrinkToFit(guarded, CANVAS_READ_BUDGET_BYTES, "", notes);
+    const truncations = [...notes.values()];
+    return truncations.length ? { ...fitted, truncations } : fitted;
+}
+
+/** 解析分页 cursor（节点下标）：缺省 0；非整数、负数或越界时抛可读错误，不静默钳制。 */
+function parseReadCursor(raw: unknown, totalNodes: number): number {
+    if (raw === undefined || raw === null || raw === "") return 0;
+    const value = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+    if (!Number.isInteger(value) || value < 0 || (totalNodes > 0 && value >= totalNodes)) {
+        throw new Error(`canvas_get_state 的 cursor 不合法：${String(raw)}（应为 0 到 ${Math.max(0, totalNodes - 1)} 之间的节点下标；请从不带 cursor 的第一页开始，逐页用回执里的 nextCursor 翻页）`);
+    }
+    return value;
+}
+
+/**
+ * canvas_get_state 的预算读回：先按既有三档口径压缩、再套 fields 投影；
+ * 序列化后不超读预算时原样返回（形态与此前一致，不带分页字段，老调用零感知）；
+ * 超限时按节点分页：cursor 是节点下标（字符串），逐页调用直到 pagination.nextCursor 为 null，
+ * 每页（含信封与分页信息）保证不超读预算——单条节点自身就超限时先把其中的 data URL 换成元信息、再逐轮截断最长文本，
+ * 截断逐条记进 pagination.truncatedFields，绝不静默。
+ */
+export function readCanvasState(state: CanvasSnapshot | null, args?: { cursor?: unknown; fields?: unknown }) {
+    const compact = compactCanvasState(state) as unknown as Record<string, unknown> & { nodes: unknown[] };
+    const fields = parseReadFields(args?.fields);
+    const allNodes = (compact.nodes || []).map((entry) => (fields ? projectNodeEntry(entry as Record<string, unknown>, fields) : (entry as Record<string, unknown>)));
+    const envelope: Record<string, unknown> = { ...compact };
+    delete envelope.nodes;
+    const whole = { ...envelope, nodes: allNodes };
+    if (jsonBytes(whole) <= CANVAS_READ_BUDGET_BYTES) {
+        if (parseReadCursor(args?.cursor, allNodes.length) !== 0) throw new Error("canvas_get_state 的 cursor 超出范围：当前画布状态只有一页，请不带 cursor 重新读取。");
+        return whole;
+    }
+    const totalNodes = allNodes.length;
+    const start = parseReadCursor(args?.cursor, totalNodes);
+    const notes = new Map<string, CanvasReadTruncation>();
+    // 信封（nodes 之外的全部字段）+ 空节点数组 + 分页信息的字节数，作为每页的固定开销预留。
+    const baseBytes = jsonBytes({ ...envelope, nodes: [], pagination: { totalNodes, deliveredCount: totalNodes, nextCursor: String(totalNodes), truncatedFields: [] } }) + 256;
+    const page: Array<Record<string, unknown>> = [];
+    let pageBytes = baseBytes;
+    for (let index = start; index < totalNodes; index += 1) {
+        let entry = allNodes[index];
+        let entryBytes = jsonBytes(entry) + 1;
+        if (pageBytes + entryBytes > CANVAS_READ_BUDGET_BYTES) {
+            entry = shrinkToFit(guardValue(entry, `nodes[${index}]`, notes, { truncateText: false, textMax: 0 }) as Record<string, unknown>, Math.max(1024, CANVAS_READ_BUDGET_BYTES - pageBytes - 1), `nodes[${index}]`, notes);
+            entryBytes = jsonBytes(entry) + 1;
+        }
+        if (page.length && pageBytes + entryBytes > CANVAS_READ_BUDGET_BYTES) break;
+        page.push(entry);
+        pageBytes += entryBytes;
+    }
+    const buildResult = () => {
+        const deliveredCount = start + page.length;
+        const pagination: { totalNodes: number; deliveredCount: number; nextCursor: string | null; truncatedFields?: CanvasReadTruncation[] } = {
+            totalNodes,
+            deliveredCount,
+            nextCursor: deliveredCount < totalNodes ? String(deliveredCount) : null,
+        };
+        const truncatedFields = [...notes.values()];
+        if (truncatedFields.length) pagination.truncatedFields = truncatedFields;
+        return { ...envelope, nodes: page, pagination };
+    };
+    let result = buildResult();
+    // 兜底保证：极端情况下（截断清单本身很长等）逐条退掉页尾节点，直到整页装进预算；至少保留一条。
+    while (jsonBytes(result) > CANVAS_READ_BUDGET_BYTES && page.length > 1) {
+        page.pop();
+        result = buildResult();
+    }
+    return result;
+}
+
 /** 计算新节点在当前画布右侧的默认横坐标。 */
 export function nextCanvasX(state: CanvasSnapshot | null) {
     const nodes = state?.nodes || [];

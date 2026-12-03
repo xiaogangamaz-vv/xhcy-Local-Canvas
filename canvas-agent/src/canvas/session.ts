@@ -8,7 +8,7 @@ import { CANVAS_VIEW_ATTACHMENT_KIND, type AgentAttachment } from "../agent/type
 import { logger } from "../utils/logger.js";
 import { buildCanvasToolRequest, findProjectStatusNode, fitAttachmentNodeSize } from "./operations.js";
 import type { ToolName } from "./schemas.js";
-import { compactCanvasState, compactNode, findLockedTargets, fullCanvasNode, isToolName, nextCanvasX, parseToolInput, validateToolCall } from "./tools.js";
+import { compactCanvasState, compactNode, findLockedTargets, fullCanvasNode, isToolName, nextCanvasX, parseToolInput, protectedCanvasNode, readCanvasState, validateToolCall } from "./tools.js";
 import type { CanvasSnapshot } from "./types.js";
 
 type PendingRequest = { clientId: string; resolve: (value: unknown) => void; reject: (error: Error) => void };
@@ -42,6 +42,8 @@ const SITE_TOOLS = new Set<ToolName>([
     "assets_list",
     "assets_add",
     "generation_get_status",
+    // 主体库在网页本地存储里，列表查询与 generation_get_status 同路：原名转发网页由面板回答。
+    "canvas_subjects_list",
 ]);
 
 /** 管理网页画布连接、状态、附件和工具请求。 */
@@ -513,11 +515,13 @@ export class CanvasSession {
         }
         const readTool = ["canvas_get_state", "canvas_get_node", "canvas_get_selection", "canvas_export_snapshot"].includes(name);
         if (readTool && (!this.clients.size || !this.canvasState)) throw new Error("当前没有已连接画布");
-        if (name === "canvas_get_state" || name === "canvas_export_snapshot") return compactCanvasState(this.canvasState);
+        // get_state 走读预算通道（M3d）：超 64KiB 时按节点分页，cursor/fields 从入参防御式读取（schema 未声明前可能被上层剥掉，缺失即按无参数走）。
+        if (name === "canvas_get_state") return readCanvasState(this.canvasState, input);
+        if (name === "canvas_export_snapshot") return compactCanvasState(this.canvasState);
         if (name === "canvas_get_node") {
             const node = (this.canvasState?.nodes || []).find((item) => item.id === String(input.nodeId || ""));
             if (!node) throw new Error(`节点不存在：${String(input.nodeId || "")}（可能已被删除，请先用 canvas_get_state 确认当前节点）`);
-            return fullCanvasNode(node);
+            return protectedCanvasNode(node, input.fields);
         }
         if (name === "canvas_get_selection") {
             const ids = new Set(this.canvasState?.selectedNodeIds || []);
@@ -533,6 +537,8 @@ export class CanvasSession {
         }
         if (!this.clients.size) throw new Error("当前没有已连接画布");
         const request = buildCanvasToolRequest(name, input, this.canvasState);
+        // 本轮 txnId 随请求带给网页：桥接层据此给 Agent 触发生成的任务记录打同值标识，与本地 ops 审计同键关联（M3c）。
+        if (this.turnContext?.txnId) (request.input as Record<string, unknown>).__txnId = this.turnContext.txnId;
         // locked 硬拒绝：ops 翻译完成后、转发页面之前拦截——以 locked 节点为写改目标的整次调用直接拒绝并说明原因，
         // 不让锁定节点被 Agent 改动；快照缺失时 findLockedTargets 返回空、行为与此前一致。与《项目状态》去重同层。
         const lockedTargets = findLockedTargets((request.input as { ops?: unknown }).ops, this.canvasState);

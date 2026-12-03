@@ -64,7 +64,7 @@ export type AgentQueuedMessage = {
 };
 /** 忙时消息队列状态：paused=用户停止或回合失败后暂停接续；contextChanged=队首上下文已变、自动接续被拦下；priorityId=「立即发送」指定的优先条目。 */
 export type AgentMessageQueue = { items: AgentQueuedMessage[]; paused: boolean; contextChanged: boolean; priorityId: string };
-export type AgentCanvasContext = { snapshot: CanvasAgentSnapshot; applyOps: (ops?: CanvasAgentOp[], options?: { transactional?: boolean }) => CanvasAgentSnapshot; validateOps: (ops?: CanvasAgentOp[]) => CanvasAgentSnapshot; beginAgentTurn: () => void; undoOps: () => CanvasAgentSnapshot | null; canUndo: boolean };
+export type AgentCanvasContext = { snapshot: CanvasAgentSnapshot; applyOps: (ops?: CanvasAgentOp[], options?: { transactional?: boolean; agentTurnId?: string }) => CanvasAgentSnapshot; validateOps: (ops?: CanvasAgentOp[]) => CanvasAgentSnapshot; beginAgentTurn: () => void; undoOps: () => CanvasAgentSnapshot | null; canUndo: boolean };
 export type AgentThreadSummary = { id: string; preview: string; name?: string | null; cwd?: string; status?: string; source?: unknown; createdAt?: number; updatedAt?: number };
 export type AgentTokenUsage = { input: number; cached: number; output: number };
 export type AgentBootstrapStatus = { key: string; text: string; detail: string; status: "running" | "ready" | "error" };
