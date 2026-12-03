@@ -46,6 +46,8 @@ import { StoryboardStagePanel } from "@/components/canvas/storyboard-stage-panel
 import { StoryboardBoard } from "@/components/canvas/storyboard-board";
 import { SubjectLibraryPanel } from "@/components/canvas/subject-library-panel";
 import { ProjectHistoryPanel } from "@/components/canvas/project-history-panel";
+import { SequenceTimelinePanel } from "@/components/canvas/sequence-timeline-panel";
+import { sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
 import { addProjectToTrash, createProjectSnapshot, type ProjectSnapshotEntry, type ProjectTrashEntry } from "@/lib/canvas/project-versions";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { buildErasePrompt, runErase, runOutpaint, runRemoveBackground, type ImageToolSource } from "@/lib/canvas/image-tools";
@@ -137,6 +139,8 @@ type CanvasHistoryEntry = Pick<CanvasClipboard, "nodes" | "connections"> & {
     backgroundMode: CanvasBackgroundMode;
     showImageInfo: boolean;
     showNodeTitles: boolean;
+    /** 成片序列时间线编辑（B1）：与项目数据同口径进历史快照，时间线操作可撤销。 */
+    sequence?: SequenceEdits;
 };
 
 // Stable empty reference array prevents `... || []` from invalidating CanvasNode's React.memo on every render.
@@ -272,6 +276,8 @@ function InfiniteCanvasPage() {
     const [showImageInfo, setShowImageInfo] = useState(false);
     // 节点标题常显开关（N5）：与 showImageInfo 同口径按项目持久化，默认关（维持悬停显示）。
     const [showNodeTitles, setShowNodeTitles] = useState(false);
+    // 成片序列时间线编辑（B1）：与 showNodeTitles 同口径按项目持久化并进历史快照，undefined = 未编辑。
+    const [sequence, setSequence] = useState<SequenceEdits | undefined>(undefined);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [projectLoaded, setProjectLoaded] = useState(false);
@@ -321,8 +327,9 @@ function InfiniteCanvasPage() {
             backgroundMode,
             showImageInfo,
             showNodeTitles,
+            sequence,
         }),
-        [activeChatId, backgroundMode, chatSessions, showImageInfo, showNodeTitles],
+        [activeChatId, backgroundMode, chatSessions, sequence, showImageInfo, showNodeTitles],
     );
 
     const cleanupCanvasFiles = useCallback(
@@ -370,6 +377,8 @@ function InfiniteCanvasPage() {
             setBackgroundMode(project.backgroundMode);
             setShowImageInfo(project.showImageInfo || false);
             setShowNodeTitles(project.showNodeTitles || false);
+            const restoredSequence = sanitizeSequenceEdits(project.sequence);
+            setSequence(restoredSequence);
             setViewport(project.viewport);
             historyRef.current = { past: [], future: [] };
             if (historyCommitTimerRef.current) {
@@ -384,6 +393,7 @@ function InfiniteCanvasPage() {
                 backgroundMode: project.backgroundMode,
                 showImageInfo: project.showImageInfo || false,
                 showNodeTitles: project.showNodeTitles || false,
+                sequence: restoredSequence,
             };
             setHistoryState({ canUndo: false, canRedo: false });
             setProjectLoaded(true);
@@ -419,7 +429,8 @@ function InfiniteCanvasPage() {
             previous.activeChatId === next.activeChatId &&
             previous.backgroundMode === next.backgroundMode &&
             previous.showImageInfo === next.showImageInfo &&
-            previous.showNodeTitles === next.showNodeTitles
+            previous.showNodeTitles === next.showNodeTitles &&
+            previous.sequence === next.sequence
         )
             return;
 
@@ -441,12 +452,12 @@ function InfiniteCanvasPage() {
                 historyCommitTimerRef.current = null;
             }
         };
-    }, [activeChatId, backgroundMode, chatSessions, connections, createHistoryEntry, nodes, projectLoaded, showImageInfo, showNodeTitles]);
+    }, [activeChatId, backgroundMode, chatSessions, connections, createHistoryEntry, nodes, projectLoaded, sequence, showImageInfo, showNodeTitles]);
 
     useEffect(() => {
         if (!projectLoaded || historyPausedRef.current) return;
-        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo, showNodeTitles });
-    }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, showNodeTitles, updateProject]);
+        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo, showNodeTitles, sequence });
+    }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, sequence, showImageInfo, showNodeTitles, updateProject]);
 
     useEffect(() => {
         if (!dialogNodeId) setNodeImageSettingsOpen(false);
@@ -1173,6 +1184,7 @@ function InfiniteCanvasPage() {
         setBackgroundMode(entry.backgroundMode);
         setShowImageInfo(entry.showImageInfo);
         setShowNodeTitles(entry.showNodeTitles);
+        setSequence(entry.sequence);
         setSelectedNodeIds(new Set());
         setSelectedConnectionId(null);
         setContextMenu(null);
@@ -3238,6 +3250,7 @@ function InfiniteCanvasPage() {
                 <StoryboardBoard nodes={nodes} onFocusNode={focusNode} style={{ top: 172 }} />
                 <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} style={{ top: 220 }} />
                 <ProjectHistoryPanel currentProject={currentProject ?? null} onRestoreSnapshot={(entry) => void handleRestoreSnapshot(entry)} onRestoreTrashProject={handleRestoreTrashProject} style={{ top: 268 }} />
+                <SequenceTimelinePanel nodes={nodes} edits={sequence} onEditsChange={setSequence} onFocusNode={focusNode} style={{ top: 316 }} />
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu

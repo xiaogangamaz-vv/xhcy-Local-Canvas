@@ -26,7 +26,7 @@ export type ConversationState = {
     error?: string;
 };
 type McpInventoryItem = { name: string; authStatus?: string };
-export const AGENT_PROTOCOL_VERSION = 6;
+export const AGENT_PROTOCOL_VERSION = 7;
 
 /** Codex 对话初始化看门狗时限：开始初始化后超过此时限仍未就绪，按失败收尾，避免面板无限等待（数值已在变更说明中告知用户）。 */
 export const CONVERSATION_PREPARE_TIMEOUT_MS = 60_000;
@@ -452,11 +452,12 @@ export class CanvasSession {
         const eventTurnId = String(data.turnId || data.turn_id || "");
         const currentScope = threadId === this.codexState.threadId && (!this.codexState.turnId || !eventTurnId || eventTurnId === this.codexState.turnId);
         if (this.codexState.busy && currentScope && replayKey) {
-            const item = recordValue(data.item);
-            const eventType = String(data.type || "");
-            if (type === "agent_event" && item.id && (eventType === "item.started" || eventType === "item.updated")) this.codexReplayActiveItems.add(replayKey);
-            if (type === "agent_event" && item.id && eventType === "item.completed") this.codexReplayActiveItems.delete(replayKey);
-            if (type === "agent_event" && (eventType === "turn.completed" || eventType === "error")) this.clearReplayActiveTurn(threadId, eventTurnId);
+            const event = recordValue(data.event);
+            const eventKind = String(event.t || "");
+            const itemId = String(event.id || recordValue(event.item).id || "");
+            if (type === "bot_event" && itemId && (eventKind === "tool_use" || eventKind === "tool_update" || eventKind === "delta" || (eventKind === "thinking" && event.done !== true))) this.codexReplayActiveItems.add(replayKey);
+            if (type === "bot_event" && itemId && (eventKind === "tool_result" || eventKind === "message" || (eventKind === "thinking" && event.done === true))) this.codexReplayActiveItems.delete(replayKey);
+            if (type === "bot_event" && (eventKind === "turn_completed" || eventKind === "error")) this.clearReplayActiveTurn(threadId, eventTurnId);
             const replayData = this.replaySnapshot(replayKey, data);
             this.codexReplayEvents.set(replayKey, { type, payload: { ...replayData, replayed: true } });
             while (this.codexReplayEvents.size > 240) {
@@ -468,17 +469,25 @@ export class CanvasSession {
         this.emitAll(type, data);
     }
 
-    /** 为断线重连保存完整的最新文本快照，实时连接仍只接收增量。 */
+    /** 为断线重连保存完整的最新文本快照，实时连接仍只接收增量（bot_event 信封版：正文/思考增量累计成 snapshot 全文，tool_update 的 item.delta 并进 item.text）。 */
     private replaySnapshot(replayKey: string, data: Record<string, unknown>) {
-        if (data.type !== "item.updated" && data.type !== "item.completed") return data;
-        const item = recordValue(data.item);
-        if (!item.id) return data;
-        const previous = recordValue(recordValue(this.codexReplayEvents.get(replayKey)?.payload).item);
-        const delta = String(item.delta || "");
-        if (!delta) return data;
-        const previousText = String(previous.text || "");
-        const { delta: _delta, ...snapshotItem } = item;
-        return { ...data, item: { ...previous, ...snapshotItem, text: `${previousText}${delta}` } };
+        const event = recordValue(data.event);
+        const kind = String(event.t || "");
+        const previous = recordValue(recordValue(this.codexReplayEvents.get(replayKey)?.payload).event);
+        if (kind === "delta" || kind === "thinking") {
+            if (event.snapshot === true) return data;
+            const accumulated = `${String(previous.text || "")}${String(event.text || "")}`;
+            return { ...data, event: { ...event, text: accumulated, snapshot: true } };
+        }
+        if (kind === "tool_update") {
+            const item = recordValue(event.item);
+            const delta = String(item.delta || "");
+            if (!delta) return data;
+            const previousItem = recordValue(previous.item);
+            const { delta: _delta, ...snapshotItem } = item;
+            return { ...data, event: { ...event, item: { ...previousItem, ...snapshotItem, text: `${String(previousItem.text || "")}${delta}` } } };
+        }
+        return data;
     }
 
     private clearReplayActiveTurn(threadId: string, turnId: string) {
@@ -685,14 +694,15 @@ function codexReplayKey(type: string, payload: Record<string, unknown>) {
         const messageId = String(message.itemId || message.id || "");
         return messageId ? `chat:${turnId}:${messageId}` : "";
     }
-    if (type === "agent_error") return `error:${turnId}`;
-    if (type !== "agent_event") return "";
-    const item = recordValue(payload.item);
-    if (item.id) return `item:${turnId}:${String(item.id)}`;
-    const eventType = String(payload.type || "");
-    if (eventType === "plan.updated") return `plan:${turnId}`;
-    if (eventType === "usage.updated") return `usage:${turnId}`;
-    if (eventType === "turn.completed" || eventType === "error") return `${eventType}:${turnId}`;
+    if (type !== "bot_event") return "";
+    const event = recordValue(payload.event);
+    const itemId = String(event.id || recordValue(event.item).id || "");
+    if (itemId) return `item:${turnId}:${itemId}`;
+    const kind = String(event.t || "");
+    if (kind === "plan") return `plan:${turnId}`;
+    if (kind === "usage") return `usage:${turnId}`;
+    if (kind === "turn_completed") return `turn.completed:${turnId}`;
+    if (kind === "error") return `error:${turnId}`;
     return "";
 }
 

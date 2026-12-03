@@ -27,6 +27,10 @@ export type AgentEventPayload = {
     plan?: unknown;
     usage?: Record<string, unknown>;
     duration_ms?: number;
+    /** server.request 事件的请求方法与参数/结果（面板当前不消费，仅保持协议还原无损）。 */
+    method?: string;
+    params?: unknown;
+    result?: unknown;
 };
 export type AgentEventItem = {
     id?: string;
@@ -623,4 +627,94 @@ function tr(key: string, options?: Record<string, unknown>) {
     const path = `agent.events.${key}`;
     const extraPath = `agent.eventExtra.${key}`;
     return i18n.t(i18n.exists(path) ? path : i18n.exists(extraPath) ? extraPath : `agent.eventMore.${key}`, options);
+}
+
+/* ================= F2 统一线缆协议（BotEvent） =================
+ * 与 canvas-agent/src/agent/host.ts 的 BotEvent / BotEventEnvelope 同一份契约（双份必对账：
+ * agent 侧 bot-events.test.ts 锁翻译表，这里 agent-event-formatters 的对应测试锁还原表）。
+ * 面板 SSE 只订阅 bot_event 一个通道；fromBotEventEnvelope 把信封还原成面板既有消费形状
+ * （AgentEventPayload / 错误 / 完成三类分发），handleAgentEvent 等既有逻辑不感知协议切换。 */
+
+export type BotEvent =
+    | { t: "thread_started" }
+    | { t: "turn_started" }
+    | { t: "delta"; id: string; text: string; snapshot?: boolean }
+    | { t: "message"; id: string; text: string }
+    | { t: "thinking"; id: string; text: string; done?: boolean; snapshot?: boolean }
+    | { t: "tool_use"; id: string; name: string; input?: unknown; itemType: string; item: AgentEventItem }
+    | { t: "tool_update"; item: AgentEventItem }
+    | { t: "tool_result"; id: string; is_error: boolean; text?: string; itemType: string; item: AgentEventItem }
+    | { t: "plan"; plan: unknown; explanation?: unknown; status?: string }
+    | { t: "usage"; usage: Record<string, unknown> }
+    | { t: "session"; resumeToken: string }
+    | { t: "error"; id?: string; message: string; code?: string; fatal?: boolean }
+    | { t: "turn_completed"; status?: string; error?: { message: string; code?: string }; duration_ms?: number }
+    | { t: "done"; code: number; usage?: Record<string, unknown> }
+    | { t: "server_request"; method: string; params?: unknown; result?: unknown }
+    | { t: "raw"; type: string; payload: unknown };
+
+export type BotEventEnvelope = {
+    v: number;
+    agent: string;
+    threadId?: string;
+    turnId?: string;
+    sourceClientId?: string;
+    replayed?: boolean;
+    event: BotEvent;
+};
+
+/** bot_event 的分发结果：event 走既有 handleAgentEvent；error 是回合级致命错误（原 agent_error 通道）；done 是回合进程收尾（原 agent_done 通道）；ignore 为面板不消费的种类（session/raw）。 */
+export type BotEventDispatch =
+    | { kind: "event"; payload: AgentEventPayload }
+    | { kind: "error"; payload: AgentEventPayload }
+    | { kind: "done"; agent?: string; code: number }
+    | { kind: "ignore" };
+
+/** 把统一协议信封还原为面板既有消费形状；作用域字段同时写 camel 与 snake 两份，与旧线缆形状一致（plan.updated 分支读 turn_id）。 */
+export function fromBotEventEnvelope(envelope: BotEventEnvelope | null | undefined): BotEventDispatch {
+    if (!envelope || !envelope.event || typeof envelope.event !== "object") return { kind: "ignore" };
+    const event = envelope.event;
+    const base: AgentEventPayload = {
+        agent: envelope.agent || undefined,
+        ...(envelope.threadId ? { threadId: envelope.threadId, thread_id: envelope.threadId } : {}),
+        ...(envelope.turnId ? { turnId: envelope.turnId, turn_id: envelope.turnId } : {}),
+        ...(envelope.sourceClientId ? { sourceClientId: envelope.sourceClientId } : {}),
+        ...(envelope.replayed ? { replayed: true } : {}),
+    };
+    switch (event.t) {
+        case "done":
+            return { kind: "done", agent: envelope.agent || undefined, code: typeof event.code === "number" ? event.code : 0 };
+        case "error": {
+            if (event.fatal) return { kind: "error", payload: { ...base, message: event.message, ...(event.code ? { code: event.code } : {}) } };
+            return { kind: "event", payload: { ...base, type: "item.completed", item: { id: event.id || "", type: "error", message: event.message } } };
+        }
+        case "thread_started":
+            return { kind: "event", payload: { ...base, type: "thread.started" } };
+        case "turn_started":
+            return { kind: "event", payload: { ...base, type: "turn.started" } };
+        case "turn_completed":
+            return { kind: "event", payload: { ...base, type: "turn.completed", ...(event.status ? { status: event.status } : {}), ...(event.error ? { error: event.error } : {}), ...(typeof event.duration_ms === "number" ? { duration_ms: event.duration_ms } : {}) } };
+        case "delta":
+            return { kind: "event", payload: { ...base, type: "item.updated", item: { id: event.id, type: "agent_message", ...(event.snapshot ? { text: event.text } : { delta: event.text }) } } };
+        case "message":
+            return { kind: "event", payload: { ...base, type: "item.completed", item: { id: event.id, type: "agent_message", text: event.text } } };
+        case "thinking": {
+            if (event.done) return { kind: "event", payload: { ...base, type: "item.completed", item: { id: event.id, type: "reasoning", summary: event.text, text: event.text } } };
+            return { kind: "event", payload: { ...base, type: "item.updated", item: { id: event.id, type: "reasoning", ...(event.snapshot ? { text: event.text } : { delta: event.text }) } } };
+        }
+        case "tool_use":
+            return { kind: "event", payload: { ...base, type: "item.started", item: event.item || { id: event.id, type: event.itemType, tool: event.name, arguments: event.input } } };
+        case "tool_update":
+            return { kind: "event", payload: { ...base, type: "item.updated", item: event.item } };
+        case "tool_result":
+            return { kind: "event", payload: { ...base, type: "item.completed", item: event.item || { id: event.id, type: event.itemType, ...(event.text !== undefined ? { result: event.text } : {}), ...(event.is_error ? { error: { message: event.text || "" } } : {}) } } };
+        case "plan":
+            return { kind: "event", payload: { ...base, type: "plan.updated", plan: event.plan, ...(event.explanation !== undefined ? { explanation: event.explanation } : {}), ...(event.status ? { status: event.status } : {}) } };
+        case "usage":
+            return { kind: "event", payload: { ...base, type: "usage.updated", usage: event.usage } };
+        case "server_request":
+            return { kind: "event", payload: { ...base, type: "server.request", method: event.method, ...(event.params !== undefined ? { params: event.params } : {}), ...(event.result !== undefined ? { result: event.result } : {}) } };
+        default:
+            return { kind: "ignore" };
+    }
 }

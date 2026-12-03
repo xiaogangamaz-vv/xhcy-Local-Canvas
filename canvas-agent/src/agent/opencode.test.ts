@@ -148,7 +148,7 @@ test("opencode 注册进宿主注册表且排在 qwen 之后；纯函数口径�
     assert.equal(getProvider("opencode"), opencodeProvider);
     const ids = listProviders().map((provider) => provider.id);
     assert.ok(ids.indexOf("opencode") > ids.indexOf("qwen"));
-    assert.deepEqual(opencodeProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null });
+    assert.deepEqual(opencodeProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } });
     assert.equal(opencodeGeneration("1.2.3"), 1);
     assert.equal(opencodeGeneration("2.0.0"), 2);
     assert.equal(opencodeGeneration(null), 1);

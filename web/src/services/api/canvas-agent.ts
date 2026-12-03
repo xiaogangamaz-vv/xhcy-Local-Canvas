@@ -89,21 +89,21 @@ export async function postNativeTurn(endpoint: string, token: string, input: Age
     await fetchAgentJson(endpoint, token, "/agent/native/turn", jsonPost(input));
 }
 
-/** 中断进行中的内置 Agent 回合，结束信号仍走 agent_error / agent_done 事件。 */
+/** 中断进行中的内置 Agent 回合，结束信号仍走 bot_event 的 error/done 事件。 */
 export async function interruptNativeTurn(endpoint: string, token: string, conversationId: string) {
     await fetchAgentJson(endpoint, token, "/agent/native/interrupt", jsonPost({ conversationId }));
 }
 
-/** kind 为内部标记："canvas-view" 表示面板自动截的画布视图截图（口径同 AgentNativeAttachment）。 */
-export type AgentClaudeAttachment = { name?: string; type?: string; dataUrl?: string; kind?: string };
-export type AgentClaudeTurnInput = { prompt: string; conversationId?: string; resumeToken?: string; model?: string; attachments?: AgentClaudeAttachment[] };
+/** kind 为内部标记："canvas-view" 表示面板自动截的画布视图截图（口径同 AgentNativeAttachment）；nodeId 标记该附件是某个画布节点的引用图（服务端据此只注记不重复落图）。 */
+export type AgentClaudeAttachment = { name?: string; type?: string; dataUrl?: string; kind?: string; nodeId?: string };
+export type AgentClaudeTurnInput = { prompt: string; conversationId?: string; resumeToken?: string; model?: string; clientId?: string; projectId?: string; attachments?: AgentClaudeAttachment[] };
 
 /** Claude Code 回合：只提交 prompt（会话/模型/附件可选），服务端按 conversationId 自动续接 Claude 会话，结果事件走现有 /events 通道（与内置同款契约）。 */
 export async function postClaudeTurn(endpoint: string, token: string, input: AgentClaudeTurnInput) {
     await fetchAgentJson(endpoint, token, "/agent/claude/turn", jsonPost(input));
 }
 
-/** 中断进行中的 Claude 回合（按会话 id 定位，不带时停当前回合），结束信号仍走 agent_error / agent_done 事件。 */
+/** 中断进行中的 Claude 回合（按会话 id 定位，不带时停当前回合），结束信号仍走 bot_event 的 error/done 事件。 */
 export async function interruptClaudeTurn(endpoint: string, token: string, conversationId?: string) {
     await fetchAgentJson(endpoint, token, "/agent/claude/interrupt", jsonPost({ conversationId }));
 }
@@ -119,7 +119,7 @@ export async function postProviderTurn(endpoint: string, token: string, input: A
     await fetchAgentJson(endpoint, token, "/agent/provider-turn", jsonPost(input));
 }
 
-/** 中断进行中的通用 provider 回合（按 providerId + 会话 id 定位），结束信号仍走 agent_error / agent_done 事件。 */
+/** 中断进行中的通用 provider 回合（按 providerId + 会话 id 定位），结束信号仍走 bot_event 的 error/done 事件。 */
 export async function interruptProviderTurn(endpoint: string, token: string, input: { providerId: string; conversationId?: string }) {
     await fetchAgentJson(endpoint, token, "/agent/provider-interrupt", jsonPost(input));
 }

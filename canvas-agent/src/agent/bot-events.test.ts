@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { botEventEnvelope, isLegacyTurnEventType, translateLegacyTurnEvent } from "./bot-events.js";
+
+test("只有三种回合方言类型需要翻译", () => {
+    assert.equal(isLegacyTurnEventType("agent_event"), true);
+    assert.equal(isLegacyTurnEventType("agent_error"), true);
+    assert.equal(isLegacyTurnEventType("agent_done"), true);
+    assert.equal(isLegacyTurnEventType("chat_message"), false);
+    assert.equal(isLegacyTurnEventType("codex_approval"), false);
+    assert.equal(translateLegacyTurnEvent("chat_message", { text: "x" }), null);
+});
+
+test("agent_error 翻译为 fatal 错误事件，合法错误码保留、非法错误码丢弃", () => {
+    assert.deepEqual(translateLegacyTurnEvent("agent_error", { message: "上游超时", code: "UPSTREAM_TIMEOUT" }), { t: "error", message: "上游超时", code: "UPSTREAM_TIMEOUT", fatal: true });
+    assert.deepEqual(translateLegacyTurnEvent("agent_error", { message: "未知错误", code: "NOT_A_CODE" }), { t: "error", message: "未知错误", fatal: true });
+});
+
+test("agent_done 翻译为 done 事件，带退出码与用量", () => {
+    assert.deepEqual(translateLegacyTurnEvent("agent_done", { code: 1, usage: { input_tokens: 3 } }), { t: "done", code: 1, usage: { input_tokens: 3 } });
+    assert.deepEqual(translateLegacyTurnEvent("agent_done", {}), { t: "done", code: 0 });
+});
+
+test("回合生命周期与计划/用量/服务端请求事件逐项映射", () => {
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "thread.started" }), { t: "thread_started" });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "turn.started" }), { t: "turn_started" });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "turn.completed", status: "failed", error: { message: "炸了", code: "UPSTREAM_ERROR" }, duration_ms: 42 }), { t: "turn_completed", status: "failed", error: { message: "炸了", code: "UPSTREAM_ERROR" }, duration_ms: 42 });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "turn.completed", error: "字符串错误" }), { t: "turn_completed", error: { message: "字符串错误" } });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "plan.updated", plan: [{ step: "一", status: "pending" }], explanation: "说明" }), { t: "plan", plan: [{ step: "一", status: "pending" }], explanation: "说明" });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "usage.updated", usage: { input_tokens: 10, output_tokens: 2 } }), { t: "usage", usage: { input_tokens: 10, output_tokens: 2 } });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "server.request", method: "item/tool/requestUserInput", params: { a: 1 }, result: { b: 2 } }), { t: "server_request", method: "item/tool/requestUserInput", params: { a: 1 }, result: { b: 2 } });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "error", error: { message: "事件级错误", code: "INTERNAL" } }), { t: "error", message: "事件级错误", code: "INTERNAL", fatal: true });
+});
+
+test("正文与思考：真增量不带 snapshot、全文更新带 snapshot、定稿分开", () => {
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.updated", item: { id: "m1", type: "agent_message", delta: "增" } }), { t: "delta", id: "m1", text: "增" });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.updated", item: { id: "m1", type: "agent_message", text: "全文" } }), { t: "delta", id: "m1", text: "全文", snapshot: true });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.completed", item: { id: "m1", type: "agent_message", text: "定稿" } }), { t: "message", id: "m1", text: "定稿" });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.updated", item: { id: "r1", type: "reasoning", delta: "想" } }), { t: "thinking", id: "r1", text: "想" });
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.completed", item: { id: "r1", type: "reasoning", summary: "想完了" } }), { t: "thinking", id: "r1", text: "想完了", done: true });
+});
+
+test("工具与活动类 item：原始形状整份保留在 item 里，归一字段只是便利视图", () => {
+    const started = { id: "t1", type: "mcp_tool_call", tool: "canvas_get_state", arguments: { depth: 1 } };
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.started", item: started }), { t: "tool_use", id: "t1", name: "canvas_get_state", input: { depth: 1 }, itemType: "mcp_tool_call", item: started });
+    const updated = { id: "c1", type: "command_execution", delta: "输出" };
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.updated", item: updated }), { t: "tool_update", item: updated });
+    const completed = { id: "t1", type: "mcp_tool_call", result: "结果文本" };
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.completed", item: completed }), { t: "tool_result", id: "t1", is_error: false, text: "结果文本", itemType: "mcp_tool_call", item: completed });
+    const failed = { id: "t2", type: "mcp_tool_call", error: { message: "工具失败" } };
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.completed", item: failed }), { t: "tool_result", id: "t2", is_error: true, itemType: "mcp_tool_call", item: failed });
+    // Codex 富事件（生图）走 tool_result，item 原样保留供面板导入图片。
+    const image = { id: "img1", type: "image_generation", savedPath: "D:/a.png" };
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.completed", item: image }), { t: "tool_result", id: "img1", is_error: false, itemType: "image_generation", item: image });
+    // item 级错误不是回合级 fatal。
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "item.completed", item: { id: "e1", type: "error", message: "条目错误" } }), { t: "error", id: "e1", message: "条目错误" });
+});
+
+test("认不出的方言进 raw 兜底不丢弃；信封装入作用域字段", () => {
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "future.thing", extra: 1 }), { t: "raw", type: "future.thing", payload: { type: "future.thing", extra: 1 } });
+    const envelope = botEventEnvelope("agent_event", { agent: "claude", thread_id: "th-1", turnId: "tu-1", sourceClientId: "web-1", type: "turn.started" });
+    assert.deepEqual(envelope, { v: 1, agent: "claude", threadId: "th-1", turnId: "tu-1", sourceClientId: "web-1", event: { t: "turn_started" } });
+    assert.equal(botEventEnvelope("chat_message", { text: "x" }), null);
+});

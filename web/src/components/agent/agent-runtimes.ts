@@ -68,3 +68,25 @@ export function writeProviderConversationId(providerId: string, conversationId: 
         // 持久化失败不拦发送：面板内的指针缓存仍保持一致，只是刷新后接不回这条会话。
     }
 }
+
+/** 通用 provider 的模型选择键：每个 provider 一份，空串 = 用该 provider 的默认模型（不下发 model 字段）。 */
+export function providerModelStorageKey(providerId: string): string {
+    return `canvas-agent-provider-${providerId}-model`;
+}
+
+export function readProviderModel(providerId: string): string {
+    try {
+        return localStorage.getItem(providerModelStorageKey(providerId)) || "";
+    } catch {
+        return "";
+    }
+}
+
+export function writeProviderModel(providerId: string, model: string): void {
+    try {
+        if (model) localStorage.setItem(providerModelStorageKey(providerId), model);
+        else localStorage.removeItem(providerModelStorageKey(providerId));
+    } catch {
+        // 持久化失败不拦发送：本次选择仍随回合下发，只是刷新后回到默认。
+    }
+}

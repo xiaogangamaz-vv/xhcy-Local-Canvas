@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { localForageStorage, onStorageWriteResult } from "@/lib/localforage-storage";
 import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
+import { sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
 
@@ -21,6 +22,8 @@ export type CanvasProject = {
     showImageInfo: boolean;
     /** 节点标题常显开关（N5）：与 showImageInfo 同口径按项目持久化，缺省/旧数据为 false（维持悬停显示）。 */
     showNodeTitles?: boolean;
+    /** 成片序列的时间线编辑（B1）：只有顺序/时长覆盖/停用/转场，镜头成员与产物引用不落盘、由 sequence-model 按分镜镜像现算；缺省/旧数据为未编辑。 */
+    sequence?: SequenceEdits;
     viewport: ViewportTransform;
 };
 
@@ -41,7 +44,7 @@ type CanvasStore = {
     renameProject: (id: string, title: string) => void;
     deleteProjects: (ids: string[]) => void;
     replaceProjects: (projects: CanvasProject[], deletedProjects?: CanvasDeletedProject[]) => void;
-    updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo" | "showNodeTitles" | "viewport">>) => void;
+    updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo" | "showNodeTitles" | "sequence" | "viewport">>) => void;
 };
 
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
@@ -155,6 +158,7 @@ export const useCanvasStore = create<CanvasStore>()(
                     backgroundMode: clean.backgroundMode || "lines",
                     showImageInfo: clean.showImageInfo || false,
                     showNodeTitles: clean.showNodeTitles || false,
+                    sequence: sanitizeSequenceEdits(clean.sequence),
                     viewport: clean.viewport || initialViewport,
                 };
                 set((state) => ({ projects: [project, ...state.projects] }));

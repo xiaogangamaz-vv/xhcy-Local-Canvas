@@ -146,7 +146,7 @@ test("antigravity 注册进宿主注册表且排在 hermes 之后；纯函数口
     assert.equal(getProvider("antigravity"), antigravityProvider);
     const ids = listProviders().map((provider) => provider.id);
     assert.ok(ids.indexOf("antigravity") > ids.indexOf("hermes"));
-    assert.deepEqual(antigravityProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null });
+    assert.deepEqual(antigravityProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } });
     assert.ok(resolveAntigravityCommand().argv?.[0].endsWith("agy"));
     assert.deepEqual(antigravityModelOptionsFrom({ availableModels: [{ modelId: "a:b", name: "AB" }, { modelId: "", name: "x" }] }), [{ value: "a:b", label: "AB" }]);
     assert.deepEqual(antigravityModelOptionsFrom(null), []);

@@ -1,0 +1,198 @@
+import { useCallback, useEffect, useState } from "react";
+import { App, Button, Input, Popconfirm, Select } from "antd";
+import { Check, Pencil, Plus, Trash2, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import { audioVoiceLabel } from "@/lib/audio-generation";
+import type { CanvasTheme } from "@/lib/canvas-theme";
+import {
+    createVoicePreset,
+    loadVoiceLibrary,
+    removeVoicePreset,
+    saveVoiceLibrary,
+    updateVoicePreset,
+    voicePresetConfig,
+    type VoiceLibraryLoad,
+    type VoicePreset,
+    type VoicePresetConfig,
+} from "@/lib/canvas/voice-library";
+
+/**
+ * 音色库的读写 hook：加载一次、变更即落盘（损坏态只读、绝不覆盖原文，与主体库同一纪律）。
+ * 预设条与配音弹窗共用这一个状态源，避免两处列表各自漂移。
+ */
+export function useVoiceLibrary() {
+    const { message } = App.useApp();
+    const { t } = useTranslation();
+    const [state, setState] = useState<VoiceLibraryLoad>({ presets: [], corrupt: false });
+    const [loaded, setLoaded] = useState(false);
+
+    useEffect(() => {
+        let live = true;
+        void loadVoiceLibrary().then((next) => {
+            if (!live) return;
+            setState(next);
+            setLoaded(true);
+        });
+        return () => {
+            live = false;
+        };
+    }, []);
+
+    const commit = useCallback(
+        (next: VoicePreset[]) => {
+            setState((current) => ({ ...current, presets: next }));
+            void saveVoiceLibrary(next).catch(() => message.error(t("settingsPanels.audio.presets.saveFailed")));
+        },
+        [message, t],
+    );
+
+    const create = useCallback(
+        (input: Parameters<typeof createVoicePreset>[0]) => {
+            if (state.corrupt) return null;
+            const preset = createVoicePreset(input);
+            commit([preset, ...state.presets]);
+            return preset;
+        },
+        [commit, state.corrupt, state.presets],
+    );
+
+    const update = useCallback(
+        (id: string, patch: Partial<Omit<VoicePreset, "id" | "createdAt">>) => {
+            if (state.corrupt) return;
+            const next = updateVoicePreset(state.presets, id, patch);
+            if (next !== state.presets) commit(next);
+        },
+        [commit, state.corrupt, state.presets],
+    );
+
+    const remove = useCallback(
+        (id: string) => {
+            if (state.corrupt) return;
+            const next = removeVoicePreset(state.presets, id);
+            if (next !== state.presets) commit(next);
+        },
+        [commit, state.corrupt, state.presets],
+    );
+
+    return { presets: state.presets, corrupt: state.corrupt, loaded, create, update, remove };
+}
+
+export type VoiceLibraryApi = ReturnType<typeof useVoiceLibrary>;
+
+type VoicePresetBarProps = {
+    theme: CanvasTheme;
+    library: VoiceLibraryApi;
+    /** 当前参数组（「存为预设」时取这组值落库）。 */
+    current: VoicePresetConfig;
+    /** 选中预设时把参数组交给宿主应用（宿主决定 model 是否跟随）。 */
+    onApply: (config: VoicePresetConfig, preset: VoicePreset) => void;
+};
+
+/**
+ * 音色预设条：选预设即应用、当前参数可存为新预设、管理态可改名/删除。
+ * 挂在音频设置面板与配音弹窗两处，宿主不同、库是同一份。
+ */
+export function VoicePresetBar({ theme, library, current, onApply }: VoicePresetBarProps) {
+    const { t } = useTranslation();
+    const { message } = App.useApp();
+    const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
+    const [saving, setSaving] = useState(false);
+    const [draftName, setDraftName] = useState("");
+    const [managing, setManaging] = useState(false);
+    const [renamingId, setRenamingId] = useState<string | null>(null);
+    const [renameText, setRenameText] = useState("");
+    const muted = theme.node.muted;
+
+    const applyPreset = (id: string) => {
+        const preset = library.presets.find((item) => item.id === id);
+        if (!preset) return;
+        setSelectedId(id);
+        onApply(voicePresetConfig(preset), preset);
+    };
+
+    const saveCurrent = () => {
+        const name = draftName.trim();
+        if (!name) return;
+        const preset = library.create({ name, model: current.model, voice: current.audioVoice, format: current.audioFormat, speed: current.audioSpeed, instructions: current.audioInstructions });
+        if (preset) {
+            setSelectedId(preset.id);
+            setSaving(false);
+            setDraftName("");
+            message.success(t("settingsPanels.audio.presets.saved"));
+        }
+    };
+
+    return (
+        <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+                <div className="text-xs font-medium" style={{ color: muted }}>
+                    {t("settingsPanels.audio.presets.title")}
+                </div>
+                <div className="flex items-center gap-1">
+                    <Button type="text" size="small" icon={<Plus className="size-3.5" />} disabled={library.corrupt} onClick={() => setSaving((value) => !value)}>
+                        {t("settingsPanels.audio.presets.saveAs")}
+                    </Button>
+                    <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => setManaging((value) => !value)}>
+                        {t("settingsPanels.audio.presets.manage")}
+                    </Button>
+                </div>
+            </div>
+            <Select
+                className="w-full"
+                value={selectedId}
+                placeholder={t("settingsPanels.audio.presets.selectPlaceholder")}
+                options={library.presets.map((preset) => ({ value: preset.id, label: `${preset.name} · ${audioVoiceLabel(preset.voice)}` }))}
+                onChange={applyPreset}
+                allowClear
+                onClear={() => setSelectedId(undefined)}
+                notFoundContent={t("settingsPanels.audio.presets.empty")}
+            />
+            {saving ? (
+                <div className="flex items-center gap-2">
+                    <Input value={draftName} placeholder={t("settingsPanels.audio.presets.namePlaceholder")} onChange={(event) => setDraftName(event.target.value)} onPressEnter={saveCurrent} autoFocus />
+                    <Button type="primary" size="small" icon={<Check className="size-3.5" />} disabled={!draftName.trim()} onClick={saveCurrent}>
+                        {t("settingsPanels.audio.presets.save")}
+                    </Button>
+                    <Button size="small" icon={<X className="size-3.5" />} onClick={() => setSaving(false)} />
+                </div>
+            ) : null}
+            {managing ? (
+                <div className="space-y-1.5">
+                    {library.presets.length ? (
+                        library.presets.map((preset) => (
+                            <div key={preset.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5" style={{ background: theme.node.fill }}>
+                                {renamingId === preset.id ? (
+                                    <>
+                                        <Input size="small" value={renameText} onChange={(event) => setRenameText(event.target.value)} autoFocus onPressEnter={() => { if (renameText.trim()) library.update(preset.id, { name: renameText.trim() }); setRenamingId(null); }} />
+                                        <Button type="text" size="small" icon={<Check className="size-3.5" />} onClick={() => { if (renameText.trim()) library.update(preset.id, { name: renameText.trim() }); setRenamingId(null); }} />
+                                        <Button type="text" size="small" icon={<X className="size-3.5" />} onClick={() => setRenamingId(null)} />
+                                    </>
+                                ) : (
+                                    <>
+                                        <span className="min-w-0 flex-1 truncate text-sm">{preset.name}</span>
+                                        <span className="shrink-0 text-xs" style={{ color: muted }}>
+                                            {audioVoiceLabel(preset.voice)} · {preset.model || t("settingsPanels.audio.presets.modelCurrent")}
+                                        </span>
+                                        <Button type="text" size="small" icon={<Pencil className="size-3.5" />} disabled={library.corrupt} onClick={() => { setRenamingId(preset.id); setRenameText(preset.name); }} />
+                                        <Popconfirm title={t("settingsPanels.audio.presets.deleteConfirm")} onConfirm={() => library.remove(preset.id)} okText={t("settingsPanels.audio.presets.delete")} cancelText={t("canvas.dubbing.close")}>
+                                            <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} disabled={library.corrupt} />
+                                        </Popconfirm>
+                                    </>
+                                )}
+                            </div>
+                        ))
+                    ) : (
+                        <div className="text-xs" style={{ color: muted }}>{t("settingsPanels.audio.presets.empty")}</div>
+                    )}
+                </div>
+            ) : null}
+            {library.corrupt ? (
+                <div className="text-xs" style={{ color: theme.error.strong }}>{t("settingsPanels.audio.presets.corrupt")}</div>
+            ) : null}
+            <div className="text-xs leading-5" style={{ color: muted }}>
+                {t("settingsPanels.audio.presets.hint")}
+            </div>
+        </div>
+    );
+}

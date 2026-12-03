@@ -16,8 +16,10 @@ export const qwenDescriptor: AgentProviderDescriptor = {
     label: "Qwen Code",
     probe: () => probeQwen(),
     // 会话在 Qwen 侧以 session_id 持久化（stateful）；上游不支持附件（attachments=false）；上下文上限随所选模型变化，不在此固定。
-    capabilities: () => ({ stateful: true, tools: "mcp", attachments: false, contextWindow: null }),
+    // F4：附件通道都没有，截图回读随之不可用；项目记忆注入与附件预落未接入，如实报全不支持。
+    capabilities: () => ({ stateful: true, tools: "mcp", attachments: false, contextWindow: null, context: { projectMemory: false, screenshot: false, attachmentPreland: false } }),
     listModels: async () => readQwenModelIds(),
+    modelsSource: "config",
 };
 
 /** Qwen Code 运行时：回合执行走系统 qwen CLI 子进程，事件归一成与内置 Agent 同形的 item 事件。 */

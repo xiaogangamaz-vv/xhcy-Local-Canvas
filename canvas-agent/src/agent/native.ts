@@ -425,7 +425,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             messages.push({ role: "system", content: `以下是本会话早期对话的结构化摘要（原文已压缩；摘要中的编号、节点与任务标识必须逐字沿用，不要臆造摘要之外的早期细节）：\n\n${summaryText}` });
         }
         // 项目记忆开局注入：本轮带了画布项目 id 且该项目有有效条目时，把项目级长期事实编译成一节系统提示；
-        // 没有 projectId 或没有条目时不注入，行为与此前完全一致。Codex 路径不走这里，不受影响。
+        // 没有 projectId 或没有条目时不注入，行为与此前完全一致。F4 起 Codex/Claude 各自在自己的组装通道注入同一份项目记忆（codex.ts 前缀注入 / claude.ts --append-system-prompt），不走这里。
         const projectId = String(options.projectId || "").trim();
         if (projectId) {
             const section = buildProjectMemoryInjection(deps.projectMemoryStore ?? getDefaultProjectMemoryStore(), projectId);

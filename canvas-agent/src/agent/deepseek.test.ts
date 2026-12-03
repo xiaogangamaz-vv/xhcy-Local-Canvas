@@ -141,7 +141,7 @@ test("deepseek 注册进宿主注册表且排在 codebuddy 之后；纯函数口
     const ids = listProviders().map((provider) => provider.id);
     assert.ok(ids.indexOf("deepseek") > ids.indexOf("codebuddy"));
     assert.ok(ids.indexOf("codebuddy") > ids.indexOf("opencode"));
-    assert.deepEqual(deepseekProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null });
+    assert.deepEqual(deepseekProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } });
     assert.ok(resolveDshCommand().argv?.[0].endsWith("dsh"));
     assert.equal(DSH_PROFILE_NAME, "xhcy-canvas-acp");
     assert.deepEqual(parseModelValue('["deepseek","deepseek-chat"]'), ["deepseek", "deepseek-chat"]);

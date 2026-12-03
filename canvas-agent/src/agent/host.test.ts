@@ -90,7 +90,7 @@ test("registry holds native, codex, claude and qwen in order, and descriptors ke
     // 与 /agent/diagnostics 相同的投影方式：{id,label,status,capabilities}，形状不许变。
     const projected = await Promise.all(descriptors.map(async (descriptor) => ({ id: descriptor.id, label: descriptor.label, status: await descriptor.probe(), capabilities: descriptor.capabilities() })));
     assert.equal(projected[0].status.available, true);
-    assert.deepEqual(projected[0].capabilities, { stateful: true, tools: "mcp", attachments: true, contextWindow: null });
+    assert.deepEqual(projected[0].capabilities, { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: true, screenshot: true, attachmentPreland: true } });
     assert.equal(typeof projected[1].status.available, "boolean");
     assert.equal(typeof descriptors[0].send, "function");
     assert.equal(typeof descriptors[0].stop, "function");

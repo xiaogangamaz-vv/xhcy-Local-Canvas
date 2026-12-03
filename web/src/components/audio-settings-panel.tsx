@@ -2,6 +2,7 @@ import { type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
+import { useVoiceLibrary, VoicePresetBar } from "@/components/canvas/voice-preset-bar";
 import { audioFormatOptions, audioSpeedLabel, audioVoiceOptions, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import type { AiConfig } from "@/stores/use-config-store";
@@ -15,11 +16,14 @@ type AudioSettingsPanelProps = {
     onConfigChange: (key: AudioSettingKey, value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
+    /** 配音弹窗自带预设条（且要用同一份库状态做预设溯源），在那里关掉内嵌的这一份。 */
+    showPresets?: boolean;
     className?: string;
 };
 
-export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: AudioSettingsPanelProps) {
+export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = true, showPresets = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: AudioSettingsPanelProps) {
     const { t } = useTranslation();
+    const voiceLibrary = useVoiceLibrary();
     const voice = normalizeAudioVoiceValue(config.audioVoice);
     const format = normalizeAudioFormatValue(config.audioFormat);
     const speed = normalizeAudioSpeedValue(config.audioSpeed);
@@ -28,6 +32,21 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.audio.title")}</div> : null}
+                {/* 音色预设（E1 音色库）：在本面板里应用预设只落声音/格式/语速/指令四项——
+                    模型不在音频设置面板的职责内（预设里存的模型只在配音弹窗里跟随）。 */}
+                {showPresets ? (
+                <VoicePresetBar
+                    theme={theme}
+                    library={voiceLibrary}
+                    current={{ model: "", audioVoice: voice, audioFormat: format, audioSpeed: speed, audioInstructions: config.audioInstructions || "" }}
+                    onApply={(presetConfig) => {
+                        onConfigChange("audioVoice", presetConfig.audioVoice);
+                        onConfigChange("audioFormat", presetConfig.audioFormat);
+                        onConfigChange("audioSpeed", presetConfig.audioSpeed);
+                        onConfigChange("audioInstructions", presetConfig.audioInstructions);
+                    }}
+                />
+                ) : null}
                 <SettingGroup title={t("settingsPanels.audio.voice")} color={theme.node.muted}>
                     <div className="grid grid-cols-3 gap-2.5">
                         {audioVoiceOptions.map((item) => (

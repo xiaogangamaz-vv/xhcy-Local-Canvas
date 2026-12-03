@@ -106,6 +106,16 @@ export type CanvasNodeMetadata = {
     // 结果节点面上出「输入已变」徽标。老节点没有这两个字段，不显示徽标（不误报）。见 lib/canvas/input-fingerprint。
     inputFingerprint?: string;
     inputOwnerId?: string;
+    // 配音留痕（E1）：逐句配音生成的音频节点记下它对应的分镜镜头——shotId 是分镜镜像里
+    // 镜头的稳定 id（storyboard-mirror 的 shot.id），shotNo 是镜号（镜像缺 id 时的兜底定位），
+    // speaker 是该句说话人。B1 序列模型的音轨按 shotId 反查音频节点认领配音；镜像侧暂不
+    // 回写 audioNodeId（镜像类型未声明该字段），关联方向只有音频 → 镜头这一条。
+    shotId?: string;
+    shotNo?: number;
+    speaker?: string;
+    // 产出该音频时用的音色预设（voice-library 的预设 id 与名称快照）；手工参数生成时不记。
+    voicePresetId?: string;
+    voicePresetName?: string;
     groupId?: string;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
     // 用户手动标记：locked 后 Agent 的写改类操作会被拒绝（用户本人仍可编辑）；finalized 表示已定稿，Agent 删除/覆盖前需强确认。

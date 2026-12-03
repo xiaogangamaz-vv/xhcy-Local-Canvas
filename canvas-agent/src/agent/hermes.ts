@@ -23,11 +23,10 @@ import type { TurnRequest } from "./host.js";
  * -R 反向隧道（ExitOnForwardFailure），远程以 `sh -lc 'exec hermes … acp'` 启动；隧道与远程
  * 进程就是 ACP 传输进程本身，回合结束/停止时基类拆传输即拆隧道杀进程，生命周期天然绑定。
  * 与上游的架构差异：上游的 MCP 是 HTTP 端点，隧道转发该端点端口、session/new 传 http 型
- * mcpServers；我们的 MCP 只有 stdio 形态，本地模式按 OpenCode 先例传 stdio 型 mcpServers，
- * 远程模式照上游传 http 型（端点取 Canvas Agent 的 HTTP 基础地址 config.url，隧道转发其端口），
- * 但本机 HTTP 基础地址提供的是 /api/tools 工具转发接口、不是 MCP-over-HTTP 协议端点，
- * 远程 Hermes 的工具接入还差一座 MCP-HTTP 桥——远程模式的进程/隧道结构与失败如实回错已齐，
- * 工具面在远程模式下暂不完整，此点不掩盖。
+ * mcpServers；我们的本地模式按 OpenCode 先例传 stdio 型 mcpServers，远程模式照上游传 http 型。
+ * F5 起本机 HTTP 服务带标准 MCP-over-HTTP 桥（server/mcp-http.ts，路由 /mcp，在 token 中间件
+ * 之后）：远程端点 = config.url + /mcp（隧道改写 host/端口、保留路径），请求头带既有的
+ * x-canvas-agent-token——远程回合经 ssh -R 反向隧道回连本机桥，工具面与本地 stdio 同集同口径。
  */
 
 const MCP_SERVER_NAME = "xhcy-canvas";
@@ -125,7 +124,7 @@ export function randomHermesTunnelPort(): number {
     return Math.floor(low + Math.random() * (high - low + 1));
 }
 
-type HermesDeps = { settings?: () => HermesSettings; mcpEndpoint?: () => string; tunnelPort?: () => number };
+type HermesDeps = { settings?: () => HermesSettings; mcpEndpoint?: () => string; tunnelPort?: () => number; token?: () => string };
 
 /** Hermes 运行时：ACP 子进程（本地 hermes 或 ssh 远程）+ 上述变体钩子；回合执行与事件归一全在 AcpProviderBase。 */
 export class HermesProvider extends AcpProviderBase {
@@ -142,8 +141,16 @@ export class HermesProvider extends AcpProviderBase {
         return this.deps.settings ? this.deps.settings() : hermesSettingsFrom(loadConfig());
     }
 
+    /** 远程模式的 MCP 端点：默认取本机 Canvas Agent 的 /mcp 桥地址（F5）；隧道改写时保留 /mcp 路径。 */
     private mcpEndpoint(): string {
-        return this.deps.mcpEndpoint ? this.deps.mcpEndpoint() : loadConfig().url || "";
+        if (this.deps.mcpEndpoint) return this.deps.mcpEndpoint();
+        const base = (loadConfig().url || "").replace(/\/$/, "");
+        return base ? `${base}/mcp` : "";
+    }
+
+    /** 远程 MCP 请求头里的连接 token（与 /api/tools 同一套 x-canvas-agent-token 鉴权）。 */
+    private mcpToken(): string {
+        return this.deps.token ? this.deps.token() : loadConfig().token || "";
     }
 
     protected override resolveCommand(): AcpCommandResolution {
@@ -174,7 +181,8 @@ export class HermesProvider extends AcpProviderBase {
         }
         const port = this.deps.tunnelPort ? this.deps.tunnelPort() : randomHermesTunnelPort();
         const { forward, url } = hermesTunnel(this.mcpEndpoint(), port);
-        const mcpServers: unknown[] = url ? [{ type: "http", name: MCP_SERVER_NAME, url, headers: [] }] : [];
+        const token = this.mcpToken();
+        const mcpServers: unknown[] = url ? [{ type: "http", name: MCP_SERVER_NAME, url, headers: token ? [{ name: "x-canvas-agent-token", value: token }] : [] }] : [];
         this.lastMcpServers = mcpServers;
         this.lastSessionCwd = ".";
         return {

@@ -4,8 +4,28 @@ import type { AgentAttachment, AgentEmit, AgentPermissionMode } from "./types.js
 /** 运行时探测结果：探不到的字段填 null，不猜测。 */
 export type AgentProviderStatus = { available: boolean; version: string | null; loggedIn: boolean | null; detail?: string };
 
-/** 运行时能力声明：contextWindow 为 null 表示由模型/面板侧决定，运行时本身不固定。 */
-export type AgentProviderCapabilities = { stateful: boolean; tools: string; attachments: boolean; contextWindow: number | null };
+/**
+ * 运行时能力声明：contextWindow 为 null 表示由模型/面板侧决定，运行时本身不固定。
+ * context 是 F4 上下文对齐的支持度声明（项目记忆注入 / 每轮画布截图回读 / 上传附件预落画布）：
+ * 可选字段，老 provider 未声明时消费者按「三项都不支持」处理；声明了就必须与实际组装路径一致，不许虚报。
+ */
+export type AgentProviderCapabilities = {
+    stateful: boolean;
+    tools: string;
+    attachments: boolean;
+    contextWindow: number | null;
+    context?: { projectMemory: boolean; screenshot: boolean; attachmentPreland: boolean };
+};
+
+/**
+ * 模型清单来源契约（F3）：diagnostics 与面板据此如实呈现清单的可信度，不许把编造的清单混进真清单。
+ * - probe：向运行时实探得到的真实清单（如 Codex app-server 的 model/list）；
+ * - static：运行时官方别名等写死清单（如 Claude 的 sonnet/opus/haiku 别名，与 ComfyReel 同口径）；
+ * - config：读运行时自己的配置文件/配置目录得到的清单（如 Qwen 的 ~/.qwen/settings.json、Pi 的模型配置）；
+ * - session：只有打开过一次会话后才从会话响应里拿到的目录（如 ACP 家的 models.availableModels），首回合前为空；
+ * - none：运行时本身没有清单（如 native，模型由面板的站点渠道配置维护）。
+ */
+export type AgentModelsSource = "probe" | "static" | "config" | "session" | "none";
 
 /** 宿主运行时只读描述符：承载探测、能力与模型列表，供诊断接口与面板自检统一读取。 */
 export type AgentProviderDescriptor = {
@@ -14,6 +34,8 @@ export type AgentProviderDescriptor = {
     probe: () => Promise<AgentProviderStatus>;
     capabilities: () => AgentProviderCapabilities;
     listModels: () => Promise<string[]>;
+    /** 模型清单来源（见 AgentModelsSource）；未声明时消费者按 "none" 处理。 */
+    modelsSource?: AgentModelsSource;
 };
 
 /** 一轮对话的 token 用量（宿主层归一字段；cache/reasoning 只有上游报告时才出现）。 */
@@ -102,18 +124,63 @@ export type TurnResult = {
 };
 
 /**
- * 宿主层归一事件词汇（对齐 ComfyReel agentkit 的 BotEvent）：这是类型层契约，供后续把各运行时方言
- * 收编成统一事件流时使用；本批次线上协议仍是既有 agent_event 方言，provider 内部按各自方言直通面板。
+ * 宿主层归一事件词汇（BotEvent，F2 定版的线上协议）：所有 provider 的回合事件在宿主边界统一收敛为
+ * 这一种事件集，经 SSE 的单一 `bot_event` 通道下发（信封见 BotEventEnvelope），面板只消费这一种协议。
+ * provider 内部仍可按各自方言 emit，方言在宿主边界由 bot-events.ts 的翻译层收敛，不许越过边界。
+ * 事件集在原类型契约（delta/thinking/tool_use/tool_result/session/usage/error）之上补齐面板既有
+ * 消费面所需的回合生命周期与长尾项：message（正文定稿）、tool_update（非正文/思考类 item 的增量）、
+ * plan（计划更新）、turn_started/turn_completed/done（回合起止与通道收尾）、server_request（Codex
+ * 服务端请求的留痕事件）、raw（未识别方言的无损兜底，消费者默认忽略，只进日志）。
  */
 export type BotEvent =
-    | { t: "delta"; text: string }
-    | { t: "thinking"; text: string }
-    | { t: "tool_use"; id: string; name: string; input: unknown }
-    | { t: "tool_result"; id: string; is_error: boolean; text?: string }
+    /** 线程已创建（Codex thread/started）。 */
+    | { t: "thread_started" }
+    /** 回合已开始（作用域在信封的 threadId/turnId 上）。 */
+    | { t: "turn_started" }
+    /** 正文增量：id 是正文 item 的 id；text 是本次增量（replay 快照时为累计全文并带 snapshot 标记）。 */
+    | { t: "delta"; id: string; text: string; snapshot?: boolean }
+    /** 正文定稿：该 item 的最终全文。 */
+    | { t: "message"; id: string; text: string }
+    /** 思考：done 缺省/假为增量（text 为增量，snapshot 为真时 text 是全文更新），done 为真时 text 是该思考 item 的定稿摘要。 */
+    | { t: "thinking"; id: string; text: string; done?: boolean; snapshot?: boolean }
+    /** 工具/活动开始：item 是上游 item 的原始形状（面板按 itemType 选渲染），name/input 是归一后的工具名与入参。 */
+    | { t: "tool_use"; id: string; name: string; input: unknown; itemType: string; item: Record<string, unknown> }
+    /** 非正文/思考类 item 的增量更新（命令输出流等），item 为原始形状。 */
+    | { t: "tool_update"; item: Record<string, unknown> }
+    /** 工具/活动完成：is_error 表示失败；text 是纯文本结果（上游结果非字符串时不带，结果原文在 item.result 里）。 */
+    | { t: "tool_result"; id: string; is_error: boolean; text?: string; itemType: string; item: Record<string, unknown> }
+    /** 计划更新（Codex plan）：plan 是步骤数组原文，explanation 是上游说明。 */
+    | { t: "plan"; plan: unknown; explanation?: unknown; status?: string }
+    /** 用量更新：usage 是线上既有形状（input_tokens/output_tokens/cached_input_tokens…），消费者按字段读取。 */
+    | { t: "usage"; usage: Record<string, unknown> }
+    /** 会话续接凭据已确定（provider 内部多已自行持有，面板一般不消费，保留给协议完整性）。 */
     | { t: "session"; resumeToken: string }
-    | { t: "usage"; usage: TurnUsage }
-    /** 回合级错误：message 是给用户看的原文，code 是可选错误码（见 AGENT_ERROR_CODES）；线上 agent_error 事件的载荷与此同形（{message, code?}）。 */
-    | { t: "error"; message: string; code?: AgentErrorCode };
+    /**
+     * 错误：message 是给用户看的原文，code 是可选回合级错误码（见 AGENT_ERROR_CODES）。
+     * fatal 为真表示这是回合级的收尾错误（原 agent_error 通道）；缺省是 item 级错误（某个工具/条目失败，回合未必结束）。
+     */
+    | { t: "error"; id?: string; message: string; code?: AgentErrorCode; fatal?: boolean }
+    /** 回合完成（Codex turn/completed 的归一）：status 为 completed/failed/interrupted 等上游状态原文。 */
+    | { t: "turn_completed"; status?: string; error?: { message: string; code?: AgentErrorCode }; duration_ms?: number }
+    /** 通道收尾（原 agent_done）：非 Codex 运行时以它为回合结束信号；code 为 0 成功、非 0 失败。 */
+    | { t: "done"; code: number; usage?: Record<string, unknown> }
+    /** Codex 服务端请求留痕（原 agent_event 的 server.request）：只供日志/历史，面板不据此渲染消息。 */
+    | { t: "server_request"; method: string; params: unknown; result: unknown }
+    /** 未识别方言事件的无损兜底：type/payload 是翻译前的原始形状，消费者默认忽略。 */
+    | { t: "raw"; type: string; payload: Record<string, unknown> };
+
+/** BotEvent 线上信封：SSE `bot_event` 通道的唯一载荷形状；作用域字段（threadId/turnId）只放信封层，事件体不重复。 */
+export type BotEventEnvelope = {
+    v: 1;
+    /** 运行时 id（provider id；Codex 通道为 "codex"）。 */
+    agent: string;
+    threadId?: string;
+    turnId?: string;
+    sourceClientId?: string;
+    /** 断线重连重放的事件为 true（与既有 replayed 语义一致）。 */
+    replayed?: boolean;
+    event: BotEvent;
+};
 
 /** 在途回合的停止句柄：provider 的 stop() 置 stopRequested 并触发该运行时自己的中断路径。 */
 export type TurnHandle = { stopRequested: boolean };
@@ -125,7 +192,8 @@ export function createTurnHandle(): TurnHandle {
 
 /**
  * 完整运行时抽象：只读描述符（探测/能力/模型）+ 回合执行（send/stop），形状对齐 ComfyReel agentkit 的 AgentProvider。
- * send 的事件仍走既有 AgentEmit 通道与各自的 agent_event 方言，面板协议不变。
+ * send 的事件走 AgentEmit 通道：provider 内部可按各自方言 emit，宿主边界（http 层 emit 与 Codex 路由的
+ * lifecycleEmit）统一翻译为 BotEvent 信封下发，方言不越过边界（见 bot-events.ts）。
  */
 export type AgentProvider = AgentProviderDescriptor & {
     send: (turn: TurnRequest, emit: AgentEmit, handle: TurnHandle) => Promise<TurnResult>;

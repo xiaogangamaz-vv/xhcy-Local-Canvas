@@ -1,14 +1,18 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useRef, useState, type CSSProperties } from "react";
 import { Input, Modal } from "antd";
-import { Check, ChevronDown, ChevronUp, Clapperboard, Crosshair, ScrollText } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Clapperboard, Crosshair, Film, ScrollText } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
 import { createCanvasNode } from "@/lib/canvas/canvas-node-factory";
 import { applyStoryboardStepConfirmation, deriveStoryboardStageViews, findStoryboardMirrorNodes, type StoryboardShotMirror } from "@/lib/canvas/storyboard-mirror";
-import { postprocessStoryboardMirror } from "@/lib/canvas/storyboard-postprocess";
+import { clampStoryboardShotDurationSeconds, postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/canvas/storyboard-postprocess";
 import { buildStoryboardDraftFromScript, toStoryboardShots, validateRuleDraft, type RuleDraft, type RuleIssue } from "@/lib/canvas/storyboard-rule-engine";
+import { analyzeVideoBreakdown, resolveVideoNodeSource, type BreakdownProgress } from "@/lib/canvas/video-breakdown-source";
+import { buildBreakdownMirrorShots, formatTimecode, type BreakdownShot } from "@/lib/canvas/video-breakdown";
+import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
@@ -91,36 +95,30 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
         setOverwriteArmed(false);
     };
 
-    const writeDraftToBoard = () => {
-        if (!board || !draftPreview || draftHasError || draftPreview.shots.length === 0) return;
-        // 已有镜头时第一次点击只 arm 二次确认，第二次才真正覆盖（确认文案在预览区内展示）。
-        if (board.mirror.shots.length > 0 && !overwriteArmed) {
-            setOverwriteArmed(true);
-            return;
-        }
-        // 后处理与 Agent 写路径同口径：canvas-agent-ops 的 postprocessStoryboardMetadata 未导出，
-        // 但其内部正是调 postprocessStoryboardMirror(prev, next)，prev 为当前节点校验后的镜像——
-        // 这里的 board.mirror 同出 validateStoryboardMirror，等价。step/confirmedSteps 原样保留，只替换 shots；
-        // id 分配/景别归一/时长钳制与产物引用的指纹继承都由该后处理层负责。
+    // 落稿写回（草稿/拉片共用）：后处理与 Agent 写路径同口径——canvas-agent-ops 的
+    // postprocessStoryboardMetadata 未导出，但其内部正是调 postprocessStoryboardMirror(prev, next)，
+    // prev 为当前节点校验后的镜像；这里的 board.mirror 同出 validateStoryboardMirror，等价。
+    // step/confirmedSteps 原样保留，只替换 shots；id 分配/景别归一/时长钳制与产物引用的
+    // 指纹继承都由该后处理层负责。
+    const applyShotsToExistingBoard = (shots: StoryboardShotDraft[]) => {
+        if (!board) return;
         const { mirror: nextMirror } = postprocessStoryboardMirror(board.mirror, {
             version: 1,
             step: board.mirror.step,
             confirmedSteps: board.mirror.confirmedSteps,
-            shots: draftPreview.shots,
+            shots,
         });
         onNodesChange(nodes.map((item) => (item.id === board.node.id ? { ...item, metadata: { ...item.metadata, storyboard: nextMirror } } : item)));
-        closeDraftModal();
     };
 
-    const createBoardAndWriteDraft = () => {
-        if (board || !draftPreview || draftHasError || draftPreview.shots.length === 0) return;
-        // 无旧镜像：prev 传 null（postprocess 签名允许），step/confirmedSteps 从空镜像起步，只带草稿 shots；
+    const createBoardWithShots = (shots: StoryboardShotDraft[]) => {
+        // 无旧镜像：prev 传 null（postprocess 签名允许），step/confirmedSteps 从空镜像起步，只带 shots；
         // id 分配/景别归一/时长钳制与有 board 时同走后处理层，保证两条写路径产物口径一致。
         const { mirror: nextMirror } = postprocessStoryboardMirror(null, {
             version: 1,
             step: 0,
             confirmedSteps: [],
-            shots: draftPreview.shots,
+            shots,
         });
         // 落点是启发式：贴现有节点包围盒左上角再向左上让 40px，空画布落 (80, 80)——只是初始位置，用户可拖动。
         // createCanvasNode 的 position 是中心点，故按文本节点规格把左上角换算成中心。
@@ -130,8 +128,24 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
         const created = createCanvasNode(CanvasNodeType.Text, { x: topLeftX + spec.width / 2, y: topLeftY + spec.height / 2 }, { storyboard: nextMirror });
         // 标题是节点顶层字段（不在 metadata 里），建后覆盖工厂默认标题。
         const newNode: CanvasNodeData = { ...created, title: t("canvas.storyboardPanel.draft.boardTitle") };
-        // 建节点与写草稿合并为一次 onNodesChange，避免中间态（空分镜表节点）被单独落盘。
+        // 建节点与写 shots 合并为一次 onNodesChange，避免中间态（空分镜表节点）被单独落盘。
         onNodesChange([...nodes, newNode]);
+    };
+
+    const writeDraftToBoard = () => {
+        if (!board || !draftPreview || draftHasError || draftPreview.shots.length === 0) return;
+        // 已有镜头时第一次点击只 arm 二次确认，第二次才真正覆盖（确认文案在预览区内展示）。
+        if (board.mirror.shots.length > 0 && !overwriteArmed) {
+            setOverwriteArmed(true);
+            return;
+        }
+        applyShotsToExistingBoard(draftPreview.shots);
+        closeDraftModal();
+    };
+
+    const createBoardAndWriteDraft = () => {
+        if (board || !draftPreview || draftHasError || draftPreview.shots.length === 0) return;
+        createBoardWithShots(draftPreview.shots);
         closeDraftModal();
     };
 
@@ -230,11 +244,302 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
         </Modal>
     );
 
+    // 「参考视频拆解（拉片）」（A3）：选画布上的视频节点或上传文件 → 本地抽帧差分切分 →
+    // 逐镜截代表帧经既有 vision 通道（requestImageQuestion + text 口径 config）分析 →
+    // 拆解稿在弹窗里逐镜可看（实测时长），用户确认后才走与草稿同一后处理落稿，不经确认不落稿。
+    const effectiveConfig = useEffectiveConfig();
+    const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
+    const [bdOpen, setBdOpen] = useState(false);
+    const [bdNodeId, setBdNodeId] = useState<string | null>(null);
+    const [bdUpload, setBdUpload] = useState<{ url: string; name: string } | null>(null);
+    const [bdPhase, setBdPhase] = useState<"idle" | "sampling" | "analyzing" | "done" | "error">("idle");
+    const [bdProgress, setBdProgress] = useState({ done: 0, total: 0 });
+    const [bdShots, setBdShots] = useState<BreakdownShot[]>([]);
+    const [bdError, setBdError] = useState("");
+    const [bdOverwriteArmed, setBdOverwriteArmed] = useState(false);
+    const bdRunRef = useRef(0);
+    const bdFileInputRef = useRef<HTMLInputElement | null>(null);
+
+    const bdCandidates = useMemo(() => nodes.filter((node) => node.type === CanvasNodeType.Video && (node.metadata?.storageKey || node.metadata?.content)), [nodes]);
+    const bdRunning = bdPhase === "sampling" || bdPhase === "analyzing";
+    const bdHasSource = Boolean(bdUpload) || bdCandidates.some((node) => node.id === bdNodeId);
+    const bdWriteDisabled = bdPhase !== "done" || bdShots.length === 0;
+
+    const closeBreakdownModal = () => {
+        bdRunRef.current += 1; // 进行中的拆解靠 run 号自检作废，不回写状态
+        setBdOpen(false);
+        setBdPhase("idle");
+        setBdShots([]);
+        setBdError("");
+        setBdOverwriteArmed(false);
+        if (bdUpload) URL.revokeObjectURL(bdUpload.url);
+        setBdUpload(null);
+    };
+
+    const openBreakdownModal = () => {
+        setBdNodeId((current) => (current && bdCandidates.some((node) => node.id === current) ? current : (bdCandidates[0]?.id ?? null)));
+        setBdOpen(true);
+    };
+
+    const resetBreakdownResult = () => {
+        setBdShots([]);
+        setBdPhase("idle");
+        setBdError("");
+        setBdOverwriteArmed(false);
+    };
+
+    const startBreakdown = async () => {
+        const node = bdUpload ? null : bdCandidates.find((item) => item.id === bdNodeId);
+        if (!bdUpload && !node) return;
+        const visionConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+        if (!isAiConfigReady(visionConfig, visionConfig.model)) {
+            setBdPhase("error");
+            setBdError(t("canvas.storyboardPanel.breakdown.modelNotReady"));
+            return;
+        }
+        const run = ++bdRunRef.current;
+        const isCancelled = () => bdRunRef.current !== run;
+        setBdPhase("sampling");
+        setBdProgress({ done: 0, total: 0 });
+        setBdShots([]);
+        setBdError("");
+        setBdOverwriteArmed(false);
+        let release: (() => void) | undefined;
+        try {
+            let sourceUrl = bdUpload?.url || "";
+            if (node) {
+                const resolved = await resolveVideoNodeSource(node);
+                sourceUrl = resolved.url;
+                release = resolved.release;
+            }
+            if (!sourceUrl) throw new Error("Empty video source");
+            const shots = await analyzeVideoBreakdown(sourceUrl, visionConfig, {
+                isCancelled,
+                onProgress: (progress: BreakdownProgress) => {
+                    if (isCancelled()) return;
+                    setBdPhase(progress.phase);
+                    setBdProgress({ done: progress.done, total: progress.total });
+                },
+            });
+            if (isCancelled()) return;
+            setBdShots(shots);
+            setBdPhase("done");
+        } catch (error) {
+            if (isCancelled()) return;
+            setBdPhase("error");
+            setBdError(t("canvas.storyboardPanel.breakdown.loadError", { error: error instanceof Error ? error.message : String(error) }));
+        } finally {
+            release?.();
+        }
+    };
+
+    const writeBreakdownToBoard = () => {
+        if (!board || bdWriteDisabled) return;
+        if (board.mirror.shots.length > 0 && !bdOverwriteArmed) {
+            setBdOverwriteArmed(true);
+            return;
+        }
+        applyShotsToExistingBoard(buildBreakdownMirrorShots(bdShots));
+        closeBreakdownModal();
+    };
+
+    const createBoardAndWriteBreakdown = () => {
+        if (board || bdWriteDisabled) return;
+        createBoardWithShots(buildBreakdownMirrorShots(bdShots));
+        closeBreakdownModal();
+    };
+
+    const breakdownModal = (
+        <Modal title={t("canvas.storyboardPanel.breakdown.title")} open={bdOpen} onCancel={closeBreakdownModal} footer={null} width={680}>
+            <div className="flex flex-col gap-3 pt-1">
+                <div className="flex flex-col gap-1.5">
+                    <span className="text-xs" style={{ color: theme.node.muted }}>
+                        {t("canvas.storyboardPanel.breakdown.pickSource")}
+                    </span>
+                    {bdCandidates.length === 0 && !bdUpload ? (
+                        <p className="text-[11px]" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.breakdown.noVideoNodes")}
+                        </p>
+                    ) : null}
+                    {bdCandidates.map((node) => (
+                        <button
+                            key={node.id}
+                            type="button"
+                            disabled={bdRunning}
+                            className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                            style={!bdUpload && bdNodeId === node.id ? { background: theme.toolbar.activeBg, color: theme.node.text } : { color: theme.node.text }}
+                            onClick={() => {
+                                setBdUpload(null);
+                                setBdNodeId(node.id);
+                                resetBreakdownResult();
+                            }}
+                        >
+                            <Film className="size-3.5 shrink-0" />
+                            <span className="min-w-0 flex-1 truncate">{node.title || node.id}</span>
+                        </button>
+                    ))}
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            disabled={bdRunning}
+                            className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                            style={{ color: theme.toolbar.item }}
+                            onClick={() => bdFileInputRef.current?.click()}
+                        >
+                            {t("canvas.storyboardPanel.breakdown.upload")}
+                        </button>
+                        {bdUpload ? (
+                            <span className="min-w-0 flex-1 truncate text-[11px]" style={{ color: theme.node.text }}>
+                                {bdUpload.name}
+                            </span>
+                        ) : null}
+                        <input
+                            ref={bdFileInputRef}
+                            type="file"
+                            accept="video/*"
+                            className="hidden"
+                            onChange={(event) => {
+                                const file = event.target.files?.[0];
+                                event.target.value = "";
+                                if (!file) return;
+                                if (bdUpload) URL.revokeObjectURL(bdUpload.url);
+                                setBdUpload({ url: URL.createObjectURL(file), name: file.name });
+                                setBdNodeId(null);
+                                resetBreakdownResult();
+                            }}
+                        />
+                    </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                        style={{ background: theme.toolbar.activeBg, color: theme.node.text }}
+                        disabled={bdRunning || !bdHasSource}
+                        onClick={() => void startBreakdown()}
+                    >
+                        {t("canvas.storyboardPanel.breakdown.start")}
+                    </button>
+                    {bdPhase === "sampling" ? (
+                        <span className="text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.breakdown.phaseSampling", bdProgress)}
+                        </span>
+                    ) : null}
+                    {bdPhase === "analyzing" ? (
+                        <span className="text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.breakdown.phaseAnalyzing", bdProgress)}
+                        </span>
+                    ) : null}
+                    {board ? (
+                        <span className="text-[11px]" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.draft.target", { title: board.node.title, count: board.mirror.shots.length })}
+                        </span>
+                    ) : null}
+                </div>
+
+                {!board ? (
+                    <p className="text-xs leading-relaxed" style={{ color: WARNING_COLOR }}>
+                        {t("canvas.storyboardPanel.draft.noBoardCreate")}
+                    </p>
+                ) : null}
+
+                {bdPhase === "error" ? (
+                    <p className="text-xs leading-relaxed" style={{ color: theme.error.strong }}>
+                        {bdError}
+                    </p>
+                ) : null}
+
+                {bdPhase === "done" && bdShots.length === 0 ? (
+                    <p className="text-xs" style={{ color: WARNING_COLOR }}>
+                        {t("canvas.storyboardPanel.breakdown.empty")}
+                    </p>
+                ) : null}
+
+                {bdPhase === "done" && bdShots.length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                        <div className="text-xs" style={{ color: theme.node.text }}>
+                            {t("canvas.storyboardPanel.breakdown.totalSummary", { shots: bdShots.length, seconds: Number(bdShots.reduce((sum, shot) => sum + shot.duration, 0).toFixed(1)) })}
+                        </div>
+                        <p className="text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.breakdown.policyNote")}
+                        </p>
+                        <div className="flex max-h-[46vh] flex-col gap-2.5 overflow-y-auto pr-1">
+                            {bdShots.map((shot, index) => {
+                                const writtenSeconds = clampStoryboardShotDurationSeconds(shot.duration);
+                                const clamped = writtenSeconds !== Math.round(shot.duration);
+                                return (
+                                    <div key={index} className="flex gap-2.5">
+                                        {shot.frameDataUrl ? (
+                                            <img src={shot.frameDataUrl} alt="" className="h-14 w-24 shrink-0 rounded object-cover" />
+                                        ) : (
+                                            <span className="flex h-14 w-24 shrink-0 items-center justify-center" style={{ color: theme.node.muted }}>
+                                                <Film className="size-4" />
+                                            </span>
+                                        )}
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex flex-wrap items-baseline gap-x-2 text-xs" style={{ color: theme.node.text }}>
+                                                <span className="tabular-nums" style={{ color: theme.node.muted }}>
+                                                    {String(index + 1).padStart(2, "0")}
+                                                </span>
+                                                <span className="tabular-nums">
+                                                    {formatTimecode(shot.start)} – {formatTimecode(shot.end)}
+                                                </span>
+                                                <span style={{ color: theme.node.muted }}>{t("canvas.storyboardPanel.breakdown.durationUnit", { seconds: Number(shot.duration.toFixed(1)) })}</span>
+                                                {clamped ? <span style={{ color: WARNING_COLOR }}>{t("canvas.storyboardPanel.breakdown.clampedHint", { seconds: writtenSeconds })}</span> : null}
+                                                {shot.shotSize ? <span>{shot.shotSize}</span> : null}
+                                            </div>
+                                            {shot.summary ? (
+                                                <p className="truncate text-xs" style={{ color: theme.node.text }} title={shot.summary}>
+                                                    {shot.summary}
+                                                </p>
+                                            ) : null}
+                                            {shot.composition ? (
+                                                <p className="truncate text-[11px]" style={{ color: theme.node.muted }} title={shot.composition}>
+                                                    {shot.composition}
+                                                </p>
+                                            ) : null}
+                                            {shot.analysisError ? (
+                                                <p className="text-[11px] leading-relaxed" style={{ color: theme.error.strong }}>
+                                                    {t(shot.frameDataUrl ? "canvas.storyboardPanel.breakdown.analysisFailed" : "canvas.storyboardPanel.breakdown.frameFailed", { error: shot.analysisError })}
+                                                </p>
+                                            ) : null}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                        {bdOverwriteArmed && board ? (
+                            <p className="text-xs leading-relaxed" style={{ color: WARNING_COLOR }}>
+                                {t("canvas.storyboardPanel.draft.overwriteWarning", { count: board.mirror.shots.length })}
+                            </p>
+                        ) : null}
+                    </div>
+                ) : null}
+
+                <div className="flex justify-end gap-2">
+                    <button type="button" className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={closeBreakdownModal}>
+                        {t("canvas.storyboardPanel.draft.cancel")}
+                    </button>
+                    <button
+                        type="button"
+                        className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                        style={{ background: theme.toolbar.activeBg, color: theme.node.text }}
+                        disabled={bdWriteDisabled}
+                        onClick={board ? writeBreakdownToBoard : createBoardAndWriteBreakdown}
+                    >
+                        {board ? (bdOverwriteArmed ? t("canvas.storyboardPanel.draft.confirmOverwrite") : t("canvas.storyboardPanel.draft.write")) : t("canvas.storyboardPanel.draft.createAndWrite")}
+                    </button>
+                </div>
+            </div>
+        </Modal>
+    );
+
     if (!board) {
         // 没有分镜表节点时面板主体不渲染，但草稿入口保留：点开后在 Modal 里可直接新建分镜表并写入草稿。
         return (
             <>
-                <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
+                <div className="absolute right-4 top-[76px] z-40 flex flex-col items-end gap-2" style={style} {...stop}>
                     <button
                         type="button"
                         className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
@@ -244,8 +549,18 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                         <ScrollText className="size-3.5" />
                         {t("canvas.storyboardPanel.draft.button")}
                     </button>
+                    <button
+                        type="button"
+                        className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        onClick={openBreakdownModal}
+                    >
+                        <Film className="size-3.5" />
+                        {t("canvas.storyboardPanel.breakdown.button")}
+                    </button>
                 </div>
                 {draftModal}
+                {breakdownModal}
             </>
         );
     }
@@ -268,6 +583,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                     </button>
                 </div>
                 {draftModal}
+                {breakdownModal}
             </>
         );
     }
@@ -298,6 +614,10 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                 <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={() => setDraftOpen(true)}>
                     <ScrollText className="size-3.5" />
                     {t("canvas.storyboardPanel.draft.button")}
+                </button>
+                <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={openBreakdownModal}>
+                    <Film className="size-3.5" />
+                    {t("canvas.storyboardPanel.breakdown.button")}
                 </button>
             </div>
 
@@ -388,6 +708,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                 </div>
             </div>
             {draftModal}
+            {breakdownModal}
         </div>
     );
 }

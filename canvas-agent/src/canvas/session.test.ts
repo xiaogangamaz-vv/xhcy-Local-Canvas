@@ -222,7 +222,7 @@ test("new clients receive the current Codex state and later updates", (t) => {
     t.after(() => client.close());
 
     const hello = client.event("hello");
-    assert.equal(field(hello, "protocolVersion"), 6);
+    assert.equal(field(hello, "protocolVersion"), 7);
     assert.deepEqual(field(hello, "workspace"), { activeThreadId: "thread-2" });
     assert.deepEqual(field(hello, "conversation"), { revision: 1, conversationId: "thread-2", threadId: "thread-2", status: "ready", mcpStatuses: {} });
     assert.deepEqual(field(hello, "codex"), { busy: true, threadId: "thread-2", turnId: "turn-1" });
@@ -321,7 +321,7 @@ test("Skill draft generation broadcasts shared busy state and restores the previ
 test("Skill draft busy state preserves the previous turn replay until history acknowledges it", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "assistant-1", type: "agent_message", text: "回答" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "delta", id: "assistant-1", text: "回答", snapshot: true } });
     session.setCodexState({ busy: false });
     const previous = session.codexStateSnapshot;
 
@@ -330,7 +330,7 @@ test("Skill draft busy state preserves the previous turn replay until history ac
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
-    assert.equal(client.events("agent_event").length, 1);
+    assert.equal(client.events("bot_event").length, 1);
 });
 
 test("a bound client remains the tool target while focus changes", async (t) => {
@@ -390,82 +390,83 @@ test("新连接会回放当前运行 turn 的最新事件快照", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
     session.emitThread("chat_message", "thread-1", { turnId: "turn-1", message: { id: "thread-1:turn-1:synthetic:user", itemId: "synthetic:user", clientMessageId: "local-message-1", role: "user", text: "问题" } });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "reasoning-1", type: "reasoning", text: "分析中" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "thinking", id: "reasoning-1", text: "分析中", snapshot: true } });
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
 
     assert.deepEqual(client.events("chat_message"), [{ threadId: "thread-1", turnId: "turn-1", message: { id: "thread-1:turn-1:synthetic:user", itemId: "synthetic:user", clientMessageId: "local-message-1", role: "user", text: "问题" }, replayed: true }]);
-    assert.deepEqual(client.events("agent_event"), [{ threadId: "thread-1", turnId: "turn-1", type: "item.updated", item: { id: "reasoning-1", type: "reasoning", text: "分析中" }, replayed: true }]);
+    assert.deepEqual(client.events("bot_event"), [{ v: 1, agent: "codex", threadId: "thread-1", turnId: "turn-1", event: { t: "thinking", id: "reasoning-1", text: "分析中", snapshot: true }, replayed: true }]);
 });
 
 test("同一 item 的多次增量只回放最新内容", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "assistant-1", type: "agent_message", text: "第一段" } });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "assistant-1", type: "agent_message", text: "第一段和第二段" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "delta", id: "assistant-1", text: "第一段", snapshot: true } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "delta", id: "assistant-1", text: "第一段和第二段", snapshot: true } });
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
 
-    const events = client.events("agent_event") as Array<Record<string, unknown>>;
+    const events = client.events("bot_event") as Array<Record<string, unknown>>;
     assert.equal(events.length, 1);
-    assert.equal(field(field(events[0], "item"), "text"), "第一段和第二段");
+    assert.equal(field(field(events[0], "event"), "text"), "第一段和第二段");
 });
 
 test("增量事件重放时转换为完整文本快照", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "assistant-1", type: "agent_message", delta: "第一段" } });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "assistant-1", type: "agent_message", delta: "第二段" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "delta", id: "assistant-1", text: "第一段" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "delta", id: "assistant-1", text: "第二段" } });
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
-    const [event] = client.events("agent_event") as Array<Record<string, unknown>>;
-    assert.deepEqual(field(event, "item"), { id: "assistant-1", type: "agent_message", text: "第一段第二段" });
+    const [event] = client.events("bot_event") as Array<Record<string, unknown>>;
+    assert.deepEqual(field(event, "event"), { t: "delta", id: "assistant-1", text: "第一段第二段", snapshot: true });
 });
 
 test("并行 item 更新后重放仍保留开始顺序和命令字段", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.started", item: { id: "first", type: "command_execution", command: "first", cwd: "D:\\xhcy-canvas" } });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.started", item: { id: "second", type: "command_execution", command: "second" } });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "first", type: "command_execution", delta: "output" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "tool_use", id: "first", name: "", itemType: "command_execution", item: { id: "first", type: "command_execution", command: "first", cwd: "D:\\xhcy-canvas" } } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "tool_use", id: "second", name: "", itemType: "command_execution", item: { id: "second", type: "command_execution", command: "second" } } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "tool_update", item: { id: "first", type: "command_execution", delta: "output" } } });
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
-    const events = client.events("agent_event") as Array<Record<string, unknown>>;
+    const events = client.events("bot_event") as Array<Record<string, unknown>>;
 
-    assert.deepEqual(events.map((event) => field(field(event, "item"), "id")), ["first", "second"]);
-    assert.deepEqual(field(events[0], "item"), { id: "first", type: "command_execution", command: "first", cwd: "D:\\xhcy-canvas", text: "output" });
+    assert.deepEqual(events.map((event) => field(field(event, "event"), "id") || field(field(field(event, "event"), "item"), "id")), ["first", "second"]);
+    assert.deepEqual(field(field(events[0], "event"), "item"), { id: "first", type: "command_execution", command: "first", cwd: "D:\\xhcy-canvas", text: "output" });
 });
 
 test("长 turn 不会淘汰仍在更新的活动条目快照", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.started", item: { id: "active-item", type: "command_execution", command: "long-running" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "tool_use", id: "active-item", name: "", itemType: "command_execution", item: { id: "active-item", type: "command_execution", command: "long-running" } } });
     for (let index = 0; index < 260; index += 1) {
-        session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.completed", item: { id: `completed-${index}`, type: "command_execution", command: `command-${index}` } });
+        session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "tool_result", id: `completed-${index}`, is_error: false, itemType: "command_execution", item: { id: `completed-${index}`, type: "command_execution", command: `command-${index}` } } });
     }
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
-    assert.equal((client.events("agent_event") as Array<Record<string, unknown>>).some((event) => field(field(event, "item"), "id") === "active-item"), true);
+    assert.equal((client.events("bot_event") as Array<Record<string, unknown>>).some((event) => field(field(event, "event"), "id") === "active-item"), true);
 });
 
 test("内置生图事件会回放展示但标记为不可重复执行", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.completed", item: { id: "image-1", type: "image_generation", savedPath: "D:/image.png" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "tool_result", id: "image-1", is_error: false, itemType: "image_generation", item: { id: "image-1", type: "image_generation", savedPath: "D:/image.png" } } });
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
 
-    assert.deepEqual(client.events("agent_event"), [{
+    assert.deepEqual(client.events("bot_event"), [{
+        v: 1,
+        agent: "codex",
         threadId: "thread-1",
         turnId: "turn-1",
-        type: "item.completed",
-        item: { id: "image-1", type: "image_generation", savedPath: "D:/image.png" },
+        event: { t: "tool_result", id: "image-1", is_error: false, itemType: "image_generation", item: { id: "image-1", type: "image_generation", savedPath: "D:/image.png" } },
         replayed: true,
     }]);
 });
@@ -473,32 +474,32 @@ test("内置生图事件会回放展示但标记为不可重复执行", (t) => {
 test("turn 结束后保留实时快照，直到网页确认权威历史", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "assistant-1", type: "agent_message", text: "回答" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "delta", id: "assistant-1", text: "回答", snapshot: true } });
     session.setCodexState({ busy: false });
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
-    assert.equal(client.events("agent_event").length, 1);
+    assert.equal(client.events("bot_event").length, 1);
 
     session.acknowledgeCodexHistory("thread-1", ["turn-1"]);
     const next = connect(session, "second", "thread-1");
     t.after(() => next.close());
-    assert.deepEqual(next.events("agent_event"), []);
+    assert.deepEqual(next.events("bot_event"), []);
 });
 
 test("开始下一 turn 时只回放当前 turn 的事件", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "assistant", type: "agent_message", text: "第一轮" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "delta", id: "assistant", text: "第一轮", snapshot: true } });
     session.setCodexState({ busy: false, turnId: "turn-1" });
     session.setCodexState({ busy: true, turnId: "turn-2" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-2", type: "item.updated", item: { id: "assistant", type: "agent_message", text: "第二轮" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-2", event: { t: "delta", id: "assistant", text: "第二轮", snapshot: true } });
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
-    const events = client.events("agent_event") as Array<Record<string, unknown>>;
+    const events = client.events("bot_event") as Array<Record<string, unknown>>;
     assert.equal(events.length, 1);
-    assert.deepEqual(events.map((event) => field(field(event, "item"), "text")), ["第二轮"]);
+    assert.deepEqual(events.map((event) => field(field(event, "event"), "text")), ["第二轮"]);
 });
 
 test("同一用户消息从 pending 绑定 turn 后只回放最终版本", (t) => {
@@ -521,14 +522,14 @@ test("同一用户消息从 pending 绑定 turn 后只回放最终版本", (t) =
 test("切换活动线程会清除上一线程的实时快照", (t) => {
     const session = new CanvasSession();
     session.setCodexState({ busy: true, threadId: "thread-1", turnId: "turn-1" });
-    session.emitThread("agent_event", "thread-1", { turnId: "turn-1", type: "item.updated", item: { id: "assistant-1", type: "agent_message", text: "回答" } });
+    session.emitThread("bot_event", "thread-1", { v: 1, agent: "codex", turnId: "turn-1", event: { t: "delta", id: "assistant-1", text: "回答", snapshot: true } });
     session.setCodexState({ busy: false, threadId: "thread-1", turnId: "turn-1" });
     session.setCodexState({ threadId: "thread-2", turnId: "" });
     session.setCodexState({ threadId: "thread-1", turnId: "" });
 
     const client = connect(session, "first", "thread-1");
     t.after(() => client.close());
-    assert.deepEqual(client.events("agent_event"), []);
+    assert.deepEqual(client.events("bot_event"), []);
 });
 
 /** 创建用于测试的画布 SSE 连接。 */

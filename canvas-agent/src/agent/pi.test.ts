@@ -305,5 +305,5 @@ test("pi 注册进宿主注册表末位，能力声明与诊断形状不变", ()
     assert.equal(getProvider("pi"), piProvider);
     const ids = listProviders().map((provider) => provider.id);
     assert.equal(ids[ids.length - 1], "pi");
-    assert.deepEqual(piProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null });
+    assert.deepEqual(piProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } });
 });

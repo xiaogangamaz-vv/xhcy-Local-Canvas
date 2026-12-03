@@ -109,7 +109,7 @@ test("hermes 注册进宿主注册表，排在 opencode 之后、antigravity 之
     const ids = listProviders().map((provider) => provider.id);
     assert.ok(ids.indexOf("hermes") > ids.indexOf("opencode"));
     assert.ok(ids.indexOf("hermes") < ids.indexOf("antigravity"));
-    assert.deepEqual(hermesProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null });
+    assert.deepEqual(hermesProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } });
 
     // 配置解析：未配置即本地模式；sshUser 拼到未含 @ 的 host 前面；已含 @ 时不拼。
     assert.deepEqual(hermesSettingsFrom({}), { sshHost: "", profile: "" });
@@ -219,8 +219,9 @@ test("hermes 远程模式：配置解析走 ssh 分支；未配置 sshHost 时�
     // 这里再验证远程 provider 的 argv 结构与会话参数。
     const provider = new HermesProvider({
         settings: () => ({ sshHost: "ubuntu@remote.example", profile: "" }),
-        mcpEndpoint: () => "http://127.0.0.1:17371",
+        mcpEndpoint: () => "http://127.0.0.1:17371/mcp",
         tunnelPort: () => 23456,
+        token: () => "test-token",
     });
     resetRecord();
     const { emit } = captureEvents();
@@ -236,5 +237,5 @@ test("hermes 远程模式：配置解析走 ssh 分支；未配置 sshHost 时�
     assert.ok(argv.some((arg) => arg.includes("exec hermes") && arg.includes("acp")));
     const sessionNew = record.find((entry) => entry.method === "session/new");
     assert.equal((sessionNew?.params as { cwd?: string })?.cwd, ".");
-    assert.deepEqual((sessionNew?.params as { mcpServers?: unknown })?.mcpServers, [{ type: "http", name: "xhcy-canvas", url: "http://127.0.0.1:23456", headers: [] }]);
+    assert.deepEqual((sessionNew?.params as { mcpServers?: unknown })?.mcpServers, [{ type: "http", name: "xhcy-canvas", url: "http://127.0.0.1:23456/mcp", headers: [{ name: "x-canvas-agent-token", value: "test-token" }] }]);
 });

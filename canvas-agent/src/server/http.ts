@@ -15,6 +15,8 @@ import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-pr
 import { messageMetadataStore } from "../agent/message-metadata.js";
 import { getDefaultProjectMemoryStore } from "../agent/project-memory.js";
 import { bindNativeProviderDeps, listProviderDescriptors } from "../agent/providers.js";
+import { botEventEnvelope, isLegacyTurnEventType } from "../agent/bot-events.js";
+import { createCanvasMcpHttpHandler } from "./mcp-http.js";
 import { CANVAS_VIEW_ATTACHMENT_KIND, type AgentAttachment, type AgentPermissionMode } from "../agent/types.js";
 import { AGENT_PROTOCOL_VERSION, CanvasSession } from "../canvas/session.js";
 import { DEFAULT_PORT, ensureSiteWorkspace, loadConfig, saveConfig, updateSiteWorkspace, type CanvasAgentConfig } from "../config.js";
@@ -117,6 +119,14 @@ export function startHttpServer() {
             ...(sourceClientId ? { sourceClientId } : {}),
         };
         session.trackCodexEvent(type, data);
+        // F2：回合方言在 host 边界统一翻译为 BotEvent 信封（SSE 类型 bot_event），面板只消费统一协议；控制面事件（codex_approval/agent_ask 等）保持原样。
+        if (isLegacyTurnEventType(type)) {
+            const envelope = botEventEnvelope(type, data);
+            if (envelope) {
+                threadId ? session.emitThread("bot_event", threadId, envelope as unknown as Record<string, unknown>) : session.emitAll("bot_event", envelope as unknown as Record<string, unknown>);
+                return;
+            }
+        }
         threadId ? session.emitThread(type, threadId, data) : session.emitAll(type, data);
     };
     /** 保存并广播当前站点工作空间的活跃线程。 */
@@ -241,6 +251,8 @@ export function startHttpServer() {
         res.type(path.extname(filePath)).send(await readFile(filePath));
     }));
     app.post("/api/tools", route(async (req, res) => res.json({ ok: true, result: await session.callTool(req.body?.name, req.body?.input || {}) })));
+    // F5：MCP-over-HTTP 桥（供 Hermes SSH 远程模式经反向隧道回连工具面）；在本行之前已过 token 中间件，鉴权与 /api/tools 同套。
+    app.all("/mcp", createCanvasMcpHttpHandler(() => config));
     app.get("/agent/codex/workspace", (_req, res) => {
         const workspace = ensureSiteWorkspace(config);
         res.json({ ok: true, workspace, conversation: session.conversationStateSnapshot });
@@ -403,20 +415,33 @@ export function startHttpServer() {
                 const eventThreadId = String(value.threadId || value.thread_id || threadId);
                 const eventTurnId = String(value.turnId || value.turn_id || turnId);
                 const sourceClientId = String(value.sourceClientId || clientId);
-                session.emitThread(type, eventThreadId, {
+                const data = {
                     ...value,
                     threadId: eventThreadId,
                     thread_id: eventThreadId,
                     ...(eventTurnId ? { turnId: eventTurnId, turn_id: eventTurnId } : {}),
                     ...(sourceClientId ? { sourceClientId } : {}),
-                });
+                };
+                // F2：Codex 专用路由的回合事件同样在边界翻译为统一 BotEvent 信封。
+                if (isLegacyTurnEventType(type)) {
+                    const envelope = botEventEnvelope(type, data);
+                    if (envelope) {
+                        session.emitThread("bot_event", eventThreadId, envelope as unknown as Record<string, unknown>);
+                        return;
+                    }
+                }
+                session.emitThread(type, eventThreadId, data);
             };
-            void runCodexTurn(withAttachmentContext(prompt, attachmentRefs), lifecycleEmit, attachments, {
+            // F4：附件预落（上传图先落成画布节点、引用图只注记）替代原先的自助落图说明；项目记忆经 projectId 在回合组装处前缀注入。
+            const projectId = String(req.body?.projectId || "").trim() || undefined;
+            const effectivePrompt = await attachmentContextWithPreland(session, prompt, attachmentRefs);
+            void runCodexTurn(effectivePrompt, lifecycleEmit, attachments, {
                 threadId,
                 cwd: workspace.workspacePath,
                 permissionMode: permissionMode(req.body?.permissionMode),
                 model,
                 effort,
+                ...(projectId ? { projectId } : {}),
                 ...(skill ? { skill: { name: skill.name, path: skill.path } } : {}),
                 messageText,
                 appEmit: emit,
@@ -513,6 +538,7 @@ export function startHttpServer() {
         const conversationId = String(req.body?.conversationId || "").trim();
         const resumeToken = String(req.body?.resumeToken || "").trim() || undefined;
         const model = String(req.body?.model || "").trim() || undefined;
+        const projectId = String(req.body?.projectId || "").trim() || undefined;
         const attachments = Array.isArray(req.body?.attachments) ? (req.body.attachments as AgentAttachment[]) : undefined;
         // 经宿主注册表取 claude provider 执行本轮；响应形状与此前直调时一致（{ok:true}，结果走事件流）。
         const claudeProvider = getProvider("claude");
@@ -521,7 +547,34 @@ export function startHttpServer() {
             emit("agent_done", { agent: "claude", code: 1 });
             return res.json({ ok: true });
         }
-        void claudeProvider.send({ conversationId, userText: prompt, resumeToken, model, attachments }, emit, createTurnHandle());
+        void (async () => {
+            // F4：附件登记 + 预落（与 native/codex 同口径）：定不下发起网页时不登记、不预落，图片仍随回合作为多模态内容发给模型；
+            // 项目记忆经 projectId 在 claude 组装处进 --append-system-prompt。
+            let registeredClientId = "";
+            let effectivePrompt = prompt;
+            if (attachments?.length) {
+                registeredClientId = resolveTurnClientId(session, String(req.body?.clientId || ""));
+                if (registeredClientId) {
+                    session.bindClient(registeredClientId);
+                    const registered = session.setTurnAttachments(registeredClientId, attachments);
+                    // refs 与附件里的图片子集保序对应（与 native 路由同款对齐）：把面板带来的 nodeId 回填，引用图才不会被误当上传图重复落图。
+                    const imageAttachments = attachments.filter((item) => typeof item.dataUrl === "string" && item.dataUrl.startsWith("data:image/"));
+                    const refs = registered.map((ref, index) => {
+                        const nodeId = (imageAttachments[index] as AgentAttachment & { nodeId?: unknown })?.nodeId;
+                        return { ...ref, ...(typeof nodeId === "string" && nodeId ? { nodeId } : {}) };
+                    });
+                    effectivePrompt = await attachmentContextWithPreland(session, prompt, refs);
+                }
+            }
+            try {
+                await claudeProvider.send({ conversationId, userText: effectivePrompt, resumeToken, model, attachments, ...(projectId ? { projectId } : {}) }, emit, createTurnHandle());
+            } finally {
+                if (registeredClientId) {
+                    session.clearTurnAttachments(registeredClientId);
+                    session.releaseClient(registeredClientId);
+                }
+            }
+        })();
         res.json({ ok: true });
     });
     app.post("/agent/claude/interrupt", (req, res) => {
@@ -704,7 +757,9 @@ export function startHttpServer() {
             } catch {
                 status = { available: false, version: null, loggedIn: null, detail: "探测失败" };
             }
-            return { id: descriptor.id, label: descriptor.label, status, capabilities: descriptor.capabilities() };
+            // F3：模型清单随诊断一并下发，面板据此给通用 provider 渲染模型选择；清单获取失败降级为空清单，不拖垮整个诊断。
+            const models = await descriptor.listModels().catch(() => [] as string[]);
+            return { id: descriptor.id, label: descriptor.label, status, capabilities: descriptor.capabilities(), models, modelsSource: descriptor.modelsSource || "none" };
         }));
         const historyStore = getDefaultNativeHistoryStore();
         res.json({ ok: true, uptimeMs: Date.now() - serverStartedAt, workspacePath, skillsCount, codexAvailable: isCodexAvailable(), externalGeneration: config.externalGeneration === true, providers, history: { degraded: historyStore.degraded, restoredFromBackup: historyStore.restoredFromBackup }, projectMemory: { degraded: getDefaultProjectMemoryStore().degraded } });
@@ -836,4 +891,51 @@ function withAttachmentContext(prompt: string, attachments: Array<{ id: string; 
     if (!landable.length) return prompt;
     const list = landable.map((item, index) => `${index + 1}. attachmentId=${item.id}, name=${JSON.stringify(item.name)}`).join("\n");
     return `${prompt}\n\n本轮可用图片附件（顺序与图片输入一致）：\n${list}\n需要把附件放入画布或作为生成参考图时，先调用 canvas_create_attachment_nodes，再使用返回的画布节点 ID 创建生成流程。`;
+}
+
+/**
+ * 解析本轮附件登记用的网页 client（与 native 路由同口径）：请求带来的 clientId 且仍连接 → 用它；
+ * 否则恰好只有一个已连接网页时用那个；都定不下来返回空串（不登记，图片仍随回合发给模型看）。
+ */
+function resolveTurnClientId(session: CanvasSession, requestedClientId: string): string {
+    if (requestedClientId && session.hasClient(requestedClientId)) return requestedClientId;
+    const connected = session.connectedClientIds();
+    return connected.length === 1 ? connected[0] : "";
+}
+
+/**
+ * F4 附件预落 + 引用注记（codex/claude 路由共用，注记文案与 native 路径同口径）：
+ * 引用图（附件 id 形如 canvas:<nodeId>，面板引用图的既有约定）只追加一行节点说明；
+ * 上传图先由系统直接调 canvas_create_attachment_nodes 落成画布节点，模型引用节点即可，不必再猜附件 id；
+ * 预落失败不中断回合，退回 withAttachmentContext 的自助落图说明。截图附件（canvas-view）不预落、不注记。
+ */
+async function attachmentContextWithPreland(session: CanvasSession, prompt: string, refs: Array<{ id: string; name: string; kind?: string; nodeId?: string }>): Promise<string> {
+    const visible = refs.filter((ref) => ref.kind !== CANVAS_VIEW_ATTACHMENT_KIND);
+    if (!visible.length) return prompt;
+    // 引用图识别两路：附件自带 nodeId（claude 路由按登记顺序对齐回填），或附件 id 是 canvas:<nodeId>（codex 面板约定）。
+    const referencedNodeId = (ref: { id: string; nodeId?: string }) => ref.nodeId || (ref.id.startsWith("canvas:") ? ref.id.slice("canvas:".length) : "");
+    const referenced = visible.filter((ref) => referencedNodeId(ref));
+    const uploads = visible.filter((ref) => !referencedNodeId(ref));
+    let result = prompt;
+    if (referenced.length) {
+        result += `\n\n（系统）本轮引用的画布图片：${referenced.map((ref) => `${ref.name} → 节点 ${referencedNodeId(ref)}`).join("；")}，可直接引用。`;
+    }
+    if (!uploads.length) return result;
+    try {
+        const placed = (await session.callTool("canvas_create_attachment_nodes", { attachmentIds: uploads.map((ref) => ref.id) })) as { nodes?: Array<{ id?: unknown; attachmentId?: unknown; title?: unknown }>; missingAttachmentIds?: unknown } | null;
+        const placedNodes = Array.isArray(placed?.nodes) ? placed.nodes : [];
+        const placedByAttachment = new Map(placedNodes.filter((node) => node.attachmentId && node.id).map((node) => [String(node.attachmentId), node]));
+        const placedDescriptions = uploads.filter((ref) => placedByAttachment.has(ref.id)).map((ref) => `${String(placedByAttachment.get(ref.id)?.title || ref.name)} → 节点 ${String(placedByAttachment.get(ref.id)?.id)}`);
+        if (placedDescriptions.length) {
+            result += `\n\n（系统）本轮上传的图片已放上画布：${placedDescriptions.join("；")}。生成或编辑时直接引用这些节点作为参考图，不要再调用 canvas_create_attachment_nodes 重复落图。`;
+        }
+        const missingIds = Array.isArray(placed?.missingAttachmentIds) ? placed.missingAttachmentIds.map((id) => String(id)) : uploads.filter((ref) => !placedByAttachment.has(ref.id)).map((ref) => ref.id);
+        if (missingIds.length) {
+            result += `\n\n（系统）有 ${missingIds.length} 张上传图片未能放上画布（附件 id：${missingIds.join("、")}），需要时可调用 canvas_create_attachment_nodes 重试，若仍失败请向用户说明。`;
+        }
+        if (!placedDescriptions.length && !missingIds.length) throw new Error("落图工具未返回任何节点");
+        return result;
+    } catch {
+        return withAttachmentContext(result, uploads);
+    }
 }

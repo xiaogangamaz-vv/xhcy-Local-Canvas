@@ -24,9 +24,10 @@ export const nativeDescriptor: AgentProviderDescriptor = {
     // 本地运行时没有「安装/登录」概念：恒可用，version 与 loggedIn 不适用故填 null。
     probe: async () => ({ available: true, version: null, loggedIn: null, detail: "内置运行时随 Canvas Agent 提供，无需外部 CLI" }),
     // 历史在 Agent 服务端落盘（stateful）；上下文上限由面板按所选模型从注册表传入，运行时不固定。
-    capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: null }),
+    capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: true, screenshot: true, attachmentPreland: true } }),
     // 模型来自站点渠道配置（面板维护），运行时本身没有模型清单。
     listModels: async () => [],
+    modelsSource: "none",
 };
 
 /** 读取随包 Codex CLI 的真实版本（其 package.json），读不到返回 null。 */
@@ -52,7 +53,8 @@ export const codexDescriptor: AgentProviderDescriptor = {
         detail: "登录态未在此探测（需启动 Codex app-server 查询），回合开始时会如实暴露",
     }),
     // 线程在 Codex 侧持久化（stateful）；上下文上限随所选模型变化，不在此固定。
-    capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: null }),
+    // F4：项目记忆经提示词前缀注入、截图由面板随附件下发、附件预落在路由层完成，三件上下文能力齐备。
+    capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: true, screenshot: true, attachmentPreland: true } }),
     listModels: async () => {
         try {
             const result = (await listCodexModels(() => {})) as { data?: Array<{ model?: string; id?: string }> };
@@ -61,6 +63,8 @@ export const codexDescriptor: AgentProviderDescriptor = {
             return [];
         }
     },
+    // 清单来自 app-server 的 model/list 实探。
+    modelsSource: "probe",
 };
 
 /** 全部运行时描述符（顺序即面板展示顺序）；实现上就是注册表里各 provider 的描述符视图，诊断输出形状不变。 */
@@ -190,6 +194,7 @@ async function sendCodexTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
     };
     await runCodexTurn(turn.userText, captureEmit, turn.attachments ?? [], {
         ...(threadId ? { threadId } : {}),
+        ...(turn.projectId ? { projectId: turn.projectId } : {}),
         ...(turn.cwd ? { cwd: turn.cwd } : {}),
         ...(turn.permissionMode ? { permissionMode: turn.permissionMode } : {}),
         ...(turn.model ? { model: turn.model } : {}),

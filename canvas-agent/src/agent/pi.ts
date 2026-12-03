@@ -366,7 +366,8 @@ export function createPiProvider(deps: PiDeps = defaultDeps): AgentProvider {
         probe,
         // 会话由 Pi 的 SessionManager 落盘续接（stateful）；工具走画布工具桥（与 MCP 同一条执行路径）；
         // 附件只收图片（prompt 的 images 入参）；上下文上限随所选模型变化，运行时不固定。
-        capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: null }),
+        // F4 上下文能力：截图回读是面板侧随附件下发（attachments=true 即可）；项目记忆注入与附件预落未接入，如实报不支持。
+        capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } }),
         listModels: async () => {
             const prepared = await prepare();
             if ("error" in prepared) return [];
@@ -377,6 +378,8 @@ export function createPiProvider(deps: PiDeps = defaultDeps): AgentProvider {
                 return [];
             }
         },
+        // 清单来自 Pi 自身配置目录（~/.pi/agent）里已配置凭据的模型目录。
+        modelsSource: "config",
         send,
         stop: async (handle) => {
             handle.stopRequested = true;

@@ -30,12 +30,17 @@ export function resolveMcpProfile(argv: string[] = process.argv, env: NodeJS.Pro
     return env.XHCY_MCP_PROFILE === "external" ? "external" : "internal";
 }
 
+/** 组装一个 Canvas MCP Server（工具注册与档位门控都在这一处）：stdio 入口与 HTTP 桥（mcp-http.ts）共用，保证两个传输面工具集与口径恒等。 */
+export function buildCanvasMcpServer(config: CanvasAgentConfig, profile: McpProfile) {
+    const server = new McpServer({ name: "canvas-agent", version: VERSION }, { instructions: profile === "external" ? EXTERNAL_MCP_INSTRUCTIONS : AGENT_PROMPT });
+    toolsForProfile(profile).forEach((name) => registerCanvasTool(server, config, name, profile));
+    return server;
+}
+
 /** 启动通过标准输入输出通信的 MCP 服务。 */
 export async function startMcpServer() {
     const config = loadConfig(true);
-    const profile = resolveMcpProfile();
-    const server = new McpServer({ name: "canvas-agent", version: VERSION }, { instructions: profile === "external" ? EXTERNAL_MCP_INSTRUCTIONS : AGENT_PROMPT });
-    toolsForProfile(profile).forEach((name) => registerCanvasTool(server, config, name, profile));
+    const server = buildCanvasMcpServer(config, resolveMcpProfile());
     await server.connect(new StdioServerTransport());
 }
 

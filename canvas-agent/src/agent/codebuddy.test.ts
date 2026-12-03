@@ -122,7 +122,7 @@ test("codebuddy 注册进宿主注册表且排在 opencode 之后；纯函数口
     assert.equal(getProvider("codebuddy"), codebuddyProvider);
     const ids = listProviders().map((provider) => provider.id);
     assert.ok(ids.indexOf("codebuddy") > ids.indexOf("opencode"));
-    assert.deepEqual(codebuddyProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null });
+    assert.deepEqual(codebuddyProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } });
     assert.ok(resolveCodebuddyCommand().argv?.[0].endsWith("codebuddy"));
     assert.deepEqual(
         codebuddyModelOptionsFrom({ availableModels: [{ modelId: "a", name: "A", description: "甲" }, { modelId: "b" }, { name: "无 id" }] }),

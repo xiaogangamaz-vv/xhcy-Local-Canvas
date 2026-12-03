@@ -330,6 +330,12 @@ export function AgentConnectView({
                                             [t("agent.diagnostics.providerTools"), provider.capabilities.tools],
                                             [t("agent.diagnostics.providerAttachments"), provider.capabilities.attachments ? t("agent.diagnostics.providerSupported") : t("agent.diagnostics.providerUnsupported")],
                                             [t("agent.diagnostics.providerContext"), provider.capabilities.contextWindow === null ? t("agent.diagnostics.providerContextByModel") : t("agent.diagnostics.providerContextTokens", { count: provider.capabilities.contextWindow.toLocaleString() })],
+                                            // F3：模型清单数量与来源如实显示；清单为空（未配置/首回合前无目录）显示暂无，不编造模型名。
+                                            [t("agent.diagnostics.providerModels"), provider.models?.length ? `${provider.models.length} · ${t(`agent.diagnostics.modelsSource.${provider.modelsSource || "none"}`)}` : t("agent.diagnostics.providerModelsEmpty")],
+                                            // F4：三件上下文能力逐项如实显示；服务端未声明 context 时按全不支持处理。
+                                            [t("agent.diagnostics.contextMemory"), provider.capabilities.context?.projectMemory ? t("agent.diagnostics.providerSupported") : t("agent.diagnostics.providerUnsupported")],
+                                            [t("agent.diagnostics.contextScreenshot"), provider.capabilities.context?.screenshot ? t("agent.diagnostics.providerSupported") : t("agent.diagnostics.providerUnsupported")],
+                                            [t("agent.diagnostics.contextPreland"), provider.capabilities.context?.attachmentPreland ? t("agent.diagnostics.providerSupported") : t("agent.diagnostics.providerUnsupported")],
                                         ];
                                         return (
                                             <div key={provider.id} className="grid gap-1.5 text-xs leading-5">

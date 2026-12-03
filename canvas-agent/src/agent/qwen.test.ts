@@ -123,7 +123,7 @@ after(() => {
 
 test("qwen 注册进宿主注册表，能力声明 attachments=false", () => {
     assert.equal(getProvider("qwen"), qwenProvider);
-    assert.deepEqual(qwenProvider.capabilities(), { stateful: true, tools: "mcp", attachments: false, contextWindow: null });
+    assert.deepEqual(qwenProvider.capabilities(), { stateful: true, tools: "mcp", attachments: false, contextWindow: null, context: { projectMemory: false, screenshot: false, attachmentPreland: false } });
 });
 
 test("probeQwen 实探假 CLI 版本，登录态随 ~/.qwen 目录存在与否如实变化（不存在为 null）", async () => {

@@ -7,6 +7,7 @@ import { AGENT_PROMPT } from "../config.js";
 import { createAgentLogWriter } from "../utils/agent-runtime.js";
 import { errorMessage, type JsonRecord } from "../utils/value.js";
 import { canvasAgentMcpCommand } from "./codex-client.js";
+import { buildProjectMemoryInjection, getDefaultProjectMemoryStore } from "./project-memory.js";
 import { agentErrorPayload, isMissingExecutableError, type AgentErrorCode, type AgentProvider, type AgentProviderDescriptor, type AgentProviderStatus, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
 import type { AgentEmit } from "./types.js";
 
@@ -16,9 +17,11 @@ export const claudeDescriptor: AgentProviderDescriptor = {
     label: "Claude Code",
     probe: () => probeClaude(),
     // 会话在 Claude 侧以 session_id 持久化（stateful）；上下文上限按 Claude Code 当前口径 200k。
-    capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: 200_000 }),
+    // F4：项目记忆经 --append-system-prompt 注入、截图由面板随附件下发、附件预落在路由层完成，三件上下文能力齐备。
+    capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: 200_000, context: { projectMemory: true, screenshot: true, attachmentPreland: true } }),
     // Claude CLI 没有机器可读的模型清单接口；与 ComfyReel 同口径，写死官方三档别名。
     listModels: async () => ["sonnet", "opus", "haiku"],
+    modelsSource: "static",
 };
 
 /** Claude Code 运行时：回合执行走系统 claude CLI 子进程，事件归一成与内置 Agent 同形的 item 事件。 */
@@ -189,11 +192,15 @@ function runClaudeProviderTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnH
     const images = claudeImages(turn);
     const resumeToken = String(turn.resumeToken || "").trim() || (conversationId ? claudeSessionByConversation.get(conversationId) : undefined);
     const mcp = canvasAgentMcpCommand();
+    // F4 项目记忆注入：走 Claude 的正式系统提示通道（--append-system-prompt 追加在 AGENT_PROMPT 之后）；
+    // 无 projectId 或该项目无条目时系统提示与此前逐字一致。
+    const memorySection = turn.projectId ? buildProjectMemoryInjection(getDefaultProjectMemoryStore(), turn.projectId) : null;
+    const systemPrompt = memorySection ? `${AGENT_PROMPT}\n\n${memorySection}` : AGENT_PROMPT;
     const args = [
         "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
         "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: { "xhcy-canvas": { command: mcp.command, args: mcp.args } } }),
         "--allowedTools", "mcp__xhcy-canvas__*",
-        "--append-system-prompt", AGENT_PROMPT,
+        "--append-system-prompt", systemPrompt,
         ...(turn.model ? ["--model", turn.model] : []),
         ...(resumeToken ? ["--resume", resumeToken] : []),
         ...(images.length ? ["--input-format", "stream-json"] : [turn.userText]),

@@ -25,7 +25,18 @@ export type AgentProviderDiagnostics = {
     id: string;
     label: string;
     status: { available: boolean; version: string | null; loggedIn: boolean | null; detail?: string };
-    capabilities: { stateful: boolean; tools: string; attachments: boolean; contextWindow: number | null };
+    capabilities: {
+        stateful: boolean;
+        tools: string;
+        attachments: boolean;
+        contextWindow: number | null;
+        /** F4 上下文能力（项目记忆注入/截图回读/附件预落）；服务端未声明时按全不支持处理。 */
+        context?: { projectMemory: boolean; screenshot: boolean; attachmentPreland: boolean };
+    };
+    /** F3 模型清单（服务端 listModels 的结果；空数组 = 无可选清单，面板只给「默认」）。 */
+    models?: string[];
+    /** F3 模型清单来源：probe 实探 / static 静态清单 / config 配置文件 / session 会话目录 / none 无清单。 */
+    modelsSource?: string;
 };
 export type AgentCreationMode = "free" | "script-original" | "script-adapt" | "direct" | "prompt-optimize";
 export type AgentModel = {

@@ -128,7 +128,7 @@ test("claude 注册进宿主注册表且排在 codex 之后", () => {
         listProviders().map((provider) => provider.id),
         ["native", "codex", "claude", "qwen", "opencode", "hermes", "antigravity", "codebuddy", "deepseek", "pi"],
     );
-    assert.deepEqual(claudeProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: 200_000 });
+    assert.deepEqual(claudeProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: 200_000, context: { projectMemory: true, screenshot: true, attachmentPreland: true } });
 });
 
 test("probeClaude 实探假 CLI 版本，登录态随凭据文件存在与否如实变化", async () => {

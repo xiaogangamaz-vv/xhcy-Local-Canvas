@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 
 import { errorMessage, type JsonRecord } from "../utils/value.js";
-import { agentErrorPayload, isMissingExecutableError, type AgentErrorCode, type AgentProvider, type AgentProviderCapabilities, type AgentProviderStatus, type TurnHandle, TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
+import { agentErrorPayload, isMissingExecutableError, type AgentErrorCode, type AgentModelsSource, type AgentProvider, type AgentProviderCapabilities, type AgentProviderStatus, type TurnHandle, TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
 import type { AgentEmit } from "./types.js";
 
 /**
@@ -386,6 +386,9 @@ export abstract class AcpProviderBase implements AgentProvider {
     abstract readonly id: string;
     abstract readonly label: string;
 
+    /** 模型清单来源：ACP 目录只能从会话响应里拿（见类头注释），全家统一 "session"。 */
+    readonly modelsSource: AgentModelsSource = "session";
+
     /** stopReason → 给用户的错误文案（end_turn/cancelled 之外）；子类按上游口径覆盖。 */
     protected stopReasonErrors: Record<string, string> = {};
     /** 个别 ACP 实现的 tool_call 首帧不带 rawInput（如 OpenCode）：置 true 时先缓存，等带 rawInput 的 update 到达再发 item.started。 */
@@ -549,7 +552,8 @@ export abstract class AcpProviderBase implements AgentProvider {
 
     /** ACP 运行时能力：会话在 agent 侧持久化（stateful）；上下文上限随模型而定，不在此固定。 */
     capabilities(): AgentProviderCapabilities {
-        return { stateful: true, tools: "mcp", attachments: true, contextWindow: null };
+        // F4 上下文能力：截图回读是面板侧随附件下发（attachments=true 即可）；项目记忆注入与附件预落只在 native/codex/claude 的组装路径里有，ACP 家如实报不支持。
+        return { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } };
     }
 
     /** 模型清单来自最近一次会话响应的目录缓存；首回合前为空（如实呈现，不编造）。 */
