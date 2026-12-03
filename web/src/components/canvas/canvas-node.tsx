@@ -10,6 +10,8 @@ import { previewUrlFor, videoPosterUrlFor } from "@/services/image-storage";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { computeKeyboardMoveIds, setKeyboardMovePreview, useKeyboardMovePreview } from "@/lib/canvas/keyboard-move-preview";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
+import { getSandboxNodeFields } from "@/lib/canvas/plugin-sandbox-bridge";
+import { SandboxNodeFrame } from "@/components/canvas/nodes/sandbox-node-frame";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/types/canvas";
 import type { CanvasNodeContentProps, CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
@@ -642,6 +644,13 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
 
     if (InternalContent) return <InternalContent {...props} />;
+
+    // B2 sandbox nodes render inside an isolated iframe through the bridge; they never
+    // mount plugin code into the host React tree, so this branch precedes Content.
+    const sandbox = getSandboxNodeFields(definition);
+    if (sandbox && props.pluginContext) {
+        return <SandboxNodeFrame ctx={props.pluginContext} sandboxHtml={sandbox.sandboxHtml} />;
+    }
 
     // Render plugin nodes with their registered renderer, or show the missing-plugin placeholder.
     if (definition?.Content && props.pluginContext) {

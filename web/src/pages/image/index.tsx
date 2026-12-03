@@ -19,6 +19,7 @@ import { requestEdit, requestGeneration } from "@/services/api/image";
 import { deleteStoredImages, ensureImagePreview, getImagePreviewRevision, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
+import { collectKnownSecrets, sanitizeSecretsInData } from "@/lib/secret-scrub";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import { acquireGenerationSlot, GENERATION_MAX_CONCURRENCY, releaseGenerationSlot } from "@/lib/canvas/generation-scheduler";
 import type { ReferenceImage } from "@/types/image";
@@ -312,7 +313,10 @@ export default function ImagePage() {
     };
 
     const saveLog = (log: GenerationLog) => {
-        void logStore.setItem(log.id, serializeLog(log)).then(refreshLogs);
+        // 落盘前净化（密钥净化层接入点 2/3）：日志持久化在本地，prompt/标题等字段可能被粘进渠道 key，
+        // 先 serialize（剥离已存图 dataUrl）再整体脱敏后写入；本页日志无 error 字段，失败原因走任务记录一路。
+        const safeLog = sanitizeSecretsInData(serializeLog(log), collectKnownSecrets(useConfigStore.getState().config)).value;
+        void logStore.setItem(log.id, safeLog).then(refreshLogs);
     };
 
     const refreshLogs = async () => setLogs(await readStoredLogs());

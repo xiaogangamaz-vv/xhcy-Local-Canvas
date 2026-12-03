@@ -7,8 +7,10 @@ import { localForageStorage, onStorageWriteResult } from "@/lib/localforage-stor
 import { detectProjectSaveConflicts, readPersistedRevisions } from "@/lib/canvas/project-save-conflict";
 import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
 import { sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
+import { collectKnownSecrets, sanitizeSecretsInData, scrubErrorText } from "@/lib/secret-scrub";
+import { useConfigStore } from "@/stores/use-config-store";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
-import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
+import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, CanvasNodeMetadata, ViewportTransform } from "@/types/canvas";
 
 export type CanvasProject = {
     id: string;
@@ -70,6 +72,34 @@ let baseProjectRevisions = new Map<string, string>();
 /** 检出冲突被拦下的最新 payload；冲突未决期间的新编辑只更新它、不落盘，等用户裁决。 */
 let heldConflictPayload: string | null = null;
 let flushChain: Promise<void> = Promise.resolve();
+
+/**
+ * 节点错误净化（密钥净化层接入点，补接画布面）：节点 metadata.errorDetails 与 images/texts
+ * 条目的 errorDetails 会随项目数据落盘，上游错误文本常裹挟回显的请求头/URL，其中的渠道
+ * key 必须先脱敏。收口点选在 store 层：画布页的本地 nodes 状态经 updateProject 单点汇入
+ * 本 store，生成分发、Agent ops、配音、插件宿主等一切节点改动都先落到该本地状态再汇入；
+ * 导入与同步替换走 importProject / replaceProjects，同样在此净化。错误原文显形纪律不变——
+ * 显形的是脱敏后的文本，命中时末尾带注记（见 scrubErrorText）。无 errorDetails 的节点
+ * 原样返回（不产生新对象），不拖慢无错误节点的常规更新。
+ */
+export function scrubCanvasNodeErrors(node: CanvasNodeData, secrets: readonly string[]): CanvasNodeData {
+    const metadata = node.metadata;
+    if (!metadata) return node;
+    const hasErrorDetails = Boolean(metadata.errorDetails || metadata.images?.some((image) => image.errorDetails) || metadata.texts?.some((text) => text.errorDetails));
+    if (!hasErrorDetails) return node;
+    let nextMetadata: CanvasNodeMetadata = { ...metadata };
+    if (metadata.errorDetails) nextMetadata.errorDetails = scrubErrorText(metadata.errorDetails, secrets);
+    if (metadata.images) nextMetadata.images = metadata.images.map((image) => (image.errorDetails ? { ...image, errorDetails: scrubErrorText(image.errorDetails, secrets) } : image));
+    if (metadata.texts) nextMetadata.texts = metadata.texts.map((text) => (text.errorDetails ? { ...text, errorDetails: scrubErrorText(text.errorDetails, secrets) } : text));
+    // 结构级兜底：秘密若混在 errorDetails 以外的元数据字符串里（如上游回显的请求头），再过一遍结构净化。
+    nextMetadata = sanitizeSecretsInData(nextMetadata, secrets).value;
+    return { ...node, metadata: nextMetadata };
+}
+
+function scrubProjectNodes(nodes: CanvasNodeData[]): CanvasNodeData[] {
+    const secrets = collectKnownSecrets(useConfigStore.getState().config);
+    return nodes.map((node) => scrubCanvasNodeErrors(node, secrets));
+}
 
 function syncBaseRevisions(projects: { id: string; updatedAt: string }[]) {
     baseProjectRevisions = new Map(projects.map((project) => [project.id, project.updatedAt]));
@@ -216,7 +246,7 @@ export const useCanvasStore = create<CanvasStore>()(
                     title: typeof clean.title === "string" && clean.title ? clean.title : i18n.t("canvas.project.imported"),
                     createdAt: typeof clean.createdAt === "string" && clean.createdAt ? clean.createdAt : now,
                     updatedAt: now,
-                    nodes: clean.nodes || [],
+                    nodes: scrubProjectNodes(clean.nodes || []),
                     connections: clean.connections || [],
                     chatSessions: clean.chatSessions || [],
                     activeChatId: clean.activeChatId || null,
@@ -244,11 +274,21 @@ export const useCanvasStore = create<CanvasStore>()(
                     const deletedProjects = [...state.deletedProjects.filter((item) => !removing.has(item.id)), ...ids.map((id) => ({ id, deletedAt: now }))];
                     return { projects, deletedProjects };
                 }),
-            replaceProjects: (projects, deletedProjects = []) => set({ projects: projects.map((project) => sanitizeProjectData(project).project as CanvasProject), deletedProjects }),
+            replaceProjects: (projects, deletedProjects = []) =>
+                set({
+                    projects: projects.map((project) => {
+                        const clean = sanitizeProjectData(project).project as CanvasProject;
+                        return { ...clean, nodes: scrubProjectNodes(clean.nodes || []) };
+                    }),
+                    deletedProjects,
+                }),
             updateProject: (id, patch) =>
-                set((state) => ({
-                    projects: state.projects.map((project) => (project.id === id ? { ...project, ...patch, updatedAt: new Date().toISOString() } : project)),
-                })),
+                set((state) => {
+                    const safePatch = patch.nodes ? { ...patch, nodes: scrubProjectNodes(patch.nodes) } : patch;
+                    return {
+                        projects: state.projects.map((project) => (project.id === id ? { ...project, ...safePatch, updatedAt: new Date().toISOString() } : project)),
+                    };
+                }),
         }),
         {
             name: CANVAS_STORE_KEY,

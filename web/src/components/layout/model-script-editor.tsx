@@ -1,13 +1,14 @@
 import { javascript } from "@codemirror/lang-javascript";
 import CodeMirror from "@uiw/react-codemirror";
 import { Button, Modal } from "antd";
-import { AlertTriangle, Copy } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { Copy, Info, ShieldAlert, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useCopyText } from "@/hooks/use-copy-text";
 import { getPluginAuthoringPrompt, getPluginReturn, getPluginTemplates, getPluginVariables } from "@/services/api/model-plugin";
-import type { ModelCapability } from "@/stores/use-config-store";
+import { getModelScriptTrustState, resolveModelScriptScope, revokeScript, trustScript, type ModelScriptTrustState } from "@/services/api/model-plugin-trust";
+import { useConfigStore, type ModelCapability } from "@/stores/use-config-store";
 
 function isDarkMode() {
     return typeof document !== "undefined" && document.documentElement.classList.contains("dark");
@@ -44,6 +45,25 @@ export function ModelScriptEditor({ open, capability, modelName, value, onSave, 
     const capabilityLabel = t(`config.channelEditor.capabilities.${capability}`);
     const hasScript = Boolean(draft.trim());
 
+    // Trust gate (plugin security line batch 1-B): the state follows the draft's
+    // content hash, so editing even one character drops it back to untrusted.
+    const config = useConfigStore((state) => state.config);
+    const scopeId = useMemo(() => resolveModelScriptScope(config, modelName), [config, modelName]);
+    const [trustState, setTrustState] = useState<ModelScriptTrustState | null>(null);
+    useEffect(() => {
+        if (!open || !draft.trim()) {
+            setTrustState(null);
+            return;
+        }
+        let cancelled = false;
+        void getModelScriptTrustState(scopeId, draft).then((state) => {
+            if (!cancelled) setTrustState(state);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [open, scopeId, draft]);
+
     return (
         <Modal
             open={open}
@@ -67,8 +87,8 @@ export function ModelScriptEditor({ open, capability, modelName, value, onSave, 
                         {modelName ? ` · ${modelName}` : ""}
                     </div>
                     <div className="mt-1 text-xs text-stone-500">{t("config.scriptEditor.description")}</div>
-                    <div className="mt-2 flex max-w-3xl items-start gap-1.5 text-xs leading-5 text-amber-600 dark:text-amber-500">
-                        <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                    <div className="mt-2 flex max-w-3xl items-start gap-1.5 text-xs leading-5 text-stone-500 dark:text-stone-400">
+                        <Info className="mt-0.5 size-3.5 shrink-0" />
                         <span>{t("config.scriptEditor.apiKeyNotice")}</span>
                     </div>
                 </header>
@@ -143,6 +163,37 @@ export function ModelScriptEditor({ open, capability, modelName, value, onSave, 
                             </div>
                             <span className="shrink-0 text-[11px] text-stone-400">{hasScript ? t("config.scriptEditor.editorFilled") : t("config.scriptEditor.editorEmpty")}</span>
                         </div>
+                        {hasScript && trustState ? (
+                            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-stone-200 px-4 py-2 dark:border-stone-800">
+                                {trustState === "untrusted" ? <ShieldAlert className="size-4 shrink-0 text-red-500" /> : <ShieldCheck className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />}
+                                <span className="text-xs text-stone-600 dark:text-stone-300">{t(trustState === "builtin" ? "config.scriptEditor.trustBuiltin" : trustState === "trusted" ? "config.scriptEditor.trustTrusted" : "config.scriptEditor.trustUntrusted")}</span>
+                                {trustState !== "builtin" ? <span className="text-[11px] text-stone-400">{t("config.scriptEditor.trustHint")}</span> : null}
+                                {trustState === "untrusted" ? (
+                                    <Button
+                                        size="small"
+                                        type="primary"
+                                        className="ml-auto"
+                                        onClick={() => {
+                                            void trustScript(scopeId, draft).then(() => setTrustState("trusted"));
+                                        }}
+                                    >
+                                        {t("config.scriptEditor.trustScript")}
+                                    </Button>
+                                ) : null}
+                                {trustState === "trusted" ? (
+                                    <Button
+                                        size="small"
+                                        type="text"
+                                        className="ml-auto"
+                                        onClick={() => {
+                                            void revokeScript(scopeId, draft).then(() => setTrustState("untrusted"));
+                                        }}
+                                    >
+                                        {t("config.scriptEditor.revokeTrust")}
+                                    </Button>
+                                ) : null}
+                            </div>
+                        ) : null}
                         <div className="min-h-0 flex-1 overflow-hidden">
                             <CodeMirror
                                 value={draft}

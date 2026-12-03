@@ -3,6 +3,8 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import { nanoid } from "nanoid";
 import { localForageStorage } from "@/lib/localforage-storage";
+import { collectKnownSecrets, sanitizeSecretsInData, scrubErrorText } from "@/lib/secret-scrub";
+import { useConfigStore } from "@/stores/use-config-store";
 
 // Unified generation task records for canvas generations, workbench dispatches, and Agent-triggered runs.
 // The task center overlay and the Agent's generation_get_status tool both read from this store.
@@ -86,12 +88,22 @@ function trimTasks(tasks: GenerationTaskRecord[]) {
     return tasks.length > MAX_TASKS ? tasks.slice(0, MAX_TASKS) : tasks;
 }
 
+// 落盘前净化（密钥净化层接入点 1/3）：任务记录经 zustand persist 持久化并在任务中心展示，
+// 上游错误文本常裹挟回显的请求头/URL，其中的渠道 key 必须先脱敏。错误原文显形纪律不变——
+// 显形的是脱敏后的文本，命中时 error 末尾带注记（见 scrubErrorText）。
+function scrubTaskRecord<T extends Partial<GenerationTaskRecord>>(record: T): T {
+    const secrets = collectKnownSecrets(useConfigStore.getState().config);
+    const withScrubbedError = typeof record.error === "string" ? { ...record, error: scrubErrorText(record.error, secrets) } : record;
+    return sanitizeSecretsInData(withScrubbedError, secrets).value;
+}
+
 export const useGenerationTaskStore = create<GenerationTaskStore>()(
     persist(
         (set, get) => ({
             tasks: [],
-            upsertTask: (record) =>
+            upsertTask: (rawRecord) =>
                 set((state) => {
+                    const record = scrubTaskRecord(rawRecord);
                     const now = new Date().toISOString();
                     const existing = state.tasks.find((task) => task.id === record.id);
                     if (!existing) {
@@ -130,13 +142,15 @@ export const useGenerationTaskStore = create<GenerationTaskStore>()(
                     createdAt: now,
                     updatedAt: now,
                 };
-                set((state) => ({ tasks: trimTasks([record, ...state.tasks]) }));
-                return record;
+                const safeRecord = scrubTaskRecord(record);
+                set((state) => ({ tasks: trimTasks([safeRecord, ...state.tasks]) }));
+                return safeRecord;
             },
-            finishTask: (id, patch) =>
+            finishTask: (id, rawPatch) =>
                 set((state) => ({
                     tasks: state.tasks.map((task) => {
                         if (task.id !== id) return task;
+                        const patch = scrubTaskRecord(rawPatch);
                         const now = new Date().toISOString();
                         const status = patch.status ?? task.status;
                         return {

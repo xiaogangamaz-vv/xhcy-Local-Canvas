@@ -1,7 +1,10 @@
 import axios, { type AxiosRequestConfig } from "axios";
 
 import i18n from "@/i18n";
-import { buildApiUrl, withLocalProxy, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { buildApiUrl, normalizeLocalProxyUrl, withLocalProxy, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+
+import { runModelPluginInSandbox } from "./model-plugin-sandbox-client";
+import { MODEL_SCRIPT_UNTRUSTED_CODE, assertModelScriptTrusted, resolveModelScriptScope } from "./model-plugin-trust";
 
 type RequestOptions = { signal?: AbortSignal };
 
@@ -16,8 +19,6 @@ export type PluginHttp = {
     post: (path: string, body?: unknown, options?: PluginHttpOptions) => Promise<unknown>;
     get: (path: string, options?: PluginHttpOptions) => Promise<unknown>;
 };
-
-export type PluginPollOptions = { intervalMs?: number; timeoutMs?: number };
 
 export type RunPluginArgs = {
     capability: ModelCapability;
@@ -44,15 +45,82 @@ function pluginUrl(config: AiConfig, path: string) {
     return buildApiUrl(config.baseUrl, path.startsWith("/") ? path : `/${path}`);
 }
 
+/**
+ * The value scripts see as their `apiKey` local. It is NOT the channel key: the host
+ * substitutes the real key at egress time (see resolvePluginEgress) for requests that
+ * stay on the channel's own origin, so the real key never enters the script's realm
+ * and cannot be exfiltrated to a third-party origin by a malicious or buggy script.
+ */
+export const PLUGIN_API_KEY_PLACEHOLDER = "__XHcy_MODEL_PLUGIN_KEY__";
+
+function substituteApiKeyPlaceholder(value: string, apiKey: string): string {
+    return value.split(PLUGIN_API_KEY_PLACEHOLDER).join(apiKey);
+}
+
+/**
+ * Origin a plugin request is destined for, judged BEFORE any local-proxy rewriting:
+ * absolute http(s) URLs speak for themselves; relative paths are resolved against
+ * config.baseUrl by pluginUrl/buildApiUrl, so they sit on the baseUrl origin by
+ * construction. Returns null when the relevant side cannot be parsed.
+ */
+function pluginTargetOrigin(config: AiConfig, rawUrl: string): string | null {
+    try {
+        return new URL(/^https?:/i.test(rawUrl) ? rawUrl : config.baseUrl).origin;
+    } catch {
+        return null;
+    }
+}
+
+function isSamePluginOrigin(config: AiConfig, rawUrl: string): boolean {
+    const target = pluginTargetOrigin(config, rawUrl);
+    if (!target) return false; // fail-closed: unparseable target counts as cross-origin
+    try {
+        return target === new URL(config.baseUrl).origin;
+    } catch {
+        return false; // fail-closed: unparseable baseUrl counts as cross-origin
+    }
+}
+
+export type PluginEgressOptions = { autoAuth?: boolean };
+
+/**
+ * Single egress gate for every plugin-script request. The URL is resolved exactly as
+ * the helpers always resolved it (pluginUrl: relative paths join baseUrl, absolute
+ * URLs pass through, local-proxy behaviour unchanged); only credentials are gated:
+ * - Same origin as config.baseUrl: PLUGIN_API_KEY_PLACEHOLDER occurrences in header
+ *   values are replaced with the real key. With autoAuth (the http helper) a real
+ *   `Authorization: Bearer <key>` is also added when the script did not set an
+ *   Authorization header itself — a script-provided Authorization always wins,
+ *   matching the previous spread order.
+ * - Cross origin (or unparseable on either side, fail-closed): no Authorization is
+ *   attached and placeholders are left untouched, so the real key can never leave
+ *   for a third-party origin; the remote end rejects the placeholder and the failure
+ *   surfaces in the script's result.
+ * The URL string itself is never substituted — a placeholder embedded in a URL
+ * stays literal on every origin.
+ */
+export function resolvePluginEgress(config: AiConfig, rawUrl: string, headers?: Record<string, string>, options?: PluginEgressOptions): { url: string; headers: Record<string, string> } {
+    const sameOrigin = isSamePluginOrigin(config, rawUrl);
+    const next: Record<string, string> = {};
+    for (const [name, value] of Object.entries(headers ?? {})) {
+        next[name] = sameOrigin ? substituteApiKeyPlaceholder(value, config.apiKey) : value;
+    }
+    if (sameOrigin && options?.autoAuth && !Object.keys(next).some((name) => name.toLowerCase() === "authorization")) {
+        next.Authorization = `Bearer ${config.apiKey}`;
+    }
+    return { url: pluginUrl(config, rawUrl), headers: next };
+}
+
 function createPluginHttp(config: AiConfig, options?: RequestOptions): PluginHttp {
     const run = async (method: "get" | "post", path: string, body: unknown, opts?: PluginHttpOptions) => {
         const isForm = typeof FormData !== "undefined" && body instanceof FormData;
+        const egress = resolvePluginEgress(config, path, pluginHeaders(opts?.headers, method === "post" && !isForm && body !== undefined), { autoAuth: true });
         const response = await axios.request({
             method,
-            url: pluginUrl(config, path),
+            url: egress.url,
             data: method === "post" ? body : undefined,
             params: opts?.params,
-            headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers }, method === "post" && !isForm && body !== undefined),
+            headers: egress.headers,
             responseType: opts?.responseType || "json",
             signal: options?.signal,
         });
@@ -65,99 +133,61 @@ function createPluginHttp(config: AiConfig, options?: RequestOptions): PluginHtt
     };
 }
 
-/** Raw request with no automatic auth header — the script controls method, url, headers, body entirely. */
+function isPlainHeaderRecord(value: unknown): value is Record<string, string> {
+    return typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof axios.AxiosHeaders);
+}
+
+/**
+ * Raw request — the script controls method, url, headers, body entirely and no auth
+ * header is ever attached automatically. Headers still pass through
+ * resolvePluginEgress: placeholder values are substituted only for same-origin
+ * targets. Substitution covers plain-object headers; an AxiosHeaders instance (or
+ * any other shape) is passed through untouched, so scripts that rely on credential
+ * substitution should pass plain objects.
+ */
 function createPluginRequest(config: AiConfig, options?: RequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
-        const response = await axios.request({ ...requestConfig, url: pluginUrl(config, requestConfig.url), signal: options?.signal });
+        const rawHeaders = requestConfig.headers;
+        const headers = isPlainHeaderRecord(rawHeaders) ? resolvePluginEgress(config, requestConfig.url, rawHeaders).headers : rawHeaders;
+        const response = await axios.request({ ...requestConfig, url: pluginUrl(config, requestConfig.url), headers, signal: options?.signal });
         return response.data;
     };
 }
 
-function sleep(ms: number, signal?: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(new DOMException("Aborted", "AbortError"));
-            return;
-        }
-        const timer = setTimeout(resolve, ms);
-        signal?.addEventListener(
-            "abort",
-            () => {
-                clearTimeout(timer);
-                reject(new DOMException("Aborted", "AbortError"));
-            },
-            { once: true },
-        );
-    });
-}
-
-function createPoll(signal?: AbortSignal) {
-    return async function poll<T, R>(request: () => Promise<T>, extract: (value: T) => R | null | undefined | false, options?: PluginPollOptions): Promise<R> {
-        const intervalMs = options?.intervalMs ?? 2500;
-        const timeoutMs = options?.timeoutMs ?? 300000;
-        const deadline = performance.now() + timeoutMs;
-        for (;;) {
-            if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-            const result = extract(await request());
-            if (result !== null && result !== undefined && result !== false) return result;
-            if (performance.now() >= deadline) throw new Error(i18n.t("modelPlugin.pollTimeout"));
-            await sleep(intervalMs, signal);
-        }
-    };
+/** The pair of egress-gated helpers handed to plugin scripts (and to host callers). */
+export function createPluginEgress(config: AiConfig, options?: RequestOptions): { http: PluginHttp; request: ReturnType<typeof createPluginRequest> } {
+    return { http: createPluginHttp(config, options), request: createPluginRequest(config, options) };
 }
 
 /**
- * Run a user-authored model call script. Locals are injected (see PLUGIN_VARIABLES); templates wrap them in an async function.
- * The script still runs as an async function body and must `return` the result.
+ * Run a user-authored model call script. The script runs as an async function body
+ * and must `return` the result; locals are injected (see getPluginVariables).
+ * Execution happens inside the QuickJS sandbox worker (plugin security line,
+ * batch 2 — see model-plugin-sandbox-client.ts): the script never runs in the page
+ * realm, and the `apiKey` local it sees is PLUGIN_API_KEY_PLACEHOLDER, never the
+ * real channel key. Its http/request calls leave the sandbox as RPC descriptions
+ * and are executed here through createPluginEgress, which substitutes the real key
+ * for same-origin requests only (see resolvePluginEgress). If the sandbox cannot
+ * be created the client throws a "sandbox unavailable" error — there is no
+ * page-realm fallback.
  */
 export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<T> {
+    // Trust gate (plugin security line batch 1-B): built-in templates and scripts the
+    // user explicitly trusted in the script editor run; anything else is refused
+    // before any request is built. See model-plugin-trust.ts.
+    await assertModelScriptTrusted(resolveModelScriptScope(args.config), args.script);
     const { config } = args;
-    const http = createPluginHttp(config, { signal: args.signal });
-    const request = createPluginRequest(config, { signal: args.signal });
-    const poll = createPoll(args.signal);
-    const runner = new Function(
-        "prompt",
-        "images",
-        "videos",
-        "audios",
-        "messages",
-        "params",
-        "model",
-        "baseUrl",
-        "apiKey",
-        "systemPrompt",
-        "reasoningEffort",
-        "http",
-        "request",
-        "poll",
-        "sleep",
-        "signal",
-        "onDelta",
-        `"use strict"; return (async () => {\n${args.script}\n})();`,
-    ) as (...fnArgs: unknown[]) => Promise<T>;
+    const { http, request } = createPluginEgress(config, { signal: args.signal });
     try {
-        return await runner(
-            args.prompt || "",
-            args.images || [],
-            args.videos || [],
-            args.audios || [],
-            args.messages || [],
-            args.params || {},
-            config.model,
-            config.baseUrl,
-            config.apiKey,
-            config.systemPrompt || "",
-            config.reasoningEffort,
+        return await runModelPluginInSandbox<T>(args, {
             http,
-            request,
-            poll,
-            (ms: number) => sleep(ms, args.signal),
-            args.signal,
-            args.onDelta,
-        );
+            request: (requestConfig) => request(requestConfig as AxiosRequestConfig & { url: string }),
+            localProxyBase: config.proxyEnabled ? normalizeLocalProxyUrl(config.proxyUrl) || null : null,
+        });
     } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") throw error;
         if (axios.isCancel(error)) throw error;
+        if ((error as { code?: unknown } | null)?.code === MODEL_SCRIPT_UNTRUSTED_CODE) throw error;
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(i18n.t("modelPlugin.executionFailed", { message }));
     }
@@ -241,7 +271,7 @@ export function getPluginTemplates(): Record<ModelCapability, PluginTemplate[]> 
  * @param {string} [params.background] - "transparent" when requested
  * @param {string} model
  * @param {string} baseUrl
- * @param {string} apiKey
+ * @param {string} apiKey - host-substituted placeholder, not the real key: the host swaps in the real key at egress for same-origin requests only
  * @param {function} request - raw HTTP helper; relative urls join baseUrl without /v1
  * @returns {Promise<string[]>} image URLs or data URLs
  */
@@ -335,7 +365,7 @@ return await generateImage({
  * @param {number} params.count - number of generateContent calls
  * @param {string} model
  * @param {string} baseUrl
- * @param {string} apiKey
+ * @param {string} apiKey - host-substituted placeholder, not the real key: the host swaps in the real key at egress for same-origin requests only
  * @param {function} request
  * @returns {Promise<string[]>} image data URLs
  */
@@ -451,7 +481,7 @@ return await generateImage({
  * @param {boolean} params.watermark
  * @param {string} model
  * @param {string} baseUrl
- * @param {string} apiKey
+ * @param {string} apiKey - host-substituted placeholder, not the real key: the host swaps in the real key at egress for same-origin requests only
  * @param {function} request
  * @param {function} poll
  * @returns {Promise<{url: string}|Blob>}
@@ -574,10 +604,10 @@ return await generateVideo({
  * @param {boolean} params.watermark - sent as addWatermark
  * @param {string} model
  * @param {string} baseUrl
- * @param {string} apiKey
+ * @param {string} apiKey - host-substituted placeholder, not the real key: the host swaps in the real key at egress for same-origin requests only
  * @param {function} request
  * @param {function} poll
- * @returns {Promise<{url: string}>}
+ * @returns {Promise<Blob>}
  */
 async function generateVideo({
   prompt,
@@ -680,7 +710,7 @@ async function generateVideo({
     },
   });
 
-  return await poll(
+  const { url: videoUri } = await poll(
     () => request({
       method: "get",
       url: \`\${baseUrl}/v1beta/\${op.name}\`,
@@ -693,12 +723,21 @@ async function generateVideo({
       if (!state.done) return null;
       const uri = state.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
       if (!uri) throw new Error("Gemini did not return a video URI");
-      if (uri.includes("key=")) return { url: uri };
-      const separator = uri.includes("?") ? "&" : "?";
-      return { url: uri + separator + "key=" + apiKey };
+      return { url: uri };
     },
     { intervalMs: 5000, timeoutMs: 300000 },
   );
+
+  // The download URI needs the key, but the key must never be embedded in a URL
+  // string (the apiKey local is a host placeholder, not the real key). Fetch the
+  // bytes through the host request helper instead: it substitutes the real key
+  // into the headers when the URI sits on the channel origin.
+  return await request({
+    method: "get",
+    url: videoUri,
+    headers,
+    responseType: "blob",
+  });
 }
 
 return await generateVideo({
@@ -728,7 +767,7 @@ return await generateVideo({
  * @param {string} [params.instructions] - voice style instructions
  * @param {string} model
  * @param {string} baseUrl
- * @param {string} apiKey
+ * @param {string} apiKey - host-substituted placeholder, not the real key: the host swaps in the real key at egress for same-origin requests only
  * @param {function} request
  * @returns {Promise<Blob>}
  */
@@ -783,7 +822,7 @@ return await generateAudio({
  * @param {string} params.voice - prebuilt voice name
  * @param {string} model
  * @param {string} baseUrl
- * @param {string} apiKey
+ * @param {string} apiKey - host-substituted placeholder, not the real key: the host swaps in the real key at egress for same-origin requests only
  * @param {function} request
  * @returns {Promise<{data: string}>}
  */
@@ -851,7 +890,7 @@ return await generateAudio({
  * @param {{role: string, content: string}[]} messages - includes the system message when present
  * @param {string} model
  * @param {string} baseUrl
- * @param {string} apiKey
+ * @param {string} apiKey - host-substituted placeholder, not the real key: the host swaps in the real key at egress for same-origin requests only
  * @param {string} reasoningEffort - "auto" | "low" | "medium" | "high" | "xhigh"; omit reasoning when "auto"
  * @param {function} request
  * @param {function} onDelta - push streaming text
@@ -910,7 +949,7 @@ return await generateText({
  * @param {string} systemPrompt
  * @param {string} model
  * @param {string} baseUrl
- * @param {string} apiKey
+ * @param {string} apiKey - host-substituted placeholder, not the real key: the host swaps in the real key at egress for same-origin requests only
  * @param {function} request
  * @param {function} onDelta - push streaming text
  * @returns {Promise<string>}

@@ -40,6 +40,10 @@ function localPluginsManifest(): Plugin {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
+    // Model-plugin sandbox worker is an ES module worker (QuickJS WASM loader
+    // code-splits via dynamic import); Vite's default worker format "iife"
+    // cannot build it.
+    worker: { format: "es" },
     plugins: [react(), localPluginsManifest()],
     resolve: {
         alias: {

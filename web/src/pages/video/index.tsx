@@ -20,6 +20,7 @@ import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import { boolConfig, modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { collectKnownSecrets, sanitizeSecretsInData, scrubErrorText } from "@/lib/secret-scrub";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ReferenceImage } from "@/types/image";
 import i18n from "@/i18n";
@@ -303,7 +304,12 @@ export default function VideoPage() {
     };
 
     const saveLog = async (log: GenerationLog, resumePending = true) => {
-        await logStore.setItem(log.id, serializeLog(log));
+        // 落盘前净化（密钥净化层接入点 3/3）：error 先走错误文本脱敏（命中附注记），再整体过数据净化后写入。
+        // 注意 refreshLogs 回读的是脱敏后的记录，resumePendingLogs 据此续轮询——task 对象只有 id/provider/model，不受影响。
+        const secrets = collectKnownSecrets(useConfigStore.getState().config);
+        const withScrubbedError = { ...log, error: scrubErrorText(log.error, secrets) };
+        const safeLog = sanitizeSecretsInData(serializeLog(withScrubbedError), secrets).value;
+        await logStore.setItem(log.id, safeLog);
         await refreshLogs(resumePending);
     };
 
