@@ -1,8 +1,9 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import axios from "axios";
+import axios, { AxiosError } from "axios";
 
 import { parseImageSeed, requestEdit, requestGeneration } from "./image";
+import { useAgentStore } from "@/stores/use-agent-store";
 import { defaultConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 
@@ -36,6 +37,7 @@ const reference: ReferenceImage = { id: "ref-1", name: "reference.png", type: "i
 type PostCall = { url: string; body: unknown; headers: Record<string, string> };
 let calls: PostCall[] = [];
 let postSpy: ReturnType<typeof spyOn> | null = null;
+let fetchSpy: ReturnType<typeof spyOn> | null = null;
 
 function mockAxiosPost() {
     calls = [];
@@ -48,6 +50,9 @@ function mockAxiosPost() {
 afterEach(() => {
     postSpy?.mockRestore();
     postSpy = null;
+    fetchSpy?.mockRestore();
+    fetchSpy = null;
+    useAgentStore.setState({ token: "" });
 });
 
 describe("requestEdit on the platform channel", () => {
@@ -216,6 +221,78 @@ describe("seed / negative prompt channel matrix", () => {
         const form = calls[0].body as FormData;
         expect(form.get("seed")).toBe("7");
         expect(form.get("negative_prompt")).toBe("低质量");
+    });
+});
+
+describe("per-image derived Idempotency-Key (canvas multi-image dispatch contract)", () => {
+    // 画布多图生成在 dispatch 层逐张派生 `${任务键}:${序号}` 后以 count=1 逐张调用本模块。
+    // 本模块的义务：把调用方给的键原样带上每次 POST——同任务各张键互不相同、只共享任务前缀，
+    // 否则第 2 张起会与第 1 张同键，被平台判为重复计费请求拒绝。
+    test("two per-image generation calls carry distinct derived keys sharing the task prefix", async () => {
+        mockAxiosPost();
+        await requestGeneration(platformConfig(), "一只猫", { clientOperationId: "task-op:0" });
+        await requestGeneration(platformConfig(), "一只猫", { clientOperationId: "task-op:1" });
+        const keys = calls.map((call) => call.headers["Idempotency-Key"]);
+        expect(keys).toEqual(["task-op:0", "task-op:1"]);
+        expect(new Set(keys).size).toBe(2);
+    });
+
+    test("two per-image edit calls carry distinct derived keys sharing the task prefix", async () => {
+        mockAxiosPost();
+        await requestEdit(platformConfig(), "改图", [reference], { clientOperationId: "task-op:0" });
+        await requestEdit(platformConfig(), "改图", [reference], { clientOperationId: "task-op:1" });
+        const keys = calls.map((call) => call.headers["Idempotency-Key"]);
+        expect(keys).toEqual(["task-op:0", "task-op:1"]);
+        expect(new Set(keys).size).toBe(2);
+    });
+
+    test("a single-image task keeps the bare task key on both generation and edit", async () => {
+        mockAxiosPost();
+        await requestGeneration(platformConfig(), "一只猫", { clientOperationId: "task-op" });
+        await requestEdit(platformConfig(), "改图", [reference], { clientOperationId: "task-op" });
+        expect(calls.map((call) => call.headers["Idempotency-Key"])).toEqual(["task-op", "task-op"]);
+    });
+
+    test("a non-platform whole order stays one POST with the bare key (n carried in the body)", async () => {
+        mockAxiosPost();
+        const config = platformConfig({
+            count: "3",
+            channels: [
+                {
+                    id: "generic",
+                    name: "通用",
+                    baseUrl: "https://api.example.com/v1",
+                    apiKey: "sk-test",
+                    apiFormat: "openai",
+                    models: [{ name: "nano-banana-2", capability: "image" }],
+                },
+            ],
+        });
+        await requestGeneration(config, "一只猫", { clientOperationId: "task-op" });
+        expect(calls).toHaveLength(1);
+        expect((calls[0].body as Record<string, unknown>).n).toBe(3);
+        expect(calls[0].headers["Idempotency-Key"]).toBe("task-op");
+    });
+
+    test("agent proxy resend reuses the same derived key as the failed direct attempt", async () => {
+        calls = [];
+        postSpy = spyOn(axios, "post").mockImplementation(async (url: string, body: unknown, config?: { headers?: Record<string, string> }) => {
+            calls.push({ url, body, headers: config?.headers || {} });
+            throw new AxiosError("Network Error", "ERR_NETWORK");
+        });
+        const proxyBodies: Record<string, unknown>[] = [];
+        fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+            proxyBodies.push(JSON.parse(String(init?.body ?? "")) as Record<string, unknown>);
+            return new Response(JSON.stringify({ ok: true, images: [REF_DATA_URL] }), { status: 200, headers: { "content-type": "application/json" } });
+        });
+        useAgentStore.setState({ url: "http://127.0.0.1:17371", token: "test-token" });
+        const images = await requestGeneration(platformConfig(), "一只猫", { clientOperationId: "task-op:1" });
+        expect(images).toHaveLength(1);
+        // 直连那次带的是派生键，代理重发带的是同一个派生键——同一计费请求重试不换键。
+        expect(calls).toHaveLength(1);
+        expect(calls[0].headers["Idempotency-Key"]).toBe("task-op:1");
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0].clientOperationId).toBe("task-op:1");
     });
 });
 

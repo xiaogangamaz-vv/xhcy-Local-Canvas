@@ -408,11 +408,16 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     try {
                         await acquireGenerationSlot(activeTask.id, controller.signal);
                         await Promise.all(
-                            imageIds.map(async (imageId) => {
+                            imageIds.map(async (imageId, index) => {
+                                // 多图并行逐张发送时每张图派生自己的 clientOperationId（任务键:序号，与 image.ts 整单拆分的
+                                // 后缀约定一致）：共用任务裸键会让第 2 张起与第 1 张带同一个 Idempotency-Key，被平台判为
+                                // 重复计费请求拒绝。单图沿用任务裸键。该图直连若死在网络层，image.ts 会带这个派生键经
+                                // Agent 代理重发（同一计费请求复用同键），不另换键。
+                                const imageClientOperationId = activeTask ? (imageIds.length > 1 ? `${activeTask.clientOperationId}:${index}` : activeTask.clientOperationId) : undefined;
                                 try {
                                     const image = referenceImages.length
-                                        ? await requestEdit({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, { signal: controller.signal, clientOperationId: activeTask?.clientOperationId }).then((items) => items[0])
-                                        : await requestGeneration({ ...generationConfig, count: "1" }, effectivePrompt, { signal: controller.signal, clientOperationId: activeTask?.clientOperationId }).then((items) => items[0]);
+                                        ? await requestEdit({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, { signal: controller.signal, clientOperationId: imageClientOperationId }).then((items) => items[0])
+                                        : await requestGeneration({ ...generationConfig, count: "1" }, effectivePrompt, { signal: controller.signal, clientOperationId: imageClientOperationId }).then((items) => items[0]);
                                     const uploaded = await uploadImage(image.dataUrl, { signal: controller.signal });
                                     const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
                                     const item: CanvasNodeImage = { id: imageId, status: NODE_STATUS_SUCCESS, content: uploaded.url, storageKey: uploaded.storageKey, naturalWidth: uploaded.width, naturalHeight: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType };
