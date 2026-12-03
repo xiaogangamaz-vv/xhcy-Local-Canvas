@@ -1,4 +1,4 @@
-import { FileText, Group, Image as ImageIcon, Music2, Settings2, User, Video } from "lucide-react";
+import { Clapperboard, FileText, Group, Image as ImageIcon, Music2, Settings2, User, Video } from "lucide-react";
 
 import i18n from "@/i18n";
 
@@ -8,6 +8,7 @@ import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import type { CanvasNodeDefinition, CanvasNodeResource } from "@/types/canvas-plugin";
 import { AudioNodeContent } from "./audio-node-content";
 import { CharacterNodeContent } from "./character-node-content";
+import { Director3dNodeContent } from "./director3d-node-content";
 import { GroupNodeContent } from "./group-node-content";
 import { EmptyImageContent, ImageNodeContent } from "./image-node-content";
 import { TextContent } from "./text-node-content";
@@ -37,6 +38,7 @@ const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
     { type: CanvasNodeType.Config, title: i18n.t("canvas.configNode.title"), icon: <Settings2 className={iconClass} />, minimapColor: "#60a5fa", hasSourceHandle: false, InternalContent: EmptyImageContent },
     { type: CanvasNodeType.Group, title: i18n.t("canvas.node.group"), icon: <Group className={iconClass} />, minimapColor: "#94a3b8", InternalContent: GroupNodeContent },
     { type: CanvasNodeType.Character, title: i18n.t("canvas.nodeTypes.character"), icon: <User className={iconClass} />, minimapColor: "#eab308", resource: builtinResource, InternalContent: CharacterNodeContent },
+    { type: CanvasNodeType.Director3d, title: i18n.t("canvas.nodeTypes.director3d"), icon: <Clapperboard className={iconClass} />, minimapColor: "#f43f5e", InternalContent: Director3dNodeContent },
 ].map((def) => {
     const spec = NODE_SPECS[def.type];
     return { ...def, title: spec.title, defaultSize: { width: spec.width, height: spec.height }, defaultMetadata: spec.metadata };

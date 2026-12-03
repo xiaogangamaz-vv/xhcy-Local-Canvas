@@ -23,7 +23,7 @@ export const imageScaleOptions = mediaScaleOptions.map((value) => ({ value, labe
 
 type ImageSettingsPanelProps = {
     config: AiConfig;
-    onConfigChange: (key: "quality" | "size" | "count" | "background", value: string) => void;
+    onConfigChange: (key: "quality" | "size" | "count" | "background" | "seed" | "negativePrompt", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
@@ -141,6 +141,24 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <CountInput value={count} max={maxCount} theme={theme} onChange={(value) => onConfigChange("count", String(value || 1))} />
                     </div>
                 </div>
+                <div className="space-y-2.5">
+                    <div className="space-y-0.5">
+                        <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.seed")}</SettingTitle>
+                        <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                            {t("settingsPanels.image.seedHint")}
+                        </div>
+                    </div>
+                    <SeedInput value={config.seed || ""} placeholder={t("settingsPanels.image.seedPlaceholder")} theme={theme} onChange={(value) => onConfigChange("seed", value)} />
+                </div>
+                <div className="space-y-2.5">
+                    <div className="space-y-0.5">
+                        <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.negativePrompt")}</SettingTitle>
+                        <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                            {t("settingsPanels.image.negativePromptHint")}
+                        </div>
+                    </div>
+                    <TextCommitInput value={config.negativePrompt || ""} placeholder={t("settingsPanels.image.negativePromptPlaceholder")} theme={theme} onChange={(value) => onConfigChange("negativePrompt", value)} />
+                </div>
             </div>
         </ImageSettingsTheme>
     );
@@ -207,6 +225,60 @@ function DimensionInput({ prefix, value, disabled, theme, alignToStep, onChange 
                 className="min-w-0 flex-1 bg-transparent px-2 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 defaultValue={value || ""}
                 key={`${prefix}-${value}`}
+                onBlur={(event) => commit(event.currentTarget)}
+                onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                }}
+                onMouseDown={(event) => event.stopPropagation()}
+            />
+        </label>
+    );
+}
+
+function SeedInput({ value, placeholder, theme, onChange }: { value: string; placeholder: string; theme: CanvasTheme; onChange: (value: string) => void }) {
+    const commit = (input: HTMLInputElement) => {
+        const text = input.value.trim();
+        // 只收整数或空：非法输入回退为当前已存值，不把无法下发的 seed 静默存下。
+        if (text && !/^-?\d+$/.test(text)) {
+            input.value = value;
+            return;
+        }
+        if (text !== value) onChange(text);
+    };
+
+    return (
+        <label className="flex h-9 overflow-hidden rounded-xl text-sm" style={{ background: theme.node.fill, color: theme.node.text }}>
+            <input
+                type="text"
+                inputMode="numeric"
+                className="min-w-0 flex-1 bg-transparent px-3 outline-none"
+                defaultValue={value}
+                key={value}
+                placeholder={placeholder}
+                onBlur={(event) => commit(event.currentTarget)}
+                onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                }}
+                onMouseDown={(event) => event.stopPropagation()}
+            />
+        </label>
+    );
+}
+
+function TextCommitInput({ value, placeholder, theme, onChange }: { value: string; placeholder: string; theme: CanvasTheme; onChange: (value: string) => void }) {
+    const commit = (input: HTMLInputElement) => {
+        const text = input.value.trim();
+        if (text !== value) onChange(text);
+    };
+
+    return (
+        <label className="flex h-9 overflow-hidden rounded-xl text-sm" style={{ background: theme.node.fill, color: theme.node.text }}>
+            <input
+                type="text"
+                className="min-w-0 flex-1 bg-transparent px-3 outline-none"
+                defaultValue={value}
+                key={value}
+                placeholder={placeholder}
                 onBlur={(event) => commit(event.currentTarget)}
                 onKeyDown={(event) => {
                     if (event.key === "Enter") event.currentTarget.blur();

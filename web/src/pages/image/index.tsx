@@ -18,7 +18,9 @@ import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { requestEdit, requestGeneration } from "@/services/api/image";
 import { deleteStoredImages, ensureImagePreview, getImagePreviewRevision, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
+import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
+import { acquireGenerationSlot, GENERATION_MAX_CONCURRENCY, releaseGenerationSlot } from "@/lib/canvas/generation-scheduler";
 import type { ReferenceImage } from "@/types/image";
 import i18n from "@/i18n";
 
@@ -43,6 +45,8 @@ type GenerationResult = {
 type GenerationLog = {
     id: string;
     createdAt: number;
+    /** Agent 派发批次对应的任务中心记录 id（手动运行无此字段）：统一历史读模型据此与任务记录去重。 */
+    taskRecordId?: string;
     title: string;
     prompt: string;
     time: string;
@@ -169,41 +173,62 @@ export default function ImagePage() {
             return;
         }
 
+        // 并发调度：本页生成与画布共用同一个调度器（上限 GENERATION_MAX_CONCURRENCY），不再无限制并发。
+        // 手动运行此前既不建任务记录也不排队；现在与 Agent 派发同口径：先建 queued 记录再抢槽，
+        // 任务中心能统一看到手动批次，排队期间也能从任务中心取消（acquire 会被拒）。
+        const taskId =
+            agentTaskId ?? useGenerationTaskStore.getState().startTask({ source: "image-workbench", kind: "image", status: "queued", model, promptSummary: text }).id;
+        const settleTask = (patch: { status: "succeeded" | "failed"; successCount: number; failCount: number; error?: string }) => {
+            if (agentTaskId) updateAgentTask(agentTaskId, patch);
+            else useGenerationTaskStore.getState().finishTask(taskId, patch);
+        };
+
         setElapsedMs(0);
         setRunning(true);
-        if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
         setPreviewLog(null);
         setResults(Array.from({ length: generationCount }, () => ({ id: nanoid(), status: "pending" })));
         const batchStartedAt = performance.now();
         setStartedAt(batchStartedAt);
 
-        const tasks = Array.from({ length: generationCount }, (_, index) => runGenerationSlot(index, snapshot));
-
-        const result = await Promise.allSettled(tasks);
-        const successImages = result.filter((item): item is PromiseFulfilledResult<GeneratedImage> => item.status === "fulfilled").map((item) => item.value);
-        const successCount = successImages.length;
-        const failCount = generationCount - successCount;
-        const failed = result.find((item): item is PromiseRejectedResult => item.status === "rejected");
-        const error = failed?.reason instanceof Error ? failed.reason.message : failCount ? t("workbench.generationFailed") : undefined;
-        if (agentTaskId) updateAgentTask(agentTaskId, { status: successCount ? "succeeded" : "failed", successCount, failCount, error: successCount ? undefined : error });
+        try {
+            await acquireGenerationSlot(taskId);
+        } catch {
+            // 排队期间被任务中心取消：任务记录已由调度器结清为 cancelled，这里不发任何请求，也不覆盖该状态。
+            setRunning(false);
+            setResults([]);
+            return;
+        }
 
         try {
-            saveLog(
-                buildLog({
-                    prompt: text,
-                    model,
-                    config: { ...snapshot.config, count: String(generationCount) },
-                    references: snapshot.references,
-                    durationMs: performance.now() - batchStartedAt,
-                    successCount,
-                    failCount,
-                    status: successCount ? "success" : "failed",
-                    images: successImages,
-                }),
-            );
-            successCount ? message.success(t("imageWorkbench.generated")) : message.error(failed?.reason instanceof Error ? failed.reason.message : t("workbench.generationFailed"));
+            const result = await settleWithConcurrency(generationCount, GENERATION_MAX_CONCURRENCY, (index) => runGenerationSlot(index, snapshot));
+            const successImages = result.filter((item): item is PromiseFulfilledResult<GeneratedImage> => item.status === "fulfilled").map((item) => item.value);
+            const successCount = successImages.length;
+            const failCount = generationCount - successCount;
+            const failed = result.find((item): item is PromiseRejectedResult => item.status === "rejected");
+            const error = failed?.reason instanceof Error ? failed.reason.message : failCount ? t("workbench.generationFailed") : undefined;
+            settleTask({ status: successCount ? "succeeded" : "failed", successCount, failCount, error: successCount ? undefined : error });
+
+            try {
+                saveLog(
+                    buildLog({
+                        prompt: text,
+                        model,
+                        config: { ...snapshot.config, count: String(generationCount) },
+                        references: snapshot.references,
+                        durationMs: performance.now() - batchStartedAt,
+                        successCount,
+                        failCount,
+                        status: successCount ? "success" : "failed",
+                        images: successImages,
+                        taskRecordId: agentTaskId,
+                    }),
+                );
+                successCount ? message.success(t("imageWorkbench.generated")) : message.error(failed?.reason instanceof Error ? failed.reason.message : t("workbench.generationFailed"));
+            } finally {
+                setRunning(false);
+            }
         } finally {
-            setRunning(false);
+            releaseGenerationSlot(taskId);
         }
     };
 
@@ -339,9 +364,19 @@ export default function ImagePage() {
         if (!snapshot) return;
         setPreviewLog(null);
         setResults((value) => updateResultAt(value, index, { status: "pending", error: undefined, image: undefined }));
+        // 单张重试同样走调度器：建一条 queued 记录抢槽，与整批生成同口径排队/可取消。
+        const retryTask = useGenerationTaskStore.getState().startTask({ source: "image-workbench", kind: "image", status: "queued", model, promptSummary: snapshot.text });
+        try {
+            await acquireGenerationSlot(retryTask.id);
+        } catch {
+            // 排队期间被任务中心取消：记录已结清，把槽位标回失败并给出可见原因，不发请求。
+            setResults((value) => updateResultAt(value, index, { status: "failed", error: t("imageWorkbench.queueCancelled") }));
+            return;
+        }
         const retryStartedAt = performance.now();
         try {
             const image = await runGenerationSlot(index, snapshot);
+            useGenerationTaskStore.getState().finishTask(retryTask.id, { status: "succeeded", successCount: 1, failCount: 0 });
             saveLog(
                 buildLog({
                     prompt: snapshot.text,
@@ -358,6 +393,9 @@ export default function ImagePage() {
             message.success(t("workbench.retrySuccess"));
         } catch {
             // runGenerationSlot has already marked the result as failed.
+            useGenerationTaskStore.getState().finishTask(retryTask.id, { status: "failed", successCount: 0, failCount: 1 });
+        } finally {
+            releaseGenerationSlot(retryTask.id);
         }
     };
 
@@ -853,6 +891,24 @@ function ReferenceOrderButtons({ index, total, onMove }: { index: number; total:
     );
 }
 
+/** 以固定并发上限跑完 count 个槽位，结果按下标收集为 allSettled 形态（单个失败不拖垮整批，进度仍逐张回填）。 */
+async function settleWithConcurrency<T>(count: number, limit: number, run: (index: number) => Promise<T>): Promise<PromiseSettledResult<T>[]> {
+    const outcomes: PromiseSettledResult<T>[] = new Array(count);
+    let nextIndex = 0;
+    const workers = Array.from({ length: Math.min(limit, count) }, async () => {
+        while (nextIndex < count) {
+            const index = nextIndex++;
+            try {
+                outcomes[index] = { status: "fulfilled", value: await run(index) };
+            } catch (reason) {
+                outcomes[index] = { status: "rejected", reason };
+            }
+        }
+    });
+    await Promise.all(workers);
+    return outcomes;
+}
+
 function buildLog({
     prompt,
     model,
@@ -863,6 +919,7 @@ function buildLog({
     failCount,
     status,
     images,
+    taskRecordId,
 }: {
     prompt: string;
     model: string;
@@ -873,6 +930,7 @@ function buildLog({
     failCount: number;
     status: GenerationLog["status"];
     images: GeneratedImage[];
+    taskRecordId?: string;
 }): GenerationLog {
     const logConfig = {
         model: config.model,
@@ -884,6 +942,7 @@ function buildLog({
     return {
         id: nanoid(),
         createdAt: Date.now(),
+        ...(taskRecordId ? { taskRecordId } : {}),
         title: prompt.slice(0, 12) || i18n.t("workbench.untitled"),
         prompt,
         time: new Date().toLocaleString(i18n.resolvedLanguage, { hour12: false }),

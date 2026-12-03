@@ -32,7 +32,7 @@ export type BuildGenerationContextFn = (nodeId: string, nodes: CanvasNodeData[],
 function generationParamTokens(config: AiConfig, mode: CanvasNodeGenerationMode): string[] {
     const raw: Record<string, unknown> =
         mode === "image"
-            ? { model: config.model, size: config.size, quality: config.quality, background: config.background, count: config.count }
+            ? { model: config.model, size: config.size, quality: config.quality, background: config.background, count: config.count, seed: config.seed, negativePrompt: config.negativePrompt }
             : mode === "video"
               ? { model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode }
               : mode === "audio"

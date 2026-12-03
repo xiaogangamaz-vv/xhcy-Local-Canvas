@@ -8,9 +8,9 @@ import { registerBuiltinNodes } from "./builtin-nodes";
 registerBuiltinNodes();
 
 describe("builtin node registry", () => {
-    test("all seven built-in types resolve a renderer through the registry", () => {
+    test("all eight built-in types resolve a renderer through the registry", () => {
         const types = Object.values(CanvasNodeType);
-        expect(types.length).toBe(7);
+        expect(types.length).toBe(8);
         for (const type of types) {
             const definition = getNodeDefinition(type);
             expect(definition, type).toBeDefined();

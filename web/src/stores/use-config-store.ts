@@ -52,6 +52,9 @@ export type AiConfig = {
     quality: string;
     size: string;
     background: string;
+    /** 图片 seed（空 = 随机）与负面提示词：全局设置不提供入口，值来自节点 metadata 经 buildGenerationConfig 合并；可选字段，缺省即未设置。 */
+    seed?: string;
+    negativePrompt?: string;
     count: string;
     canvasImageCount: string;
     proxyEnabled: boolean;

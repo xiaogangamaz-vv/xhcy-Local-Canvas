@@ -17,6 +17,7 @@ export function buildNodeContext(host: CanvasPluginHost, node: CanvasNodeData, t
         getNode: (id) => host.getNode(id),
         getNodes: () => host.getNodes(),
         getConnections: () => host.getConnections(),
+        getSelectedNodeIds: () => host.getSelectedNodeIds(),
         getUpstream: () => host.getUpstream(node.id),
         getDownstream: () => host.getDownstream(node.id),
         applyOps: (ops) => host.applyOps(ops),

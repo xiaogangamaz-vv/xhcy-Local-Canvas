@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, App, Button, Input } from "antd";
-import { Download, FileUp, Landmark, Plus, Sparkles } from "lucide-react";
+import { Clapperboard, Download, FileUp, Landmark, LayoutTemplate, Plus, ShoppingBag, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { readZip } from "@/lib/zip";
@@ -15,9 +15,7 @@ import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { hasAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
 import { setPendingAgentMessage } from "@/lib/canvas/pending-agent-message";
-
-/** 江南古镇模板的固定待发消息：项目打开后由 Agent 面板作为首条消息发出（scene-building 技能由 M1 批次 3 提供）。 */
-const JIANGNAN_TOWN_TEMPLATE_MESSAGE = "请用 scene-building 技能为我搭建一个江南古镇场景：先确认氛围，再建结构、生成主全景和各分区。";
+import { buildProjectTemplate, type ProjectTemplateId } from "@/lib/canvas/project-templates";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
@@ -28,8 +26,11 @@ export default function CanvasPage() {
     const autoOpenRef = useRef(false);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const saveError = useCanvasStore((state) => state.saveError);
+    const saveConflict = useCanvasStore((state) => state.saveConflict);
+    const resolveSaveConflict = useCanvasStore((state) => state.resolveSaveConflict);
     const projects = useCanvasStore((state) => state.projects);
     const createProject = useCanvasStore((state) => state.createProject);
+    const updateProject = useCanvasStore((state) => state.updateProject);
     const importProject = useCanvasStore((state) => state.importProject);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
@@ -51,9 +52,30 @@ export default function CanvasPage() {
         await setPendingAgentMessage(id, text);
         enterProject(id);
     };
-    const startFromJiangnanTemplate = async () => {
-        const id = createProject(t("canvas.defaultTitle", { count: projects.length + 1 }));
-        await setPendingAgentMessage(id, JIANGNAN_TOWN_TEMPLATE_MESSAGE);
+    // 起手模板（G3）：构造器是 project-templates 的纯函数，这里只负责走既有建项目路径落盘——
+    // 建项目 → 有预置内容则 updateProject 写入节点/连线 → 有待发消息则暂存 → 进项目。
+    // 江南古镇沿用 M1 口径：项目名走默认标题、只带待发消息（构造器内单一出处）。
+    const startFromTemplate = async (templateId: ProjectTemplateId) => {
+        if (templateId === "blank") {
+            createAndEnter();
+            return;
+        }
+        const title =
+            templateId === "storyboard-short"
+                ? t("canvas.templates.storyboardShort.title")
+                : templateId === "ecommerce-set"
+                  ? t("canvas.templates.ecommerceSet.title")
+                  : t("canvas.defaultTitle", { count: projects.length + 1 });
+        const id = createProject(title);
+        const build = buildProjectTemplate(templateId, {
+            script: t("canvas.templates.nodes.script"),
+            storyboardBoard: t("canvas.templates.nodes.storyboardBoard"),
+            config: t("canvas.templates.nodes.config"),
+            productImage: t("canvas.templates.nodes.productImage"),
+            sellingPoints: t("canvas.templates.nodes.sellingPoints"),
+        });
+        if (build.nodes.length || build.connections.length) updateProject(id, { nodes: build.nodes, connections: build.connections });
+        if (build.pendingAgentMessage) await setPendingAgentMessage(id, build.pendingAgentMessage);
         enterProject(id);
     };
     const importCanvas = async (file?: File) => {
@@ -148,6 +170,23 @@ export default function CanvasPage() {
                 </header>
 
                 {saveError ? <Alert type="error" showIcon message={`保存失败：本地存储空间不足或不可用，最近的修改可能未保存（${saveError}）`} /> : null}
+                {saveConflict ? (
+                    <Alert
+                        type="warning"
+                        showIcon
+                        message={`保存冲突：项目「${saveConflict.titles.join("、")}」已被另一个标签页修改，本页的修改尚未保存，继续保存将覆盖对方的版本。`}
+                        action={
+                            <span className="flex gap-2">
+                                <Button size="small" danger onClick={() => resolveSaveConflict("overwrite")}>
+                                    仍然覆盖保存
+                                </Button>
+                                <Button size="small" onClick={() => resolveSaveConflict("reload")}>
+                                    放弃本页修改并重新加载
+                                </Button>
+                            </span>
+                        }
+                    />
+                ) : null}
 
                 {hydrated ? (
                     <section className="flex flex-col gap-4">
@@ -165,17 +204,33 @@ export default function CanvasPage() {
                                 {t("canvas.oneSentence.start")}
                             </Button>
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => void startFromJiangnanTemplate()}
-                            className="flex items-center gap-4 border border-stone-200 px-5 py-4 text-left transition-colors hover:bg-stone-100 dark:border-stone-800 dark:hover:bg-stone-900"
-                        >
-                            <Landmark className="size-8 shrink-0 text-stone-400" />
-                            <span>
-                                <span className="block font-medium">{t("canvas.jiangnanTemplate.title")}</span>
-                                <span className="mt-1 block text-sm text-stone-500">{t("canvas.jiangnanTemplate.description")}</span>
-                            </span>
-                        </button>
+                        {/* 起手模板（G3）：四张模板卡，江南古镇沿用 M1 的待发消息口径。 */}
+                        <div className="flex flex-col gap-2">
+                            <p className="text-xs text-stone-500">{t("canvas.templates.title")}</p>
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                {(
+                                    [
+                                        { id: "blank", icon: LayoutTemplate, title: t("canvas.templates.blank.title"), description: t("canvas.templates.blank.description") },
+                                        { id: "storyboard-short", icon: Clapperboard, title: t("canvas.templates.storyboardShort.title"), description: t("canvas.templates.storyboardShort.description") },
+                                        { id: "ecommerce-set", icon: ShoppingBag, title: t("canvas.templates.ecommerceSet.title"), description: t("canvas.templates.ecommerceSet.description") },
+                                        { id: "jiangnan-town", icon: Landmark, title: t("canvas.jiangnanTemplate.title"), description: t("canvas.jiangnanTemplate.description") },
+                                    ] as const
+                                ).map(({ id, icon: Icon, title, description }) => (
+                                    <button
+                                        key={id}
+                                        type="button"
+                                        onClick={() => void startFromTemplate(id)}
+                                        className="flex items-center gap-4 border border-stone-200 px-5 py-4 text-left transition-colors hover:bg-stone-100 dark:border-stone-800 dark:hover:bg-stone-900"
+                                    >
+                                        <Icon className="size-8 shrink-0 text-stone-400" />
+                                        <span>
+                                            <span className="block font-medium">{title}</span>
+                                            <span className="mt-1 block text-sm text-stone-500">{description}</span>
+                                        </span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
                     </section>
                 ) : null}
 

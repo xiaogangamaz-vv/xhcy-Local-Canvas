@@ -93,9 +93,12 @@ export function cancelQueuedGeneration(taskId: string): boolean {
     if (activeTaskIds.has(taskId)) return false;
     const taskStore = useGenerationTaskStore.getState();
     const task = taskStore.tasks.find((item) => item.id === taskId);
-    // Image-workbench tasks are excluded: that page flips its task to "running" unconditionally
-    // when it consumes the command, so cancelling here could be silently undone there.
-    if (!task || task.status !== "queued" || task.source === "image-workbench") return false;
+    // Image-workbench tasks used to be excluded here because that page flipped its task to
+    // "running" unconditionally when consuming a command; the page now acquires a slot like
+    // every other dispatch site, so a queued workbench record settles as cancelled the same
+    // way (its pending acquire, if any, rejects through the waiter branch above; if the page
+    // has not consumed the command yet, its later acquire rejects on the cancelled status).
+    if (!task || task.status !== "queued") return false;
     taskStore.finishTask(taskId, { status: "cancelled" });
     return true;
 }

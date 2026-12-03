@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { validateConnection } from "@/lib/canvas/canvas-node-geometry";
 import { getNodeSpec, isRegisteredNodeType } from "@/lib/canvas/node-registry";
+import type { DocumentKind } from "@/lib/canvas/document-tree";
 import type { SubjectKind, SubjectLockImage, SubjectProfile } from "@/lib/canvas/subject-library";
 import { readNodeStoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import { postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/canvas/storyboard-postprocess";
@@ -21,9 +22,13 @@ export type CanvasAgentOp =
     | { type: "select_nodes"; ids: string[] }
     | { type: "run_generation"; nodeId: string; mode?: "text" | "image" | "video" | "audio"; prompt?: string }
     /** 主体存档：不落画布节点，由面板层摘出后直调主体库执行（见 subject-library-agent），这里只登记为已知类型。 */
-    | { type: "subjects_save"; name: string; kind?: SubjectKind; themeId?: string; profile?: Partial<SubjectProfile>; lockImages?: SubjectLockImage[]; tags?: string[] };
+    | { type: "subjects_save"; name: string; kind?: SubjectKind; themeId?: string; profile?: Partial<SubjectProfile>; lockImages?: SubjectLockImage[]; tags?: string[] }
+    /** 文档写入（M4）：不落画布节点，由面板层摘出后直调文档执行层（见 document-agent），这里只登记为已知类型。 */
+    | { type: "docs_write"; docId?: string; parentId?: string | null; title?: string; kind?: DocumentKind; content?: string; baseRevision?: number }
+    /** 文档删除（M4）：同 docs_write，连同整棵子树删除。 */
+    | { type: "docs_delete"; docId: string };
 
-const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save"]);
+const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save", "docs_write", "docs_delete"]);
 
 /** 把数字字符串宽容地转成数字（模型偶尔会把坐标写成字符串）；转不了就原样返回，交给主流程按失败处理。 */
 function coerceNumber(value: unknown): unknown {
@@ -81,6 +86,8 @@ export type CanvasAgentOpReceipt = {
     deletedConnectionIds: string[];
     /** subjects_save 的落库结果（面板层执行主体库写入后并入；纯画布节点分发/试算时缺省）。 */
     subjects?: Array<{ id: string; name: string; kind: string; action: "created" | "updated" }>;
+    /** docs_write / docs_delete 的落库结果（面板层执行文档写入后并入；纯画布节点分发/试算时缺省）。 */
+    docs?: Array<{ id: string; title: string; action: "created" | "updated" | "deleted" }>;
 };
 
 export function summarizeCanvasAgentOps(ops?: CanvasAgentOp[]) {
@@ -142,6 +149,8 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
         // subjects_save 不碰画布状态：与 run_generation 一样在上层被摘出单独执行，这里不计 applied/failed，
         // 由面板层把主体库执行结果（applied/failed/subjects）按原下标并回这批回执。
         if (op.type === "subjects_save") return;
+        // docs_write / docs_delete 同理：不碰画布状态，面板层摘出走文档执行层，结果按原下标并回回执。
+        if (op.type === "docs_write" || op.type === "docs_delete") return;
         if (op.type === "add_node") {
             // 幂等：带确定性 id 且节点已存在时不重复建，把既有节点计入回执（Agent 重试同一调用不会建出副本）。
             if (op.id) {

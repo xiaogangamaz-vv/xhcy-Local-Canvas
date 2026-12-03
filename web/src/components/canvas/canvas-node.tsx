@@ -8,6 +8,7 @@ import { IMAGE_INFO_AUTO_SHOW_MIN_ZOOM, type CanvasLodTier } from "@/lib/canvas/
 import { videoPosterKey } from "@/lib/canvas/video-poster";
 import { previewUrlFor, videoPosterUrlFor } from "@/services/image-storage";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
+import { computeKeyboardMoveIds, setKeyboardMovePreview, useKeyboardMovePreview } from "@/lib/canvas/keyboard-move-preview";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/types/canvas";
@@ -309,21 +310,36 @@ export const CanvasNode = React.memo(function CanvasNode({
     // Keyboard accessibility (phase 1): nodes are Tab-focusable; keyboard focus selects through
     // the same capture path as a plain mouse click, arrow keys nudge, Enter opens the panel via
     // the host path, and Delete is left to the page-level shortcut handler acting on the selection.
+    // G2 alignment: an arrow gesture moves the whole selection (plus children of selected
+    // groups), matching the mouse-drag move set; the preview offset is shared through
+    // keyboard-move-preview so every node in the set renders shifted during the gesture.
     const [keyboardFocused, setKeyboardFocused] = useState(false);
     const pointerFocusRef = useRef(false);
-    const keyboardMoveRef = useRef<{ x: number; y: number } | null>(null);
-    const [keyboardMoveOffset, setKeyboardMoveOffset] = useState<{ x: number; y: number } | null>(null);
+    const keyboardMoveRef = useRef<{ dx: number; dy: number; moveIds: string[]; starts: Map<string, { x: number; y: number }> } | null>(null);
+    const movePreview = useKeyboardMovePreview();
+    const previewOffset = movePreview && movePreview.moveIds.has(data.id) ? { x: movePreview.dx, y: movePreview.dy } : null;
 
     const commitKeyboardMove = useCallback(() => {
-        const offset = keyboardMoveRef.current;
+        const gesture = keyboardMoveRef.current;
         keyboardMoveRef.current = null;
-        setKeyboardMoveOffset(null);
-        if (!offset || (offset.x === 0 && offset.y === 0)) return;
-        // One op per key gesture: key repeats only move the local preview, the position is
-        // committed once on keyup/blur through the regular ops path (which also refuses
-        // locked nodes, matching the second line of defence in canvas-agent-ops).
-        pluginContext?.applyOps([{ type: "update_node", id: data.id, patch: { position: { x: data.position.x + offset.x, y: data.position.y + offset.y } } }]);
-    }, [data.id, data.position.x, data.position.y, pluginContext]);
+        setKeyboardMovePreview(null);
+        if (!gesture || (gesture.dx === 0 && gesture.dy === 0) || !pluginContext) return;
+        // One commit per key gesture: key repeats only move the shared preview, positions are
+        // committed once on keyup/blur as a single ops batch through the regular ops path
+        // (which also refuses locked nodes, matching the second line of defence in canvas-agent-ops).
+        const ops = gesture.moveIds.flatMap((id) => {
+            const start = gesture.starts.get(id);
+            return start ? [{ type: "update_node" as const, id, patch: { position: { x: start.x + gesture.dx, y: start.y + gesture.dy } } }] : [];
+        });
+        if (ops.length) pluginContext.applyOps(ops);
+    }, [pluginContext]);
+
+    // Never leave a stale preview behind if this node unmounts mid-gesture.
+    useEffect(() => {
+        return () => {
+            if (keyboardMoveRef.current) setKeyboardMovePreview(null);
+        };
+    }, []);
 
     const handleNodeFocus = (event: React.FocusEvent<HTMLDivElement>) => {
         const fromPointer = pointerFocusRef.current;
@@ -354,17 +370,27 @@ export const CanvasNode = React.memo(function CanvasNode({
         }
         if (event.key === "Escape" && keyboardMoveRef.current) {
             keyboardMoveRef.current = null;
-            setKeyboardMoveOffset(null);
+            setKeyboardMovePreview(null);
             return;
         }
         const delta = ARROW_DELTAS[event.key];
         if (!delta) return;
         if (!isSelected || data.metadata?.locked) return;
         event.preventDefault();
-        const base = keyboardMoveRef.current || { x: 0, y: 0 };
-        const next = { x: base.x + delta.x, y: base.y + delta.y };
-        keyboardMoveRef.current = next;
-        setKeyboardMoveOffset(next);
+        if (!keyboardMoveRef.current) {
+            // Gesture start: snapshot the move set (selection + selected groups' children,
+            // minus locked nodes) and each node's start position for the one-shot commit.
+            const allNodes = pluginContext?.getNodes() || [data];
+            const selected = new Set(pluginContext?.getSelectedNodeIds() || []);
+            selected.add(data.id);
+            const moveIds = computeKeyboardMoveIds(allNodes, selected, CanvasNodeType.Group);
+            const starts = new Map(allNodes.filter((node) => moveIds.includes(node.id)).map((node) => [node.id, { x: node.position.x, y: node.position.y }] as const));
+            keyboardMoveRef.current = { dx: 0, dy: 0, moveIds, starts };
+        }
+        const gesture = keyboardMoveRef.current;
+        gesture.dx += delta.x;
+        gesture.dy += delta.y;
+        setKeyboardMovePreview({ moveIds: new Set(gesture.moveIds), dx: gesture.dx, dy: gesture.dy });
     };
 
     const handleNodeKeyUp = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -380,7 +406,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             aria-label={data.title || t("canvas.node.untitled")}
             className={`node-element group/node absolute flex select-none flex-col transition-shadow duration-200 ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"} ${referenceSelectionState === "available" ? "cursor-pointer" : referenceSelectionState ? "cursor-not-allowed" : ""}`}
             style={{
-                transform: `translate(${data.position.x + (keyboardMoveOffset?.x || 0)}px, ${data.position.y + (keyboardMoveOffset?.y || 0)}px)`,
+                transform: `translate(${data.position.x + (previewOffset?.x || 0)}px, ${data.position.y + (previewOffset?.y || 0)}px)`,
                 width: data.width,
                 height: data.height,
                 transition: "box-shadow 200ms ease",

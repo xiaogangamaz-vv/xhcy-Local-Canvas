@@ -296,12 +296,15 @@ export async function deleteStoredImages(keys: Iterable<string>) {
 
 export async function cleanupUnusedImages(usedData: unknown) {
     const usedKeys = collectImageStorageKeys(usedData);
+    const usedPosterKeys = collectVideoPosterKeys(usedData);
     await Promise.all([
         imageLogStore.iterate((value) => {
             collectImageStorageKeys(value, usedKeys);
+            collectVideoPosterKeys(value, usedPosterKeys);
         }),
         videoLogStore.iterate((value) => {
             collectImageStorageKeys(value, usedKeys);
+            collectVideoPosterKeys(value, usedPosterKeys);
         }),
     ]);
     const unused: string[] = [];
@@ -313,6 +316,40 @@ export async function cleanupUnusedImages(usedData: unknown) {
         if (!usedKeys.has(key)) orphanPreviews.push(key);
     });
     await Promise.all([deleteStoredImages(unused), ...orphanPreviews.map(deleteImagePreview)]);
+    // 视频封面孤儿清理（N3 留的尾巴）：封面键与视频的对应关系按 videoPosterKey 的键规则对账——
+    // 收集仍在用的封面键（项目/资产/回收站/两套生成日志），poster 库里对不上的条目删除。
+    const orphanPosters: string[] = [];
+    await posterStore.iterate((_value, key) => {
+        if (!usedPosterKeys.has(key)) orphanPosters.push(key);
+    });
+    await Promise.all(orphanPosters.map(deleteVideoPoster));
+}
+
+/**
+ * 按 videoPosterKey 的键规则收集仍在用的视频封面键：本地视频用 storageKey（video: 前缀的对象
+ * 无论出现在节点、资产还是日志里都算在用）；视频节点没有 storageKey 时用 `url:<content>`。
+ * 键规则与 lib/canvas/video-poster.ts 的 videoPosterKey 保持一致（此处不能反向 import 它，会成环）。
+ */
+export function collectVideoPosterKeys(value: unknown, keys = new Set<string>()) {
+    if (!value || typeof value !== "object") return keys;
+    const record = value as Record<string, unknown>;
+    if (typeof record.storageKey === "string" && record.storageKey.startsWith("video:")) keys.add(record.storageKey);
+    if (record.type === "video" && record.metadata && typeof record.metadata === "object") {
+        const metadata = record.metadata as Record<string, unknown>;
+        if (typeof metadata.storageKey === "string" && metadata.storageKey) keys.add(metadata.storageKey);
+        else if (typeof metadata.content === "string" && metadata.content) keys.add(`url:${metadata.content}`);
+    }
+    Object.values(record).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectVideoPosterKeys(child, keys)) : collectVideoPosterKeys(item, keys)));
+    return keys;
+}
+
+async function deleteVideoPoster(key: string) {
+    const url = posterUrls.get(key);
+    if (url) URL.revokeObjectURL(url);
+    posterUrls.delete(key);
+    posterAttempts.delete(key);
+    posterFailures.delete(key);
+    await posterStore.removeItem(key).catch(() => undefined);
 }
 
 export function collectImageStorageKeys(value: unknown, keys = new Set<string>()) {

@@ -125,6 +125,28 @@ function normalizeQuality(quality: string) {
 }
 
 /** Only "transparent" is forwarded; any other value (incl. empty) means keep the default opaque background. */
+/**
+ * seed / 负面提示词的渠道矩阵（以各渠道请求面代码为准，不猜）：
+ * - 平台渠道（ai.xhcyai.org）：平台 ImageRequest 结构体里根本没有 seed / negative_prompt 字段，
+ *   参数闸门只认结构体字段，这两个参数在平台无处落地——整形层不发，UI 亦如实标注不支持；
+ * - Gemini 原生格式：generateContent 的 generationConfig 有正式 seed 字段，可下发；没有
+ *   negative_prompt 字段，不发（负面要求只能写进提示词正文）；
+ * - OpenAI 兼容渠道：随请求下发 seed / negative_prompt，用户显式填写才发，是否被上游
+ *   采纳取决于该渠道实现（不少兼容实现支持，官方实现忽略未知字段）；
+ * - 模型插件脚本渠道：放进 params，脚本自行取用；
+ * - 网络层失败回退的 Agent 代理：代理侧是白名单解析，这两个字段不在其名单内，不经代理下发。
+ */
+export function parseImageSeed(value?: string): number | undefined {
+    const text = (value || "").trim();
+    if (!text) return undefined;
+    const parsed = Number(text);
+    return Number.isInteger(parsed) ? parsed : undefined;
+}
+
+function resolveImageSeedNegative(config: AiConfig) {
+    return { seed: parseImageSeed(config.seed), negativePrompt: (config.negativePrompt || "").trim() || undefined };
+}
+
 function normalizeBackground(background: string | undefined) {
     return background?.trim().toLowerCase() === "transparent" ? "transparent" : undefined;
 }
@@ -783,10 +805,11 @@ async function requestGeminiImagesOnce(config: AiConfig, prompt: string, referen
     for (const image of references) {
         parts.push(toGeminiImagePart(await imageToDataUrl(image)));
     }
+    const { seed } = resolveImageSeedNegative(config);
     const response = await axios.post<GeminiPayload>(
         geminiApiUrl(config, "generateContent"),
         {
-            ...toGeminiBody(config, [{ role: "user", content: prompt }], { generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...resolveGeminiImageConfig(config) } }),
+            ...toGeminiBody(config, [{ role: "user", content: prompt }], { generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...resolveGeminiImageConfig(config), ...(seed !== undefined ? { seed } : {}) } }),
             contents: [{ role: "user", parts }],
         },
         { headers: geminiHeaders(config), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS },
@@ -818,6 +841,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         const quality = normalizeQuality(config.quality);
         const requestSize = resolveRequestSize(config.size);
         const background = normalizeBackground(config.background);
+        const { seed, negativePrompt } = resolveImageSeedNegative(config);
         try {
             const result = await runModelPlugin({
                 capability: "image",
@@ -825,7 +849,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                 config: requestConfig,
                 prompt: withSystemPrompt(requestConfig, prompt),
                 images: [],
-                params: { size: requestSize, resolution: inferMediaScale(config.size), quality, count: n, ...(background ? { background } : {}) },
+                params: { size: requestSize, resolution: inferMediaScale(config.size), quality, count: n, ...(background ? { background } : {}), ...(seed !== undefined ? { seed } : {}), ...(negativePrompt ? { negativePrompt } : {}) },
                 signal: options?.signal,
             });
             return normalizePluginImages(result).map((dataUrl) => ({ id: nanoid(), dataUrl }));
@@ -843,6 +867,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     const quality = normalizeQuality(config.quality);
     const requestSize = resolveRequestSize(config.size);
     const background = normalizeBackground(config.background);
+    const { seed, negativePrompt } = resolveImageSeedNegative(config);
     const platform = isPlatformImageChannel(requestConfig.baseUrl);
     try {
         if (platform) {
@@ -873,6 +898,8 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                 ...(quality ? { quality } : {}),
                 ...(requestSize ? { size: requestSize } : {}),
                 ...(background ? { background } : {}),
+                ...(seed !== undefined ? { seed } : {}),
+                ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
                 // gpt-image models reject response_format; they always return b64.
                 ...(/gpt-image/.test(requestConfig.model) ? {} : { response_format: "b64_json" }),
                 output_format: IMAGE_OUTPUT_FORMAT,
@@ -918,6 +945,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         const quality = normalizeQuality(config.quality);
         const requestSize = resolveRequestSize(config.size);
         const background = normalizeBackground(config.background);
+        const { seed, negativePrompt } = resolveImageSeedNegative(config);
         const refs = await Promise.all(references.map((image) => imageToDataUrl(image)));
         try {
             const result = await runModelPlugin({
@@ -926,7 +954,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                 config: requestConfig,
                 prompt: withSystemPrompt(requestConfig, requestPrompt),
                 images: refs,
-                params: { size: requestSize, resolution: inferMediaScale(config.size), quality, count: n, ...(background ? { background } : {}) },
+                params: { size: requestSize, resolution: inferMediaScale(config.size), quality, count: n, ...(background ? { background } : {}), ...(seed !== undefined ? { seed } : {}), ...(negativePrompt ? { negativePrompt } : {}) },
                 signal: options?.signal,
             });
             return normalizePluginImages(result).map((dataUrl) => ({ id: nanoid(), dataUrl }));
@@ -945,6 +973,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     const quality = normalizeQuality(config.quality);
     const requestSize = resolveRequestSize(config.size);
     const background = normalizeBackground(config.background);
+    const { seed, negativePrompt } = resolveImageSeedNegative(config);
     const referenceDataUrls = await Promise.all(references.map((image) => imageToDataUrl(image)));
     const platform = isPlatformImageChannel(requestConfig.baseUrl);
 
@@ -984,6 +1013,12 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         }
         if (background) {
             formData.set("background", background);
+        }
+        if (seed !== undefined) {
+            formData.set("seed", String(seed));
+        }
+        if (negativePrompt) {
+            formData.set("negative_prompt", negativePrompt);
         }
         files.forEach((file) => formData.append(imageField, file));
 

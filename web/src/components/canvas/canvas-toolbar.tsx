@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Segmented, Switch } from "antd";
-import { CircleDot, Eraser, Grid2x2, Group, Hand, Image as ImageIcon, Info, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
+import { CircleDot, Eraser, Grid2x2, Group, Hand, Image as ImageIcon, Info, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video, Zap } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
 import { getNodePluginId, listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
@@ -35,6 +35,9 @@ export function CanvasToolbar({
     onShowImageInfoChange,
     onShowNodeTitlesChange,
     onFocusSelected,
+    customActions,
+    onRunCustomAction,
+    onOpenCustomActions,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -60,6 +63,9 @@ export function CanvasToolbar({
     onShowImageInfoChange: (show: boolean) => void;
     onShowNodeTitlesChange: (show: boolean) => void;
     onFocusSelected: () => void;
+    customActions?: Array<{ id: string; name: string }>;
+    onRunCustomAction?: (id: string) => void;
+    onOpenCustomActions?: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -73,6 +79,8 @@ export function CanvasToolbar({
     const [panelX, setPanelX] = useState(0);
     const [extensionsOpen, setExtensionsOpen] = useState(false);
     const [extPanelX, setExtPanelX] = useState(0);
+    const [actionsOpen, setActionsOpen] = useState(false);
+    const [actionsPanelX, setActionsPanelX] = useState(0);
     // Keep extension plugin nodes synchronized with registry changes.
     useNodeRegistryVersion();
     const extensionDefs = listNodeDefinitions().filter((def) => def.showInCreateMenu !== false && getNodePluginId(def.type) !== "builtin");
@@ -81,18 +89,19 @@ export function CanvasToolbar({
     const activeStyle = { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
     const tip = hovered ? toolLabel(hovered, t) : "";
 
-    // Close extension-node and canvas-appearance popovers when clicking outside the toolbar and its panels.
+    // Close extension-node, custom-action and canvas-appearance popovers when clicking outside the toolbar and its panels.
     useEffect(() => {
-        if (!extensionsOpen && !appearanceOpen) return;
+        if (!extensionsOpen && !appearanceOpen && !actionsOpen) return;
         const handlePointerDown = (event: PointerEvent) => {
             if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
                 setExtensionsOpen(false);
                 setAppearanceOpen(false);
+                setActionsOpen(false);
             }
         };
         document.addEventListener("pointerdown", handlePointerDown, true);
         return () => document.removeEventListener("pointerdown", handlePointerDown, true);
-    }, [extensionsOpen, appearanceOpen]);
+    }, [extensionsOpen, appearanceOpen, actionsOpen]);
 
     return (
         <div ref={rootRef} className="pointer-events-none absolute bottom-5 z-50 flex justify-center" style={{ left: 300, right: 16 }} data-canvas-bottom-toolbar>
@@ -143,10 +152,32 @@ export function CanvasToolbar({
                         onClick={(event) => {
                             setExtPanelX(getTipX(wrapRef.current, event.currentTarget));
                             setAppearanceOpen(false);
+                            setActionsOpen(false);
                             setExtensionsOpen((value) => !value);
                         }}
                     >
                         <Puzzle className="size-4.5" />
+                    </ToolbarButton>
+                ) : null}
+                {onOpenCustomActions ? (
+                    <ToolbarButton
+                        id="tool-actions"
+                        label={t("canvas.toolbar.customActions")}
+                        active={actionsOpen}
+                        hovered={hovered}
+                        activeStyle={activeStyle}
+                        hoverStyle={hoverStyle}
+                        wrapRef={wrapRef}
+                        onTipX={setTipX}
+                        onHover={setHovered}
+                        onClick={(event) => {
+                            setActionsPanelX(getTipX(wrapRef.current, event.currentTarget));
+                            setExtensionsOpen(false);
+                            setAppearanceOpen(false);
+                            setActionsOpen((value) => !value);
+                        }}
+                    >
+                        <Zap className="size-4.5" />
                     </ToolbarButton>
                 ) : null}
                 <ToolbarButton id="tool-upload" label={t("canvas.toolbar.upload")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onUpload}>
@@ -166,6 +197,7 @@ export function CanvasToolbar({
                     onClick={(event) => {
                         setPanelX(getTipX(wrapRef.current, event.currentTarget));
                         setExtensionsOpen(false);
+                        setActionsOpen(false);
                         setAppearanceOpen((value) => !value);
                     }}
                 >
@@ -211,6 +243,55 @@ export function CanvasToolbar({
                                 <span className="min-w-0 flex-1 truncate">{getNodeSpec(def.type).title}</span>
                             </button>
                         ))}
+                    </div>
+                </div>
+            ) : null}
+
+            {actionsOpen && onOpenCustomActions ? (
+                <div
+                    className="thin-scrollbar pointer-events-auto absolute bottom-[72px] z-30 max-h-[50vh] w-[240px] -translate-x-1/2 overflow-y-auto rounded-xl border p-2 shadow-xl backdrop-blur"
+                    style={{ left: actionsPanelX || "50%", background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+                >
+                    <div className="px-1.5 pb-1.5 text-[11px] font-medium opacity-50">{t("canvas.toolbar.customActions")}</div>
+                    <div className="grid gap-0.5">
+                        {(customActions || []).map((action) => (
+                            <button
+                                key={action.id}
+                                type="button"
+                                className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm transition"
+                                style={{ color: theme.toolbar.item }}
+                                onMouseEnter={(event) => (event.currentTarget.style.background = theme.toolbar.itemHover)}
+                                onMouseLeave={(event) => (event.currentTarget.style.background = "transparent")}
+                                onClick={() => {
+                                    onRunCustomAction?.(action.id);
+                                    setActionsOpen(false);
+                                }}
+                            >
+                                <span className="grid size-7 shrink-0 place-items-center rounded-md text-base" style={{ background: theme.toolbar.itemHover }}>
+                                    <Zap className="size-4" />
+                                </span>
+                                <span className="min-w-0 flex-1 truncate">{action.name}</span>
+                            </button>
+                        ))}
+                        {customActions?.length ? null : (
+                            <div className="px-2 py-1.5 text-xs opacity-50">{t("canvas.customActions.empty")}</div>
+                        )}
+                        <button
+                            type="button"
+                            className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm transition"
+                            style={{ color: theme.toolbar.item }}
+                            onMouseEnter={(event) => (event.currentTarget.style.background = theme.toolbar.itemHover)}
+                            onMouseLeave={(event) => (event.currentTarget.style.background = "transparent")}
+                            onClick={() => {
+                                setActionsOpen(false);
+                                onOpenCustomActions();
+                            }}
+                        >
+                            <span className="grid size-7 shrink-0 place-items-center rounded-md text-base" style={{ background: theme.toolbar.itemHover }}>
+                                <Settings2 className="size-4" />
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">{t("canvas.customActions.manage")}</span>
+                        </button>
                     </div>
                 </div>
             ) : null}

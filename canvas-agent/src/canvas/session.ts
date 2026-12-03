@@ -44,6 +44,10 @@ const SITE_TOOLS = new Set<ToolName>([
     "generation_get_status",
     // 主体库在网页本地存储里，列表查询与 generation_get_status 同路：原名转发网页由面板回答。
     "canvas_subjects_list",
+    // 文档树同样在网页本地存储里（按当前项目分键）：树读与单篇读原名转发网页由面板回答；
+    // 写/删走 buildCanvasToolRequest 翻译成 docs_write / docs_delete op 随 canvas_apply_ops 走，不在此列。
+    "canvas_docs_tree",
+    "canvas_docs_read",
 ]);
 
 /** 管理网页画布连接、状态、附件和工具请求。 */

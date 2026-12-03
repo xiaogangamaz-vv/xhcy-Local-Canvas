@@ -47,6 +47,9 @@ export function buildImageGenerationMetadata(type: CanvasImageGenerationType, co
         size: config.size,
         quality: config.quality,
         ...(config.background ? { background: config.background } : {}),
+        // seed / 负面提示词留痕：记当次实际带上的值（seed 留空 = 随机、不可复现，故不记），便于按结果节点复现。
+        ...(config.seed?.trim() ? { seed: config.seed.trim() } : {}),
+        ...(config.negativePrompt?.trim() ? { negativePrompt: config.negativePrompt.trim() } : {}),
         count,
         references: references.map(referenceUrl).filter((url): url is string => Boolean(url)),
     };

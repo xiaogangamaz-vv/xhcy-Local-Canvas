@@ -1,6 +1,7 @@
 import type { StoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import type { DirectorSelection } from "@/lib/canvas/director-presets";
 import type { ReferenceRole } from "@/lib/canvas/reference-roles";
+import type { DirectorSceneState } from "@/lib/canvas/director3d/scene";
 
 export type Position = {
     x: number;
@@ -21,6 +22,7 @@ export enum CanvasNodeType {
     Audio = "audio",
     Group = "group",
     Character = "character",
+    Director3d = "director3d",
 }
 
 // Node types are open strings: built-ins use CanvasNodeType and plugins use "<pluginId>:<name>".
@@ -63,6 +65,10 @@ export type CanvasNodeMetadata = {
     size?: string;
     quality?: string;
     background?: string;
+    // 图片生成的 seed（字符串存整数，空/缺省 = 随机）与负面提示词：只对真支持的渠道下发
+    // （平台渠道与 Gemini 渠道的口径见 services/api/image.ts 的渠道矩阵），结果节点同名字段是当次留痕。
+    seed?: string;
+    negativePrompt?: string;
     count?: number;
     textCount?: number;
     texts?: CanvasNodeText[];
@@ -117,6 +123,8 @@ export type CanvasNodeMetadata = {
     voicePresetId?: string;
     voicePresetName?: string;
     groupId?: string;
+    // 3D 导演台节点的场景状态（物体/机位/当前机位）；读出时经 sanitizeDirectorScene 消毒，见 lib/canvas/director3d/scene。
+    directorScene?: DirectorSceneState;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
     // 用户手动标记：locked 后 Agent 的写改类操作会被拒绝（用户本人仍可编辑）；finalized 表示已定稿，Agent 删除/覆盖前需强确认。
     locked?: boolean;

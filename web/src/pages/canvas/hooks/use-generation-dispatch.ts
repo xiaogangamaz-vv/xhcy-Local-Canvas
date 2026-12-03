@@ -761,6 +761,9 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                           quality: savedImageMetadata.quality || effectiveConfig.quality,
                           size: savedImageMetadata.size || effectiveConfig.size,
                           background: savedImageMetadata.background ?? effectiveConfig.background,
+                          // 冻结口径重试要能复现：结果节点留痕的 seed / 负面提示词一并带上。
+                          seed: savedImageMetadata.seed || "",
+                          negativePrompt: savedImageMetadata.negativePrompt || "",
                           count: "1",
                       }
                     : { ...buildGenerationConfig(effectiveConfig, sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };

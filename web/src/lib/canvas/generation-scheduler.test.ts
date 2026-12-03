@@ -102,14 +102,16 @@ describe("generation-scheduler", () => {
         expect(cancelQueuedGeneration(task.id)).toBe(false);
     });
 
-    test("cancelling a queued record without a live waiter settles it (except image-workbench)", () => {
+    test("cancelling a queued record without a live waiter settles it (image-workbench included)", () => {
         const canvasTask = startQueuedTask();
         expect(cancelQueuedGeneration(canvasTask.id)).toBe(true);
         expect(taskStatus(canvasTask.id)).toBe("cancelled");
 
+        // The image workbench acquires slots like the canvas since it joined the scheduler:
+        // its queued records are cancellable the same way.
         const workbenchTask = store().startTask({ source: "image-workbench", kind: "image", status: "queued" });
-        expect(cancelQueuedGeneration(workbenchTask.id)).toBe(false);
-        expect(taskStatus(workbenchTask.id)).toBe("queued");
+        expect(cancelQueuedGeneration(workbenchTask.id)).toBe(true);
+        expect(taskStatus(workbenchTask.id)).toBe("cancelled");
     });
 
     test("aborting the wait signal removes the task from the queue", async () => {

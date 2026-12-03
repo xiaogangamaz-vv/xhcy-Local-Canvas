@@ -47,11 +47,13 @@ import { StoryboardBoard } from "@/components/canvas/storyboard-board";
 import { SubjectLibraryPanel } from "@/components/canvas/subject-library-panel";
 import { ProjectHistoryPanel } from "@/components/canvas/project-history-panel";
 import { SequenceTimelinePanel } from "@/components/canvas/sequence-timeline-panel";
+import { DocumentWorkspacePanel } from "@/components/canvas/document-workspace-panel";
 import { sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
 import { addProjectToTrash, createProjectSnapshot, type ProjectSnapshotEntry, type ProjectTrashEntry } from "@/lib/canvas/project-versions";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { buildErasePrompt, runErase, runOutpaint, runRemoveBackground, type ImageToolSource } from "@/lib/canvas/image-tools";
 import type { Subject, SubjectReference } from "@/lib/canvas/subject-library";
+import { buildCharacterDeployment } from "@/lib/canvas/character-studio";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
@@ -91,6 +93,8 @@ import {
 import { getNodeDefinition, isBuiltinNodeType as isBuiltinType, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
 import { registerBuiltinNodes } from "@/components/canvas/nodes/builtin-nodes";
 import { CanvasPluginManagerModal } from "@/components/canvas/canvas-plugin-manager-modal";
+import { CanvasCustomActionsModal } from "@/components/canvas/canvas-custom-actions-modal";
+import { executeCustomAction, useCustomActionStore, useCustomActions } from "@/lib/canvas/custom-actions";
 import { CanvasRefreshShell } from "@/components/canvas/canvas-refresh-shell";
 import { CanvasTopBar } from "@/components/canvas/canvas-top-bar";
 import { ConnectionCreateMenu, NodeCreateMenu, type PendingConnectionCreate } from "@/components/canvas/canvas-create-menus";
@@ -237,6 +241,8 @@ function InfiniteCanvasPage() {
     const cleanupAssetImages = useAssetStore((state) => state.cleanupImages);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const saveError = useCanvasStore((state) => state.saveError);
+    const saveConflict = useCanvasStore((state) => state.saveConflict);
+    const resolveSaveConflict = useCanvasStore((state) => state.resolveSaveConflict);
     const createProject = useCanvasStore((state) => state.createProject);
     const openProject = useCanvasStore((state) => state.openProject);
     const updateProject = useCanvasStore((state) => state.updateProject);
@@ -286,6 +292,7 @@ function InfiniteCanvasPage() {
     const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
     const [pluginManagerOpen, setPluginManagerOpen] = useState(false);
+    const [customActionsOpen, setCustomActionsOpen] = useState(false);
     const [cropNodeId, setCropNodeId] = useState<string | null>(null);
     const [maskEditNodeId, setMaskEditNodeId] = useState<string | null>(null);
     const [maskEditPurpose, setMaskEditPurpose] = useState<"edit" | "erase">("edit");
@@ -848,11 +855,29 @@ function InfiniteCanvasPage() {
         theme,
         nodesRef,
         connectionsRef,
+        selectedNodeIdsRef,
         viewportRef,
         setNodes,
         setDialogNodeId,
         applyAgentOps,
     });
+    // Custom actions (G2): definitions live in their own store; running one resolves its
+    // steps to ops and executes them through the same plugin host ops surface as everything else.
+    const { actions: customActions } = useCustomActions();
+    const handleRunCustomAction = useCallback(
+        (actionId: string) => {
+            const action = useCustomActionStore.getState().actions.find((item) => item.id === actionId);
+            if (!action) return;
+            const result = executeCustomAction(pluginHost, action);
+            if ("errors" in result) {
+                message.error(`${t("canvas.customActions.runFailed")}：${result.errors.join("；")}`);
+                return;
+            }
+            if (result.failures.length) message.warning(t("canvas.customActions.runPartial", { applied: result.applied, failed: result.failures.length, error: result.failures[0] }));
+            else message.success(t("canvas.customActions.runDone", { name: action.name, applied: result.applied }));
+        },
+        [message, pluginHost, t],
+    );
     const createNode = useCallback(
         (type: CanvasNodeTypeId, position?: Position) => {
             const targetPosition = position || getCanvasCenter();
@@ -974,8 +999,15 @@ function InfiniteCanvasPage() {
         if (!referencePickerNodeId || referenceConnectedNodeIds.has(fromNodeId)) return;
         const source = nodesRef.current.find((node) => node.id === fromNodeId);
         if (!source || !isCanvasReferenceNode(source, nodesRef.current)) return;
-        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId, toNodeId: referencePickerNodeId }]);
-    }, [referenceConnectedNodeIds, referencePickerNodeId]);
+        // 参考图选择器与手动建线共用同一份准入：选参考的语义与准入冲突时（自环、目标不消费
+        // 该类输入、成环等）按准入拒绝并把原因弹给用户，不许绕过准入静默连上。
+        const validation = validateConnection(fromNodeId, referencePickerNodeId, nodesRef.current, connectionsRef.current);
+        if (!validation.ok) {
+            warnConnectionRejected(validation);
+            return;
+        }
+        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: validation.fromNodeId, toNodeId: validation.toNodeId }]);
+    }, [referenceConnectedNodeIds, referencePickerNodeId, warnConnectionRejected]);
 
     useEffect(() => {
         if (!referencePickerNodeId) return;
@@ -2476,6 +2508,41 @@ function InfiniteCanvasPage() {
         [getCanvasCenter, message, t],
     );
 
+    // 文档工作区「落成文本节点」（M4）：单向把文档标题+正文落成一个画布文本节点，不做双向同步——
+    // 文档的事实源在文档树里，落下来的节点之后怎么改都与文档无关。
+    const applyDocumentToCanvas = useCallback(
+        (doc: { title: string; content: string }) => {
+            const center = getCanvasCenter();
+            const node: CanvasNodeData = {
+                id: nanoid(),
+                type: CanvasNodeType.Text,
+                title: doc.title,
+                position: { x: center.x - 160, y: center.y - 120 },
+                width: 320,
+                height: 240,
+                metadata: { content: doc.content, status: "success" },
+            };
+            setNodes((prev) => [...prev, node]);
+            setSelectedNodeIds(new Set([node.id]));
+            message.success(t("documents.sentToCanvas", { name: doc.title }));
+        },
+        [getCanvasCenter, message, t],
+    );
+
+    // 角色工作室「一键落画布」（D2）：成套编排在 character-studio 的纯构造器里（角色节点为中心件，
+    // 设定文本在左、锁定图在右成行，不建连线），这里只负责按视口中心落位与选中呈现。
+    const applyCharacterStudioToCanvas = useCallback(
+        (subject: Subject) => {
+            const center = getCanvasCenter();
+            const deployment = buildCharacterDeployment(subject, { x: center.x - NODE_DEFAULT_SIZE[CanvasNodeType.Character].width / 2, y: center.y - 180 });
+            if (!deployment) return;
+            setNodes((prev) => [...prev, ...deployment.nodes]);
+            setSelectedNodeIds(new Set(deployment.nodes.map((item) => item.id)));
+            message.success(t("subjects.studio.deployed", { name: subject.name, count: deployment.imageCount }));
+        },
+        [getCanvasCenter, message, t],
+    );
+
     // 把一份完整项目数据应用到当前画布（快照恢复用，与打开项目时的 restore 同口径）。
     const applyProjectDataToCanvas = useCallback(async (data: CanvasProject) => {
         const cleanProject = sanitizeProjectData(data).project;
@@ -3144,6 +3211,18 @@ function InfiniteCanvasPage() {
                     </div>
                 ) : null}
 
+                {saveConflict ? (
+                    <div role="alert" className="absolute left-1/2 top-16 z-[90] flex max-w-[86%] -translate-x-1/2 items-center gap-3 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}>
+                        <span>{`保存冲突：项目「${saveConflict.titles.join("、")}」已被另一个标签页修改，本页的修改尚未保存，继续保存将覆盖对方的版本。`}</span>
+                        <button type="button" className="shrink-0 rounded-full border px-3 py-1 text-xs font-semibold" style={{ borderColor: theme.error.strong, color: theme.error.strong }} onClick={() => resolveSaveConflict("overwrite")}>
+                            仍然覆盖保存
+                        </button>
+                        <button type="button" className="shrink-0 rounded-full border px-3 py-1 text-xs font-semibold" style={{ borderColor: theme.toolbar.border, color: theme.node.text }} onClick={() => resolveSaveConflict("reload")}>
+                            放弃本页修改并重新加载
+                        </button>
+                    </div>
+                ) : null}
+
                 <div
                     className="pointer-events-none absolute inset-0 z-[80] flex items-center justify-center transition-opacity duration-200 ease-out"
                     style={{ background: `color-mix(in srgb, ${theme.canvas.background} 76%, transparent)`, opacity: showHoverPreview ? 1 : 0 }}
@@ -3240,6 +3319,9 @@ function InfiniteCanvasPage() {
                     onBackgroundModeChange={setBackgroundMode}
                     onShowImageInfoChange={setShowImageInfo}
                     onShowNodeTitlesChange={setShowNodeTitles}
+                    customActions={customActions}
+                    onRunCustomAction={handleRunCustomAction}
+                    onOpenCustomActions={() => setCustomActionsOpen(true)}
                 />
 
                 {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
@@ -3248,9 +3330,10 @@ function InfiniteCanvasPage() {
                 <GenerationTaskPanel onFocusNode={focusNode} />
                 <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} style={{ top: 124 }} />
                 <StoryboardBoard nodes={nodes} onFocusNode={focusNode} style={{ top: 172 }} />
-                <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} style={{ top: 220 }} />
+                <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} onDeployCharacter={applyCharacterStudioToCanvas} style={{ top: 220 }} />
                 <ProjectHistoryPanel currentProject={currentProject ?? null} onRestoreSnapshot={(entry) => void handleRestoreSnapshot(entry)} onRestoreTrashProject={handleRestoreTrashProject} style={{ top: 268 }} />
                 <SequenceTimelinePanel nodes={nodes} edits={sequence} onEditsChange={setSequence} onFocusNode={focusNode} style={{ top: 316 }} />
+                <DocumentWorkspacePanel projectId={currentProject?.id ?? null} onSendToCanvas={applyDocumentToCanvas} style={{ top: 364 }} />
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu
@@ -3261,6 +3344,11 @@ function InfiniteCanvasPage() {
                         canUngroup={contextMenu.type === "node" && canUngroupSelection}
                         nodeLocked={contextMenuNode?.metadata?.locked === true}
                         nodeFinalized={contextMenuNode?.metadata?.finalized === true}
+                        customActions={customActions}
+                        onRunCustomAction={(actionId) => {
+                            handleRunCustomAction(actionId);
+                            setContextMenu(null);
+                        }}
                         onClose={() => setContextMenu(null)}
                         onCaptureVideoFrame={(position) => {
                             if (contextMenu.type !== "node") return;
@@ -3303,6 +3391,7 @@ function InfiniteCanvasPage() {
 
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
                 <CanvasPluginManagerModal open={pluginManagerOpen} onClose={() => setPluginManagerOpen(false)} />
+                <CanvasCustomActionsModal open={customActionsOpen} onClose={() => setCustomActionsOpen(false)} host={pluginHost} />
 
                 {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => void cropImageNode(cropNode!, crop)} /> : null}
 

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import axios from "axios";
 
-import { requestEdit, requestGeneration } from "./image";
+import { parseImageSeed, requestEdit, requestGeneration } from "./image";
 import { defaultConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 
@@ -152,6 +152,70 @@ describe("platform nano-banana size shaping (aspect form)", () => {
         expect(body.size).toBe("1024x1024");
         expect(body).not.toHaveProperty("aspect_ratio");
         expect(body).not.toHaveProperty("image_size");
+    });
+});
+
+describe("seed / negative prompt channel matrix", () => {
+    const genericConfig = (patch: Partial<AiConfig> = {}): AiConfig =>
+        platformConfig({
+            channels: [
+                {
+                    id: "generic",
+                    name: "通用",
+                    baseUrl: "https://api.example.com/v1",
+                    apiKey: "sk-test",
+                    apiFormat: "openai",
+                    models: [{ name: "nano-banana-2", capability: "image" }],
+                },
+            ],
+            ...patch,
+        });
+
+    test("parseImageSeed accepts integers and rejects everything else", () => {
+        expect(parseImageSeed("42")).toBe(42);
+        expect(parseImageSeed(" -7 ")).toBe(-7);
+        expect(parseImageSeed("")).toBeUndefined();
+        expect(parseImageSeed(undefined)).toBeUndefined();
+        expect(parseImageSeed("1.5")).toBeUndefined();
+        expect(parseImageSeed("abc")).toBeUndefined();
+    });
+
+    test("platform channel never receives seed / negative_prompt (no such fields in the platform request surface)", async () => {
+        mockAxiosPost();
+        await requestGeneration(platformConfig({ seed: "42", negativePrompt: "模糊" }), "一只猫");
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body).not.toHaveProperty("seed");
+        expect(body).not.toHaveProperty("negative_prompt");
+        await requestEdit(platformConfig({ seed: "42", negativePrompt: "模糊" }), "改图", [reference]);
+        const editBody = calls[1].body as Record<string, unknown>;
+        expect(editBody).not.toHaveProperty("seed");
+        expect(editBody).not.toHaveProperty("negative_prompt");
+    });
+
+    test("OpenAI-compatible channel receives seed + negative_prompt on generations when set", async () => {
+        mockAxiosPost();
+        await requestGeneration(genericConfig({ seed: "42", negativePrompt: "模糊, 水印" }), "一只猫");
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body.seed).toBe(42);
+        expect(body.negative_prompt).toBe("模糊, 水印");
+    });
+
+    test("OpenAI-compatible channel omits seed + negative_prompt when unset or invalid", async () => {
+        mockAxiosPost();
+        await requestGeneration(genericConfig(), "一只猫");
+        expect(calls[0].body as Record<string, unknown>).not.toHaveProperty("seed");
+        expect(calls[0].body as Record<string, unknown>).not.toHaveProperty("negative_prompt");
+        await requestGeneration(genericConfig({ seed: "1.5", negativePrompt: "  " }), "一只猫");
+        expect(calls[1].body as Record<string, unknown>).not.toHaveProperty("seed");
+        expect(calls[1].body as Record<string, unknown>).not.toHaveProperty("negative_prompt");
+    });
+
+    test("OpenAI-compatible edits carry seed + negative_prompt as form fields when set", async () => {
+        mockAxiosPost();
+        await requestEdit(genericConfig({ seed: "7", negativePrompt: "低质量" }), "改图", [reference]);
+        const form = calls[0].body as FormData;
+        expect(form.get("seed")).toBe("7");
+        expect(form.get("negative_prompt")).toBe("低质量");
     });
 });
 

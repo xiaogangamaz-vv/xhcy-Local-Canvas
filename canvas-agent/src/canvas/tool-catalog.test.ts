@@ -5,8 +5,8 @@ import { GENERATION_TOOL_NAMES } from "../agent/cost-ledger.js";
 import { toolNames } from "./schemas.js";
 import { EXTERNAL_GENERATION_REFUSAL, externalGenerationRefusal, isGenerationTool, toolCatalog, toolsForProfile } from "./tool-catalog.js";
 
-test("tool catalog covers exactly the 40 schema tools", () => {
-    assert.equal(toolNames.length, 40);
+test("tool catalog covers exactly the 44 schema tools", () => {
+    assert.equal(toolNames.length, 44);
     assert.deepEqual(new Set(Object.keys(toolCatalog)), new Set(toolNames));
 });
 
@@ -17,10 +17,10 @@ test("only the attachment registry, site navigation, ask_user and run_subagents 
 
 test("toolsForProfile hides internal tools from the external profile only", () => {
     const internal = toolsForProfile("internal");
-    assert.equal(internal.length, 40);
+    assert.equal(internal.length, 44);
     assert.deepEqual(new Set(internal), new Set(toolNames));
     const external = toolsForProfile("external");
-    assert.equal(external.length, 36);
+    assert.equal(external.length, 40);
     assert.ok(!external.includes("canvas_create_attachment_nodes"));
     assert.ok(!external.includes("site_navigate"));
     assert.ok(!external.includes("ask_user"));
@@ -48,6 +48,17 @@ test("subjects tools sit in the assets domain, public and non-generation", () =>
     assert.equal(isGenerationTool("canvas_subjects_list"), false);
     assert.ok(toolsForProfile("external").includes("canvas_subjects_save"));
     assert.ok(toolsForProfile("external").includes("canvas_subjects_list"));
+});
+
+test("docs tools: reads in the read domain, writes in the edit domain, all public and non-generation", () => {
+    assert.deepEqual(toolCatalog.canvas_docs_tree, { domain: "read", visibility: "public" });
+    assert.deepEqual(toolCatalog.canvas_docs_read, { domain: "read", visibility: "public" });
+    assert.deepEqual(toolCatalog.canvas_docs_write, { domain: "edit", visibility: "public" });
+    assert.deepEqual(toolCatalog.canvas_docs_delete, { domain: "edit", visibility: "public" });
+    for (const name of ["canvas_docs_tree", "canvas_docs_read", "canvas_docs_write", "canvas_docs_delete"] as const) {
+        assert.equal(isGenerationTool(name), false);
+        assert.ok(toolsForProfile("external").includes(name));
+    }
 });
 
 test("project memory tool sits in the memory domain, public and non-generation", () => {

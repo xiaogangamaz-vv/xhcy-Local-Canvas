@@ -4,6 +4,7 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { localForageStorage, onStorageWriteResult } from "@/lib/localforage-storage";
+import { detectProjectSaveConflicts, readPersistedRevisions } from "@/lib/canvas/project-save-conflict";
 import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
 import { sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
@@ -36,6 +37,12 @@ type CanvasStore = {
     hydrated: boolean;
     /** 最近一次持久化写入失败的原文摘要；下一次写入成功后清除。null 表示保存正常。 */
     saveError: string | null;
+    /**
+     * 多标签页互覆警告：落盘前检出其他标签页已改动同批项目时置位，写入被拦下（held），
+     * 由 resolveSaveConflict 决定覆盖还是放弃本页修改重新加载。null 表示无冲突。
+     */
+    saveConflict: { projectIds: string[]; titles: string[] } | null;
+    resolveSaveConflict: (choice: "overwrite" | "reload") => void;
     projects: CanvasProject[];
     deletedProjects: CanvasDeletedProject[];
     createProject: (title?: string) => string;
@@ -58,6 +65,46 @@ let queuedPersistState: PersistedCanvasState | null = null;
 let lastPersistPayload: string | null = null;
 let saveRetryCount = 0;
 let saveRetryTimer: ReturnType<typeof setTimeout> | null = null;
+/** 多标签页乐观检查的同步基线：projectId -> 本页加载/上次成功落盘时的 updatedAt。 */
+let baseProjectRevisions = new Map<string, string>();
+/** 检出冲突被拦下的最新 payload；冲突未决期间的新编辑只更新它、不落盘，等用户裁决。 */
+let heldConflictPayload: string | null = null;
+let flushChain: Promise<void> = Promise.resolve();
+
+function syncBaseRevisions(projects: { id: string; updatedAt: string }[]) {
+    baseProjectRevisions = new Map(projects.map((project) => [project.id, project.updatedAt]));
+}
+
+/**
+ * 落盘前的多标签页乐观检查：回读存储现状，与本页基线和即将写出的版本三方对账
+ * （detectProjectSaveConflicts）。有冲突则拦下写入、置 saveConflict 等用户裁决；
+ * 无冲突才真正写出并推进基线。检查与写入串行化，避免两次防抖落盘交错。
+ */
+function flushCanvasPersist(name: string) {
+    flushChain = flushChain
+        .then(async () => {
+            const payload = lastPersistPayload;
+            if (!payload) return;
+            if (heldConflictPayload !== null) {
+                // 冲突未决：只把 held 更新为最新状态，仍不落盘。
+                heldConflictPayload = payload;
+                return;
+            }
+            const outgoing = readPersistedRevisions(payload);
+            const stored = readPersistedRevisions(await localForageStorage.getItem(name));
+            const conflictIds = detectProjectSaveConflicts({ stored: stored.projects, storedDeletedIds: stored.deletedIds, outgoing: outgoing.projects, base: baseProjectRevisions });
+            if (conflictIds.length) {
+                heldConflictPayload = payload;
+                const titles = conflictIds.map((id) => stored.titles.get(id) || outgoing.titles.get(id) || id.slice(0, 8));
+                useCanvasStore.setState({ saveConflict: { projectIds: conflictIds, titles } });
+                return;
+            }
+            syncBaseRevisions(outgoing.projects);
+            await localForageStorage.setItem(name, payload);
+        })
+        .catch(() => undefined);
+    return flushChain;
+}
 
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
@@ -74,6 +121,8 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         if (state && Array.isArray(state.projects)) {
             // rehydrate 消毒：坏节点/悬空连线在进渲染层之前先修复或丢弃，避免白屏。
             parsed.state = { ...state, projects: state.projects.map((project) => sanitizeProjectData(project).project as CanvasProject) } as StorageValue<CanvasStore>["state"];
+            // 本页的多标签页同步基线以加载到的存储版本为准。
+            syncBaseRevisions(state.projects);
         }
         queuedPersistState = parsed.state as PersistedCanvasState;
         return parsed;
@@ -87,7 +136,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
-            if (lastPersistPayload) void localForageStorage.setItem(name, lastPersistPayload);
+            if (lastPersistPayload) void flushCanvasPersist(name);
         }, 400);
     },
     removeItem: (name) => localForageStorage.removeItem(name),
@@ -121,6 +170,22 @@ export const useCanvasStore = create<CanvasStore>()(
         (set, get) => ({
             hydrated: false,
             saveError: null,
+            saveConflict: null,
+            resolveSaveConflict: (choice) => {
+                if (choice === "reload") {
+                    window.location.reload();
+                    return;
+                }
+                const payload = heldConflictPayload;
+                heldConflictPayload = null;
+                set({ saveConflict: null });
+                if (payload) {
+                    // 用户明确裁决覆盖：直接写出 held 的最新状态并以它推进基线，后续编辑恢复正常落盘。
+                    lastPersistPayload = payload;
+                    syncBaseRevisions(readPersistedRevisions(payload).projects);
+                    void localForageStorage.setItem(CANVAS_STORE_KEY, payload);
+                }
+            },
             projects: [],
             deletedProjects: [],
             createProject: (title = i18n.t("canvas.project.untitled")) => {

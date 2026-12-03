@@ -1,7 +1,7 @@
 import { javascript } from "@codemirror/lang-javascript";
 import CodeMirror from "@uiw/react-codemirror";
 import { Button, Modal } from "antd";
-import { Copy } from "lucide-react";
+import { AlertTriangle, Copy } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -67,6 +67,10 @@ export function ModelScriptEditor({ open, capability, modelName, value, onSave, 
                         {modelName ? ` · ${modelName}` : ""}
                     </div>
                     <div className="mt-1 text-xs text-stone-500">{t("config.scriptEditor.description")}</div>
+                    <div className="mt-2 flex max-w-3xl items-start gap-1.5 text-xs leading-5 text-amber-600 dark:text-amber-500">
+                        <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                        <span>{t("config.scriptEditor.apiKeyNotice")}</span>
+                    </div>
                 </header>
                 <div className="flex min-h-0 flex-1 overflow-hidden">
                     <aside className="flex h-full w-[420px] shrink-0 flex-col border-r border-stone-200 bg-stone-50/80 dark:border-stone-800 dark:bg-stone-900/40">

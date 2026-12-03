@@ -1,4 +1,5 @@
 import { registerNodeDefinitions, unregisterPluginNodes } from "@/lib/canvas/node-registry";
+import { derivePluginCapabilities, validatePluginManifest } from "@/lib/canvas/plugin-admission";
 import { getPluginRuntime } from "@/lib/canvas/plugin-runtime";
 import { usePluginStore, type InstalledPlugin } from "@/stores/canvas/use-plugin-store";
 import type { CanvasPlugin } from "@/types/canvas-plugin";
@@ -8,24 +9,32 @@ const cleanups = new Map<string, () => void>();
 
 // A remote plugin may export CanvasPlugin directly or a factory that receives runtime and returns CanvasPlugin.
 // The factory uses runtime.React so the bundle does not need its own React copy.
-async function evaluatePluginSource(source: string): Promise<CanvasPlugin> {
+// Admission (G2) runs on the evaluated object, before activation: a rejected manifest is
+// never registered, its setup never runs and its css is never injected. Module top-level
+// code has already executed by then — admission gates activation, not execution (no sandbox).
+async function evaluatePluginSource(source: string): Promise<{ plugin: CanvasPlugin; warnings: string[] }> {
     const blob = new Blob([source], { type: "text/javascript" });
     const url = URL.createObjectURL(blob);
     try {
         const mod = (await import(/* @vite-ignore */ url)) as { default?: unknown; plugin?: unknown };
         const exported = mod.default ?? mod.plugin;
         const plugin = typeof exported === "function" ? (exported as (runtime: unknown) => unknown)(getPluginRuntime()) : exported;
-        assertPlugin(plugin);
-        return plugin;
+        const admission = validatePluginManifest(plugin, getPluginRuntime().version);
+        if (!admission.ok) throw new Error(admission.errors.join("；"));
+        return { plugin: plugin as CanvasPlugin, warnings: admission.warnings };
     } finally {
         URL.revokeObjectURL(url);
     }
 }
 
-function assertPlugin(plugin: unknown): asserts plugin is CanvasPlugin {
-    const value = plugin as Partial<CanvasPlugin> | null;
-    if (!value || typeof value !== "object") throw new Error(i18n.t("canvas.pluginErrors.invalidExport"));
-    if (!value.id || !Array.isArray(value.nodes) || !value.nodes.length) throw new Error(i18n.t("canvas.pluginErrors.missingFields"));
+// Admission outcome persisted on the install record so the manager can show the declared
+// permissions, the derived capability surface and any warnings without re-evaluating.
+function admissionFields(plugin: CanvasPlugin, warnings: string[]) {
+    return {
+        permissions: plugin.permissions ? [...plugin.permissions] : [],
+        capabilities: derivePluginCapabilities(plugin).map((capability) => capability.key),
+        admissionWarnings: warnings,
+    };
 }
 
 export function activatePlugin(plugin: CanvasPlugin) {
@@ -60,9 +69,9 @@ function withCacheBust(url: string) {
 // bustCache bypasses HTTP/CDN caches during upgrades while persisting a clean URL without the timestamp query.
 export async function installPluginFromUrl(url: string, opts?: { official?: boolean; bustCache?: boolean }) {
     const source = await fetchPluginSource(opts?.bustCache ? withCacheBust(url) : url);
-    const plugin = await evaluatePluginSource(source);
+    const { plugin, warnings } = await evaluatePluginSource(source);
     deactivatePlugin(plugin.id); // Replace the previous version.
-    usePluginStore.getState().upsert({ id: plugin.id, name: plugin.name || plugin.id, version: plugin.version || "0.0.0", description: plugin.description, url, source, enabled: true, official: opts?.official });
+    usePluginStore.getState().upsert({ id: plugin.id, name: plugin.name || plugin.id, version: plugin.version || "0.0.0", description: plugin.description, url, source, enabled: true, official: opts?.official, ...admissionFields(plugin, warnings) });
     activatePlugin(plugin);
     return plugin;
 }
@@ -78,10 +87,17 @@ export async function setPluginEnabled(record: InstalledPlugin, enabled: boolean
         deactivatePlugin(record.id);
         return;
     }
-    // Reload local plugins from their URL when enabled because the cached source may be stale.
-    const source = record.local ? await fetchPluginSource(withCacheBust(record.url)) : record.source;
-    const plugin = await evaluatePluginSource(source);
-    activatePlugin(plugin);
+    try {
+        // Reload local plugins from their URL when enabled because the cached source may be stale.
+        const source = record.local ? await fetchPluginSource(withCacheBust(record.url)) : record.source;
+        const { plugin } = await evaluatePluginSource(source);
+        activatePlugin(plugin);
+        usePluginStore.getState().setLoadError(record.id, null);
+    } catch (error) {
+        // Keep the failure on the record so it stays visible in the manager, not just in a toast.
+        usePluginStore.getState().setLoadError(record.id, error instanceof Error ? error.message : String(error));
+        throw error;
+    }
 }
 
 export function uninstallPlugin(id: string) {
@@ -103,9 +119,13 @@ export async function ensurePluginsLoaded() {
             try {
                 // Local plugins use the latest output; other plugins use their cached source.
                 const source = record.local ? await fetchPluginSource(withCacheBust(record.url)) : record.source;
-                activatePlugin(await evaluatePluginSource(source));
+                const { plugin, warnings } = await evaluatePluginSource(source);
+                usePluginStore.getState().upsert({ ...record, ...admissionFields(plugin, warnings) });
+                activatePlugin(plugin);
+                usePluginStore.getState().setLoadError(record.id, null);
             } catch (error) {
                 console.error(`[plugin] Failed to load: ${record.id}`, error);
+                usePluginStore.getState().setLoadError(record.id, error instanceof Error ? error.message : String(error));
             }
         }),
     );
@@ -129,7 +149,7 @@ async function loadLocalPlugins() {
         urls.map(async (url: string) => {
             try {
                 const source = await fetchPluginSource(withCacheBust(url));
-                const plugin = await evaluatePluginSource(source);
+                const { plugin, warnings } = await evaluatePluginSource(source);
                 const existing = store.plugins.find((item) => item.id === plugin.id);
                 store.upsert({
                     id: plugin.id,
@@ -140,9 +160,13 @@ async function loadLocalPlugins() {
                     source,
                     enabled: existing?.enabled ?? false, // Preserve the user setting; new discoveries default to disabled.
                     local: true,
+                    ...admissionFields(plugin, warnings),
                 });
+                store.setLoadIssue(url, null);
             } catch (error) {
                 console.error(`[plugin] Failed to discover local plugin: ${url}`, error);
+                // Discovery failures have no plugin id yet; surface them in the manager keyed by URL.
+                store.setLoadIssue(url, error instanceof Error ? error.message : String(error));
             }
         }),
     );
@@ -158,7 +182,7 @@ async function loadDevPlugins() {
         urls.map(async (url) => {
             try {
                 const source = await fetchPluginSource(withCacheBust(url));
-                const plugin = await evaluatePluginSource(source);
+                const { plugin } = await evaluatePluginSource(source);
                 deactivatePlugin(plugin.id);
                 activatePlugin(plugin);
                 console.info(`[plugin] Dev plugin loaded: ${plugin.id} (${url})`);

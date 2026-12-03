@@ -24,6 +24,7 @@ import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type Ag
 import { decodeChannelModel, encodeChannelModel, resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
 import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
 import { type CanvasAgentOp, type CanvasAgentOpReceipt, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
+import { executeDocsOps, getDocumentTreeForAgent, notifyDocsChanged, readDocumentForAgent, validateDocsDeleteInput, validateDocsWriteInput, type DocsOpEntry } from "@/lib/canvas/document-agent";
 import { executeSubjectSaveOps, listSubjectSummaries, notifySubjectsChanged, validateSubjectSaveInput } from "@/lib/canvas/subject-library-agent";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
 import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptClaudeTurn, interruptCodexTurn, interruptNativeTurn, interruptProviderTurn, postAskAnswer, postClaudeTurn, postCodexApproval, postNativeTurn, postProviderTurn, postState, postToolResult, rewindNativeConversation, type AgentClaudeAttachment, type AgentNativeAttachment, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
@@ -1800,6 +1801,24 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     };
 
     const runToolCall = async (endpoint: string, token: string, payload: AgentPendingToolCall) => {
+        if (payload.name === "canvas_docs_tree" || payload.name === "canvas_docs_read") {
+            // 文档树在网页本地存储里且按当前项目分键：与主体列表同路，由面板直接读库回答（树只回元信息、读只回单篇）。
+            try {
+                addEventLog(toolName(payload.name), payload, payload);
+                const projectId = canvasContextRef.current?.snapshot.projectId;
+                if (!projectId) throw new Error(rt("openCanvasFirst"));
+                const result =
+                    payload.name === "canvas_docs_tree"
+                        ? await getDocumentTreeForAgent(projectId)
+                        : await readDocumentForAgent(projectId, typeof payload.input?.docId === "string" ? payload.input.docId : "");
+                await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, result });
+                addEventLog(rt("toolCompleted", { tool: toolName(payload.name) }), result, result);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : rt("toolExecutionFailed");
+                await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, error: message });
+            }
+            return;
+        }
         if (payload.name === "canvas_subjects_list") {
             // 主体库在网页本地存储里：与生成状态查询同路，由面板直接读库回答，只回元信息不含图片字节。
             try {
@@ -1840,6 +1859,10 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 // subjects_save 不走画布节点分发：在这一层从 ops 里摘出（保留原下标），由面板直调主体库执行，
                 // 结果再按下标并回这批回执；画布分发对它只是跳过不计账（见 canvas-agent-ops）。
                 const subjectEntries = appliedOps.flatMap((op, index) => (op.type === "subjects_save" ? [{ index, input: op }] : []));
+                // docs_write / docs_delete 同 subjects_save 的摘出口径：不走节点分发，面板直调文档执行层，结果并回回执。
+                const docsEntries: DocsOpEntry[] = appliedOps.flatMap((op, index) =>
+                    op.type === "docs_write" || op.type === "docs_delete" ? [{ index, type: op.type, input: op }] : [],
+                );
                 if (input.validateOnly) {
                     // 干跑：只试算回执，不改画布、不回写状态；主体 op 只做入参校验，不真写主体库。
                     const trial = context.validateOps(appliedOps) as CanvasAgentSnapshot;
@@ -1847,6 +1870,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     for (const entry of subjectEntries) {
                         const invalid = validateSubjectSaveInput(entry.input);
                         if (invalid) receipt.failed.push({ index: entry.index, type: "subjects_save", error: invalid });
+                        else receipt.applied += 1;
+                    }
+                    for (const entry of docsEntries) {
+                        const invalid = entry.type === "docs_write" ? validateDocsWriteInput(entry.input) : validateDocsDeleteInput(entry.input);
+                        if (invalid) receipt.failed.push({ index: entry.index, type: entry.type, error: invalid });
                         else receipt.applied += 1;
                     }
                     receipt.failed.sort((a, b) => a.index - b.index);
@@ -1869,6 +1897,20 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                             if (outcome.subjects.length) receipt.subjects = outcome.subjects;
                             // 落库成功才广播：主体库面板监听后重新 load，Agent 刚存的条目立刻可见。
                             if (outcome.applied) notifySubjectsChanged();
+                        }
+                    }
+                    if (docsEntries.length) {
+                        if (receipt.failed.length) {
+                            // 整批口径与 subjects_save 一致：同批画布操作没全过，文档写入不单独执行，逐条记失败。
+                            for (const entry of docsEntries) receipt.failed.push({ index: entry.index, type: entry.type, error: "同批画布操作未全部成功，文档写入未执行" });
+                            receipt.failed.sort((a, b) => a.index - b.index);
+                        } else {
+                            const outcome = await executeDocsOps(applied.projectId, docsEntries);
+                            receipt.applied += outcome.applied;
+                            receipt.failed.push(...outcome.failed);
+                            receipt.failed.sort((a, b) => a.index - b.index);
+                            if (outcome.docs.length) receipt.docs = outcome.docs;
+                            if (outcome.applied) notifyDocsChanged();
                         }
                     }
                     if (!receipt.failed.length) recordAgentTouched(applied);

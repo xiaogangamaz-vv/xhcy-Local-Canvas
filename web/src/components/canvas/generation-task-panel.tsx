@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { getGenerationControls } from "@/lib/canvas/generation-controls";
+import { mergeGenerationHistory, readWorkbenchHistoryEntries, type UnifiedGenerationHistoryEntry, type WorkbenchHistoryEntry } from "@/lib/canvas/generation-history";
 import { getGenerationQueuePosition } from "@/lib/canvas/generation-scheduler";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { isGenerationTaskTerminal, useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
@@ -14,7 +15,7 @@ const RECENT_WINDOW_MS = 60 * 60 * 1000;
 const HISTORY_LIMIT = 100;
 
 type HistoryFilter = "all" | "succeeded" | "failed";
-type SourceFilter = "all" | "canvas" | "agent";
+type SourceFilter = "all" | "canvas" | "agent" | "workbench";
 const WARNING_COLOR = "#d97706";
 
 const KIND_ICONS = { image: ImageIcon, video: VideoIcon, audio: AudioLines, text: FileText } as const;
@@ -35,6 +36,19 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
     const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
     const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
     const [now, setNow] = useState(() => Date.now());
+    const [workbenchEntries, setWorkbenchEntries] = useState<WorkbenchHistoryEntry[]>([]);
+
+    // 统一历史（读模型）：生图/视频工作台的本地日志经 generation-history 归一后并入下方历史区；
+    // 进行中与近期问题区仍只认任务记录。任务列表一变就重读，让刚结束的工作台批次及时出现。
+    useEffect(() => {
+        let cancelled = false;
+        void readWorkbenchHistoryEntries().then((entries) => {
+            if (!cancelled) setWorkbenchEntries(entries);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [tasks]);
 
     const projectNames = useMemo(() => new Map(projects.map((project) => [project.id, project.title])), [projects]);
     const active = useMemo(() => tasks.filter((task) => task.status === "queued" || task.status === "running").sort((a, b) => a.createdAt.localeCompare(b.createdAt)), [tasks]);
@@ -46,16 +60,27 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
         [tasks, now],
     );
     // Finished tasks already surfaced as recent problems are not repeated in history.
+    // The merged list is unified entries: task entries render through TaskRow (looked up by id),
+    // workbench entries are read-only rows. Dedupe runs against the full task list inside
+    // mergeGenerationHistory, so a workbench log stamped with a task id never doubles its task row.
+    const taskById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
     const history = useMemo(() => {
         const problemIds = new Set(recentProblems.map((task) => task.id));
-        return tasks
-            .filter((task) => isGenerationTaskTerminal(task.status) && !problemIds.has(task.id))
-            .filter((task) => historyFilter === "all" || task.status === historyFilter)
-            .filter((task) => sourceFilter === "all" || task.source === sourceFilter)
-            .sort((a, b) => (b.finishedAt || b.updatedAt).localeCompare(a.finishedAt || a.updatedAt));
-    }, [tasks, recentProblems, historyFilter, sourceFilter]);
+        const eligibleTaskIds = new Set(
+            tasks
+                .filter((task) => isGenerationTaskTerminal(task.status) && !problemIds.has(task.id))
+                .filter((task) => historyFilter === "all" || task.status === historyFilter)
+                .filter((task) => sourceFilter === "all" || (sourceFilter !== "workbench" && task.source === sourceFilter))
+                .map((task) => task.id),
+        );
+        return mergeGenerationHistory(tasks, workbenchEntries).filter((entry) => {
+            if (entry.source === "task") return eligibleTaskIds.has(entry.id);
+            if (sourceFilter === "canvas" || sourceFilter === "agent") return false;
+            return historyFilter === "all" || entry.status === historyFilter;
+        });
+    }, [tasks, recentProblems, historyFilter, sourceFilter, workbenchEntries]);
     const visibleHistory = useMemo(() => history.slice(0, HISTORY_LIMIT), [history]);
-    const hasFinished = useMemo(() => tasks.some((task) => isGenerationTaskTerminal(task.status)), [tasks]);
+    const hasFinished = useMemo(() => tasks.some((task) => isGenerationTaskTerminal(task.status)) || workbenchEntries.length > 0, [tasks, workbenchEntries]);
     const visible = active.length > 0 || recentProblems.length > 0 || hasFinished;
 
     useEffect(() => {
@@ -144,7 +169,7 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
                             ) : null}
                         </div>
                         <div className="flex items-center gap-1 px-3 pb-1">
-                            {(["all", "canvas", "agent"] as SourceFilter[]).map((filter) => (
+                            {(["all", "canvas", "agent", "workbench"] as SourceFilter[]).map((filter) => (
                                 <button
                                     key={filter}
                                     type="button"
@@ -156,9 +181,12 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
                                 </button>
                             ))}
                         </div>
-                        {visibleHistory.map((task) => (
-                            <TaskRow key={task.id} task={task} now={now} controls={controls} onFocusNode={onFocusNode} theme={theme} first={false} projectName={task.projectId ? projectNames.get(task.projectId) || task.projectId.slice(0, 8) : undefined} />
-                        ))}
+                        {visibleHistory.map((entry) => {
+                            if (entry.source !== "task") return <WorkbenchHistoryRow key={`${entry.source}:${entry.id}`} entry={entry} theme={theme} />;
+                            const task = taskById.get(entry.id);
+                            if (!task) return null;
+                            return <TaskRow key={task.id} task={task} now={now} controls={controls} onFocusNode={onFocusNode} theme={theme} first={false} projectName={task.projectId ? projectNames.get(task.projectId) || task.projectId.slice(0, 8) : undefined} />;
+                        })}
                         {!visibleHistory.length ? (
                             <div className="px-3 py-2 text-[11px]" style={{ color: theme.node.muted }}>
                                 {t("canvas.generationTask.historyEmpty")}
@@ -236,6 +264,43 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                         <RotateCcw className="size-3.5" />
                         {t("canvas.generationTask.retry")}
                     </button>
+                ) : null}
+            </div>
+        </div>
+    );
+}
+
+/**
+ * 工作台日志在统一历史里的只读行：这些记录归工作台页面自己的日志存储所有，任务中心只展示
+ * 不操作（无取消/重试/定位）；成败口径来自日志本身，视频 pending 显示为「状态未知」。
+ */
+function WorkbenchHistoryRow({ entry, theme }: { entry: UnifiedGenerationHistoryEntry; theme: CanvasTheme }) {
+    const { t } = useTranslation();
+    const KindIcon = KIND_ICONS[entry.kind];
+    const title = entry.title || entry.model || t(`canvas.nodeTypes.${entry.kind}`);
+    const sourceLabel = entry.source === "image-workbench" ? t("canvas.generationTask.sourceWorkbenchImage") : t("canvas.generationTask.sourceWorkbenchVideo");
+    const statusLabel = entry.status === "succeeded" ? t("canvas.generationTask.statusSucceeded") : entry.status === "failed" ? t("canvas.generationTask.statusFailed") : t("canvas.generationTask.statusUnknown");
+    const counts =
+        entry.successCount !== undefined || entry.failCount !== undefined
+            ? ` · ${t("canvas.generationTask.statusSucceeded")} ${entry.successCount ?? 0} / ${t("canvas.generationTask.statusFailed")} ${entry.failCount ?? 0}`
+            : "";
+
+    return (
+        <div className="flex items-start gap-2 px-3 py-2.5" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
+            <KindIcon className="mt-0.5 size-4 shrink-0" style={{ color: theme.node.muted }} />
+            <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-medium leading-5" style={{ color: theme.node.text }} title={title}>
+                    {title}
+                </div>
+                <div className="mt-0.5 text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                    {statusLabel} · {sourceLabel}
+                    {entry.model ? ` · ${entry.model}` : null}
+                    {counts}
+                </div>
+                {entry.status === "failed" && entry.error ? (
+                    <div className="mt-0.5 truncate text-[11px] leading-4" style={{ color: theme.error.strong }} title={entry.error}>
+                        {entry.error}
+                    </div>
                 ) : null}
             </div>
         </div>

@@ -69,3 +69,38 @@ test("subjects_save rejects data: image bytes at the schema layer", () => {
     const plainRef = toolInputSchemas.canvas_subjects_save.safeParse({ name: "x", lockImages: [{ url: "https://example.com/a.png", assetId: "a1" }] });
     assert.equal(plainRef.success, true);
 });
+
+test("docs tools are registered in the tool name list", () => {
+    for (const name of ["canvas_docs_tree", "canvas_docs_read", "canvas_docs_write", "canvas_docs_delete"] as const) assert.ok(toolNames.includes(name), name);
+    assert.doesNotThrow(() => toolInputSchemas.canvas_docs_tree.parse({}));
+    assert.doesNotThrow(() => toolInputSchemas.canvas_docs_read.parse({ docId: "d1" }));
+});
+
+test("docs_write tool translates into a single docs_write op", () => {
+    const ops = opsOf("canvas_docs_write", { title: "第一集剧本", kind: "script", content: "正文", parentId: null });
+    assert.equal(ops.length, 1);
+    assert.equal(ops[0].type, "docs_write");
+    assert.equal(ops[0].title, "第一集剧本");
+    assert.equal(ops[0].kind, "script");
+    assert.equal(ops[0].parentId, null);
+    const update = opsOf("canvas_docs_write", { docId: "d1", content: "新正文", baseRevision: 3 });
+    assert.equal(update[0].docId, "d1");
+    assert.equal(update[0].baseRevision, 3);
+});
+
+test("docs_delete tool translates into a single docs_delete op", () => {
+    const ops = opsOf("canvas_docs_delete", { docId: "d1" });
+    assert.equal(ops.length, 1);
+    assert.deepEqual({ type: ops[0].type, docId: ops[0].docId }, { type: "docs_delete", docId: "d1" });
+});
+
+test("docs op schemas enforce the shared caps and kinds", () => {
+    assert.equal(canvasOpSchema.safeParse({ type: "docs_write", title: "x", content: "正文" }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "docs_write", title: "x", kind: "novel" }).success, false);
+    assert.equal(canvasOpSchema.safeParse({ type: "docs_write", title: "x", content: "字".repeat(32_001) }).success, false);
+    assert.equal(canvasOpSchema.safeParse({ type: "docs_write", title: "字".repeat(201) }).success, false);
+    assert.equal(canvasOpSchema.safeParse({ type: "docs_delete", docId: "d1" }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "docs_delete" }).success, false);
+    assert.equal(toolInputSchemas.canvas_docs_write.safeParse({ docId: "d1", baseRevision: 0 }).success, false);
+    assert.equal(toolInputSchemas.canvas_docs_write.safeParse({ docId: "d1", baseRevision: 2 }).success, true);
+});

@@ -27,6 +27,14 @@ export type CanvasPluginAi = {
     defaultModel: (capability: PluginModelCapability) => string;
 };
 
+/**
+ * Permission surface a plugin may declare in its manifest (G2 admission).
+ * Declarations are self-reported intent shown in the plugin manager; they are NOT an
+ * enforced sandbox — plugin code runs in-page with the full host context, so every
+ * plugin effectively holds the whole surface (see plugin-admission.ts).
+ */
+export type PluginPermission = "canvas-read" | "canvas-write" | "ai-generate" | "storage" | "network";
+
 // Node-specific buttons appended to the hover toolbar.
 export type CanvasNodeToolbarItem = {
     id: string;
@@ -51,6 +59,8 @@ export type CanvasNodeContext = {
     getNode: (id: string) => CanvasNodeData | null;
     getNodes: () => CanvasNodeData[];
     getConnections: () => CanvasConnection[];
+    // Current selection, so plugins can act on what the user selected (e.g. keyboard moves).
+    getSelectedNodeIds: () => string[];
     getUpstream: () => CanvasNodeData[];
     getDownstream: () => CanvasNodeData[];
     // Canvas operations using the Agent instruction set for nodes, connections, selection, viewport, and generation.
@@ -78,6 +88,7 @@ export type CanvasPluginHost = {
     getNode: (id: string) => CanvasNodeData | null;
     getNodes: () => CanvasNodeData[];
     getConnections: () => CanvasConnection[];
+    getSelectedNodeIds: () => string[];
     getUpstream: (nodeId: string) => CanvasNodeData[];
     getDownstream: (nodeId: string) => CanvasNodeData[];
     updateNode: (nodeId: string, patch: Partial<Pick<CanvasNodeData, "title" | "width" | "height">>) => void;
@@ -172,6 +183,8 @@ export type CanvasPlugin = {
     version: string;
     description?: string;
     minAppVersion?: string;
+    /** Self-declared permission surface (G2); validated at admission and shown in the manager. */
+    permissions?: PluginPermission[];
     css?: string; // Injected when enabled and removed when uninstalled or disabled.
     nodes: CanvasNodeDefinition[];
     setup?: (app: CanvasPluginApp) => void | (() => void);

@@ -106,6 +106,16 @@ export function buildCanvasToolRequest(name: ToolName, input: Record<string, unk
         const data = input as { name: string; kind?: string; themeId?: string; profile?: Record<string, unknown>; lockImages?: unknown[]; tags?: string[] };
         return applyOps([{ type: "subjects_save", name: data.name, kind: data.kind, themeId: data.themeId, profile: data.profile, lockImages: data.lockImages, tags: data.tags }]);
     }
+    if (name === "canvas_docs_write") {
+        // 文档写入与主体存档同路：翻译成单个 docs_write op 随 canvas_apply_ops 转发网页，
+        // 网页侧不走节点分发，由面板摘出后直调文档执行层（只读开关/损坏拒写/revision 冲突都在那一层）。
+        const data = input as { docId?: string; parentId?: string | null; title?: string; kind?: string; content?: string; baseRevision?: number };
+        return applyOps([{ type: "docs_write", docId: data.docId, parentId: data.parentId, title: data.title, kind: data.kind, content: data.content, baseRevision: data.baseRevision }]);
+    }
+    if (name === "canvas_docs_delete") {
+        const data = input as { docId: string };
+        return applyOps([{ type: "docs_delete", docId: data.docId }]);
+    }
     throw new Error(`未知工具：${name}`);
 }
 

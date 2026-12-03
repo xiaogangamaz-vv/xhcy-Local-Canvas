@@ -4,6 +4,7 @@ import { AlertTriangle, Download, Puzzle, RefreshCw, Trash2 } from "lucide-react
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import { HIGH_RISK_CAPABILITY_KEYS } from "@/lib/canvas/plugin-admission";
 import { installPluginFromUrl, setPluginEnabled, uninstallPlugin, updatePlugin } from "@/lib/canvas/plugin-loader";
 import { fetchOfficialPlugins, hasUpgrade, type OfficialPluginEntry } from "@/lib/canvas/plugin-registry";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -14,6 +15,7 @@ export function CanvasPluginManagerModal({ open, onClose }: { open: boolean; onC
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { message } = App.useApp();
     const plugins = usePluginStore((state) => state.plugins);
+    const loadIssues = usePluginStore((state) => state.loadIssues);
     const [url, setUrl] = useState("");
     const [installing, setInstalling] = useState(false);
     const [busyId, setBusyId] = useState<string | null>(null);
@@ -126,6 +128,55 @@ export function CanvasPluginManagerModal({ open, onClose }: { open: boolean; onC
         </div>
     );
 
+    const capabilityChip = (key: string) => {
+        const high = HIGH_RISK_CAPABILITY_KEYS.has(key);
+        return (
+            <span key={key} className="rounded-full px-1.5 py-0.5 text-[10px]" style={high ? { background: `${theme.error.strong}1f`, color: theme.error.strong } : { background: theme.toolbar.activeBg, color: theme.node.muted }}>
+                {t(`canvas.plugins.capabilities.${key}`)}
+            </span>
+        );
+    };
+
+    // Admission detail under each installed row: load failure first (red), then the derived
+    // capability surface, the self-declared permissions and any admission warnings.
+    const pluginDetails = (record: InstalledPlugin) => {
+        const hasAdmission = Array.isArray(record.capabilities);
+        if (!record.loadError && !hasAdmission) return null;
+        return (
+            <div className="space-y-1 px-3 pb-1 pt-1.5 text-xs leading-5">
+                {record.loadError ? (
+                    <div style={{ color: theme.error.strong }}>
+                        {t("canvas.plugins.loadErrorLabel")}：{record.loadError}
+                    </div>
+                ) : null}
+                {hasAdmission ? (
+                    <>
+                        <div className="flex flex-wrap items-center gap-1">
+                            <span style={{ color: theme.node.muted }}>{t("canvas.plugins.capabilitySurface")}：</span>
+                            {(record.capabilities || []).map(capabilityChip)}
+                        </div>
+                        <div style={{ color: theme.node.muted }}>
+                            {t("canvas.plugins.declaredPermissions")}：
+                            {record.permissions?.length ? record.permissions.map((permission) => t(`canvas.plugins.permissions.${permission}`)).join("、") : t("canvas.plugins.noDeclaredPermissions")}
+                        </div>
+                        {(record.admissionWarnings || []).map((warning) => (
+                            <div key={warning} className="text-amber-600 dark:text-amber-500">
+                                {t("canvas.plugins.admissionWarning")}：{warning}
+                            </div>
+                        ))}
+                    </>
+                ) : null}
+            </div>
+        );
+    };
+
+    const installedRow = (record: InstalledPlugin) => (
+        <div key={record.id}>
+            {row(record.id, <Puzzle className="size-4" />, record.name, record.version, record.description || record.url, installedControls(record))}
+            {pluginDetails(record)}
+        </div>
+    );
+
     // Shared plugin row: icon, title with name and version, description, and actions.
     const row = (key: string, icon: ReactNode, name: string, version: string, subtitle: string | undefined, right: ReactNode) => (
         <div key={key} className="flex items-center gap-3 rounded-xl border px-3 py-2.5" style={{ borderColor: theme.node.stroke, background: theme.node.fill }}>
@@ -193,7 +244,7 @@ export function CanvasPluginManagerModal({ open, onClose }: { open: boolean; onC
         </div>
     );
 
-    const localTab = <div className="thin-scrollbar max-h-[52vh] space-y-2 overflow-auto">{localPlugins.map((record) => row(record.id, <Puzzle className="size-4" />, record.name, record.version, record.description || record.url, installedControls(record)))}</div>;
+    const localTab = <div className="thin-scrollbar max-h-[52vh] space-y-2 overflow-auto">{localPlugins.length === 0 ? emptyHint(t("canvas.plugins.noLocal")) : localPlugins.map(installedRow)}</div>;
 
     const thirdPartyTab = (
         <div className="space-y-3">
@@ -203,7 +254,7 @@ export function CanvasPluginManagerModal({ open, onClose }: { open: boolean; onC
                     {t("canvas.plugins.install")}
                 </Button>
             </div>
-            <div className="thin-scrollbar max-h-[42vh] space-y-2 overflow-auto">{thirdPartyPlugins.length === 0 ? emptyHint(t("canvas.plugins.noThirdParty")) : thirdPartyPlugins.map((record) => row(record.id, <Puzzle className="size-4" />, record.name, record.version, record.description || record.url, installedControls(record)))}</div>
+            <div className="thin-scrollbar max-h-[42vh] space-y-2 overflow-auto">{thirdPartyPlugins.length === 0 ? emptyHint(t("canvas.plugins.noThirdParty")) : thirdPartyPlugins.map(installedRow)}</div>
         </div>
     );
 
@@ -218,8 +269,24 @@ export function CanvasPluginManagerModal({ open, onClose }: { open: boolean; onC
             <div className="space-y-3">
                 <div className="flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-5" style={{ borderColor: "#f59e0b55", background: "#f59e0b14", color: theme.node.text }}>
                     <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
-                    <span>{t("canvas.plugins.warning")}</span>
+                    <span>
+                        {t("canvas.plugins.warning")}
+                        <br />
+                        {t("canvas.plugins.warningTier")}
+                    </span>
                 </div>
+                {Object.keys(loadIssues).length ? (
+                    <div className="space-y-1 rounded-lg border px-3 py-2 text-xs leading-5" style={{ borderColor: `${theme.error.strong}55`, color: theme.node.text }}>
+                        <div className="font-medium" style={{ color: theme.error.strong }}>
+                            {t("canvas.plugins.loadIssuesTitle")}
+                        </div>
+                        {Object.entries(loadIssues).map(([url, error]) => (
+                            <div key={url} className="break-all">
+                                {url}：{error}
+                            </div>
+                        ))}
+                    </div>
+                ) : null}
                 <Tabs defaultActiveKey="official" items={tabs} />
             </div>
         </Modal>
