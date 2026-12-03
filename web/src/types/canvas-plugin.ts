@@ -1,9 +1,9 @@
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType, ReactNode, RefObject } from "react";
 
 import type { CanvasAgentOp } from "@/lib/canvas/canvas-agent-ops";
 import type { CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasConnection, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
-import type { CanvasResourceKind } from "@/lib/canvas/canvas-resource-references";
+import type { CanvasResourceKind, CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 
 // Resource emitted when a plugin node is consumed as an upstream input.
 export type CanvasNodeResource = { kind: CanvasResourceKind; text?: string; url?: string };
@@ -97,6 +97,35 @@ export type CanvasBuiltinPanelConfig = {
     writeBackToSelf?: boolean;
 };
 
+// Full render props handed by the canvas-node skeleton to a node's InternalContent renderer.
+// Editing state, batch callbacks and mention references live in the skeleton, so built-in
+// renderers receive them through here instead of through the plugin ctx.
+export type CanvasNodeContentProps = {
+    node: CanvasNodeData;
+    theme: CanvasTheme;
+    isEditingContent: boolean;
+    textareaRef: RefObject<HTMLTextAreaElement | null>;
+    isBatchRoot: boolean;
+    batchCount: number;
+    batchExpanded: boolean;
+    scale: number;
+    renderNodeContent?: (node: CanvasNodeData) => ReactNode;
+    pluginContext?: CanvasNodeContext | null;
+    onContentChange: (nodeId: string, content: string) => void;
+    onMetadataChange?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
+    onStopEditing: () => void;
+    mentionReferences: CanvasResourceReference[];
+    onRetry?: (node: CanvasNodeData) => void;
+    onToggleBatch?: () => void;
+    onSetBatchPrimary?: (itemId: string) => void;
+    onDuplicateBatchImage?: (imageId: string) => void;
+    onDownloadBatchImage?: (imageId: string) => void;
+    onRetryBatchImage?: (imageId: string) => void;
+    onDeleteBatchImage?: (imageId: string) => void;
+    onViewBatchImage?: (imageId: string) => void;
+    groupChildCount: number;
+};
+
 // Shared node definition used by both built-in and plugin nodes.
 export type CanvasNodeDefinition = {
     type: string; // Built-ins use values such as "image"; plugins should use "<pluginId>:<name>".
@@ -118,8 +147,10 @@ export type CanvasNodeDefinition = {
     forceInteractive?: (node: CanvasNodeData) => boolean;
     keepAspectRatio?: (node: CanvasNodeData) => boolean;
     resource?: (node: CanvasNodeData) => CanvasNodeResource | null;
-    // Built-ins use canvas-node's internal renderer and may omit Content.
+    // Plugin nodes render through Content with the plugin ctx; built-in nodes instead register
+    // InternalContent, which receives the skeleton's full render props (see CanvasNodeContentProps).
     Content?: ComponentType<{ ctx: CanvasNodeContext }>;
+    InternalContent?: ComponentType<CanvasNodeContentProps>;
     Panel?: ComponentType<{ ctx: CanvasNodeContext; onClose: () => void }>;
     toolbar?: (ctx: CanvasNodeContext) => CanvasNodeToolbarItem[];
     onDoubleClick?: (ctx: CanvasNodeContext) => boolean; // Return true when handled.

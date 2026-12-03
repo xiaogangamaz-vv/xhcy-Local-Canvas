@@ -101,6 +101,11 @@ export type CanvasNodeMetadata = {
     // 结果节点的生成来源：由哪个生成配置节点生成、该次生成实际带上的导演风格短标签（无风格时不记 directorStyle）。
     configNodeId?: string;
     directorStyle?: string;
+    // 生成结果的输入指纹（N5）：派发时按当次有效输入（参考 id+存储键集、参考角色、提示词、关键生成参数）
+    // 算出的稳定哈希，inputOwnerId 是产出该结果的源节点（生成入口节点）。源节点当前输入与指纹不一致时，
+    // 结果节点面上出「输入已变」徽标。老节点没有这两个字段，不显示徽标（不误报）。见 lib/canvas/input-fingerprint。
+    inputFingerprint?: string;
+    inputOwnerId?: string;
     groupId?: string;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
     // 用户手动标记：locked 后 Agent 的写改类操作会被拒绝（用户本人仍可编辑）；finalized 表示已定稿，Agent 删除/覆盖前需强确认。

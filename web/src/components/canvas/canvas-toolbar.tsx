@@ -17,6 +17,7 @@ export function CanvasToolbar({
     canRedo,
     backgroundMode,
     showImageInfo,
+    showNodeTitles,
     onAddImage,
     onAddVideo,
     onAddAudio,
@@ -32,6 +33,7 @@ export function CanvasToolbar({
     onCanvasToolChange,
     onBackgroundModeChange,
     onShowImageInfoChange,
+    onShowNodeTitlesChange,
     onFocusSelected,
 }: {
     selectedCount: number;
@@ -40,6 +42,7 @@ export function CanvasToolbar({
     canRedo: boolean;
     backgroundMode: CanvasBackgroundMode;
     showImageInfo: boolean;
+    showNodeTitles: boolean;
     onAddImage: () => void;
     onAddVideo: () => void;
     onAddAudio: () => void;
@@ -55,6 +58,7 @@ export function CanvasToolbar({
     onCanvasToolChange: (tool: "select" | "pan") => void;
     onBackgroundModeChange: (mode: CanvasBackgroundMode) => void;
     onShowImageInfoChange: (show: boolean) => void;
+    onShowNodeTitlesChange: (show: boolean) => void;
     onFocusSelected: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
@@ -267,6 +271,13 @@ export function CanvasToolbar({
                             {t("canvas.toolbar.imageInfo")}
                         </span>
                         <Switch size="small" checked={showImageInfo} onChange={onShowImageInfoChange} />
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-3 rounded-lg px-1.5 py-1">
+                        <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium opacity-65">
+                            <Type className="size-3.5" />
+                            {t("canvas.toolbar.nodeTitles")}
+                        </span>
+                        <Switch size="small" checked={showNodeTitles} onChange={onShowNodeTitlesChange} />
                     </div>
                 </div>
             ) : null}

@@ -11,6 +11,7 @@ import { deepseekProvider } from "./deepseek.js";
 import { agentErrorPayload, isAgentErrorCode, listProviders, registerProvider, type AgentErrorCode, type AgentProvider, type AgentProviderDescriptor, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
 import { interruptNativeTurn, isCodexAvailable, runNativeTurn, type NativeDeps } from "./native.js";
 import { opencodeProvider } from "./opencode.js";
+import { piProvider } from "./pi.js";
 import { qwenProvider } from "./qwen.js";
 import type { AgentEmit } from "./types.js";
 
@@ -218,3 +219,4 @@ registerProvider(hermesProvider);
 registerProvider(antigravityProvider);
 registerProvider(codebuddyProvider);
 registerProvider(deepseekProvider);
+registerProvider(piProvider);

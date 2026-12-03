@@ -126,7 +126,7 @@ test("claude 注册进宿主注册表且排在 codex 之后", () => {
     assert.equal(getProvider("claude"), claudeProvider);
     assert.deepEqual(
         listProviders().map((provider) => provider.id),
-        ["native", "codex", "claude", "qwen", "opencode", "hermes", "antigravity", "codebuddy", "deepseek"],
+        ["native", "codex", "claude", "qwen", "opencode", "hermes", "antigravity", "codebuddy", "deepseek", "pi"],
     );
     assert.deepEqual(claudeProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: 200_000 });
 });

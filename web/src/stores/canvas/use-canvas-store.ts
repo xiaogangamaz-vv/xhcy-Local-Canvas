@@ -19,6 +19,8 @@ export type CanvasProject = {
     activeChatId: string | null;
     backgroundMode: CanvasBackgroundMode;
     showImageInfo: boolean;
+    /** 节点标题常显开关（N5）：与 showImageInfo 同口径按项目持久化，缺省/旧数据为 false（维持悬停显示）。 */
+    showNodeTitles?: boolean;
     viewport: ViewportTransform;
 };
 
@@ -39,7 +41,7 @@ type CanvasStore = {
     renameProject: (id: string, title: string) => void;
     deleteProjects: (ids: string[]) => void;
     replaceProjects: (projects: CanvasProject[], deletedProjects?: CanvasDeletedProject[]) => void;
-    updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo" | "viewport">>) => void;
+    updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo" | "showNodeTitles" | "viewport">>) => void;
 };
 
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
@@ -132,6 +134,7 @@ export const useCanvasStore = create<CanvasStore>()(
                     activeChatId: null,
                     backgroundMode: "lines",
                     showImageInfo: false,
+                    showNodeTitles: false,
                     viewport: initialViewport,
                 };
                 set((state) => ({ projects: [project, ...state.projects] }));
@@ -151,6 +154,7 @@ export const useCanvasStore = create<CanvasStore>()(
                     activeChatId: clean.activeChatId || null,
                     backgroundMode: clean.backgroundMode || "lines",
                     showImageInfo: clean.showImageInfo || false,
+                    showNodeTitles: clean.showNodeTitles || false,
                     viewport: clean.viewport || initialViewport,
                 };
                 set((state) => ({ projects: [project, ...state.projects] }));

@@ -4,10 +4,10 @@ import { ImagePlus, RefreshCw } from "lucide-react";
 
 import { imageMetadata } from "@/lib/canvas/canvas-node-factory";
 import { uploadImage } from "@/services/image-storage";
-import type { NodeContentRendererProps } from "../canvas-node";
+import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
 
 /** 角色卡：节点标题即角色名，content 存角色锁定图（作为图片参考参与生成），prompt 存外貌/服装/声线等设定文本。 */
-export function CharacterNodeContent({ node, theme, onMetadataChange }: NodeContentRendererProps) {
+export function CharacterNodeContent({ node, theme, onMetadataChange }: CanvasNodeContentProps) {
     const { t } = useTranslation();
     const fileRef = useRef<HTMLInputElement | null>(null);
     const image = node.metadata?.content;

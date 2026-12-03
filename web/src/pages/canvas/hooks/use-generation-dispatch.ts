@@ -26,6 +26,7 @@ import {
     resolveMetadataReferences,
     sourceNodeReferenceImages,
 } from "@/lib/canvas/canvas-generation-helpers";
+import { buildInputFingerprintParts, computeInputFingerprint } from "@/lib/canvas/input-fingerprint";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { registerGenerationControls } from "@/lib/canvas/generation-controls";
 import { acquireGenerationSlot, cancelQueuedGeneration, releaseGenerationSlot } from "@/lib/canvas/generation-scheduler";
@@ -289,6 +290,13 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
             const effectivePrompt = generationContext.prompt.trim();
             // 定稿实际拼上了导演后缀时，结果节点如实记下来源配置节点与风格标签（面板据此显示来源 chip）。
             const directorProvenance: CanvasNodeData["metadata"] = generationContext.directorLabel ? { configNodeId: nodeId, directorStyle: generationContext.directorLabel } : {};
+            // 输入指纹（N5）：结果节点记住产出它的那份输入，源节点日后改动时结果出「输入已变」徽标。
+            // 外产（新建结果节点）：按原始提示词参数构建的上下文推导，与比较侧按 owner 当前状态重算的口径一致；
+            // 自产（复用源节点本身）：生成后 metadata.prompt 会被写成定稿提示词，故按定稿提示词重建上下文推导，
+            // 保证生成刚落盘时比较必然命中、不一落地就亮标。写回型插件面板分支不写指纹（提示词带前缀，无从对齐）。
+            const inputFingerprint = computeInputFingerprint(buildInputFingerprintParts(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, prompt), sourceNode, generationConfig, mode, mode === "image"));
+            const selfInputFingerprint = computeInputFingerprint(buildInputFingerprintParts(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, effectivePrompt), sourceNode, generationConfig, mode, false));
+            const fingerprintMetadata = (reuseSelf: boolean): CanvasNodeData["metadata"] => ({ inputFingerprint: reuseSelf ? selfInputFingerprint : inputFingerprint, inputOwnerId: nodeId });
             if (runController.signal.aborted) {
                 finishGenerationRequest(nodeId, runController);
                 setRunningNodeId(null);
@@ -350,6 +358,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                             taskClientOperationId: activeTask.clientOperationId,
                             ...generationMetadata,
                             ...directorProvenance,
+                            ...fingerprintMetadata(reuseImageNode),
                         },
                     };
 
@@ -497,6 +506,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                             taskId: activeTask.id,
                             taskClientOperationId: activeTask.clientOperationId,
                             ...directorProvenance,
+                            ...fingerprintMetadata(reuseVideoNode),
                         },
                     };
                     pendingChildIds = [videoId];
@@ -544,7 +554,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         position: reuseAudioNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y + ((sourceNode?.height || spec.height) - spec.height) / 2 },
                         width: reuseAudioNode ? sourceNode.width : spec.width,
                         height: reuseAudioNode ? sourceNode.height : spec.height,
-                        metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, taskId: activeTask.id, taskClientOperationId: activeTask.clientOperationId, ...buildAudioGenerationMetadata(generationConfig) },
+                        metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, taskId: activeTask.id, taskClientOperationId: activeTask.clientOperationId, ...buildAudioGenerationMetadata(generationConfig), ...fingerprintMetadata(reuseAudioNode) },
                     };
                     pendingChildIds = [audioId];
                     setNodes((prev) =>
@@ -597,6 +607,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         primaryTextId: textIds[0],
                         taskId: activeTask.id,
                         taskClientOperationId: activeTask.clientOperationId,
+                        ...fingerprintMetadata(reuseTextNode),
                     },
                 };
                 pendingChildIds = [rootId];

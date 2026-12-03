@@ -60,6 +60,10 @@ import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
 import { applyNodeConfigPatch, audioMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, focusViewportForNode, getConnectionTargetAnchor, getGroupWrapRect, normalizeConnection, resolveConnectionPair, snapNodesIntoGroup, validateConnection, type ConnectionRejectReason, type ConnectionValidation } from "@/lib/canvas/canvas-node-geometry";
+import { applyDragOffset, shouldAutoShowMinimap } from "@/lib/canvas/canvas-drag-preview";
+import { resolveCanvasLodTier, type CanvasLodTier } from "@/lib/canvas/canvas-lod";
+import { buildNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
+import { currentInputFingerprints, generationModeForResultNode, isInputStale, resolveInputOwner } from "@/lib/canvas/input-fingerprint";
 import {
     audioExtension,
     buildAngleLabel,
@@ -132,6 +136,7 @@ type CanvasHistoryEntry = Pick<CanvasClipboard, "nodes" | "connections"> & {
     activeChatId: string | null;
     backgroundMode: CanvasBackgroundMode;
     showImageInfo: boolean;
+    showNodeTitles: boolean;
 };
 
 // Stable empty reference array prevents `... || []` from invalidating CanvasNode's React.memo on every render.
@@ -215,6 +220,10 @@ function InfiniteCanvasPage() {
         initialSelectedNodes: new Map(),
         movedIds: new Set(),
     });
+    // 拖动预览：拖动中只更新这份轻量偏移状态驱动渲染层（renderNodes），nodes 正式状态只在松手时提交一次。
+    const [dragPreview, setDragPreview] = useState<{ dx: number; dy: number } | null>(null);
+    // rAF 里算好的预览数组缓存：渲染层优先用它（按 nodes 引用命中），避免同一帧重复全量 map。
+    const dragPreviewCacheRef = useRef<{ base: CanvasNodeData[]; nodes: CanvasNodeData[]; dx: number; dy: number } | null>(null);
 
     const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
@@ -251,9 +260,18 @@ function InfiniteCanvasPage() {
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [nodeCreatePosition, setNodeCreatePosition] = useState<Position | null>(null);
     const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
-    const [isMiniMapOpen, setIsMiniMapOpen] = useState(false);
+    // 小地图显隐没有持久化偏好：用户未手动动过开关时按阈值自动显示；一旦手动开/关，本次会话内以手动为准（手动关掉后不再自动弹）。
+    const [miniMapManualOpen, setMiniMapManualOpen] = useState<boolean | null>(null);
+    const isMiniMapOpen = miniMapManualOpen ?? shouldAutoShowMinimap(nodes.length, viewport.k);
+    // LOD 档位（N4）：只随节点数与缩放变化（带滞回的纯函数判定），拖动/平移不改变这两者、不会抖档。
+    const [lodTier, setLodTier] = useState<CanvasLodTier>("full");
+    useEffect(() => {
+        setLodTier((current) => resolveCanvasLodTier(nodes.length, viewport.k, current));
+    }, [nodes.length, viewport.k]);
     const [backgroundMode, setBackgroundMode] = useState<CanvasBackgroundMode>("lines");
     const [showImageInfo, setShowImageInfo] = useState(false);
+    // 节点标题常显开关（N5）：与 showImageInfo 同口径按项目持久化，默认关（维持悬停显示）。
+    const [showNodeTitles, setShowNodeTitles] = useState(false);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [projectLoaded, setProjectLoaded] = useState(false);
@@ -302,8 +320,9 @@ function InfiniteCanvasPage() {
             activeChatId,
             backgroundMode,
             showImageInfo,
+            showNodeTitles,
         }),
-        [activeChatId, backgroundMode, chatSessions, showImageInfo],
+        [activeChatId, backgroundMode, chatSessions, showImageInfo, showNodeTitles],
     );
 
     const cleanupCanvasFiles = useCallback(
@@ -350,6 +369,7 @@ function InfiniteCanvasPage() {
             setActiveChatId(project.activeChatId || null);
             setBackgroundMode(project.backgroundMode);
             setShowImageInfo(project.showImageInfo || false);
+            setShowNodeTitles(project.showNodeTitles || false);
             setViewport(project.viewport);
             historyRef.current = { past: [], future: [] };
             if (historyCommitTimerRef.current) {
@@ -363,6 +383,7 @@ function InfiniteCanvasPage() {
                 activeChatId: project.activeChatId || null,
                 backgroundMode: project.backgroundMode,
                 showImageInfo: project.showImageInfo || false,
+                showNodeTitles: project.showNodeTitles || false,
             };
             setHistoryState({ canUndo: false, canRedo: false });
             setProjectLoaded(true);
@@ -397,7 +418,8 @@ function InfiniteCanvasPage() {
             previous.chatSessions === next.chatSessions &&
             previous.activeChatId === next.activeChatId &&
             previous.backgroundMode === next.backgroundMode &&
-            previous.showImageInfo === next.showImageInfo
+            previous.showImageInfo === next.showImageInfo &&
+            previous.showNodeTitles === next.showNodeTitles
         )
             return;
 
@@ -419,12 +441,12 @@ function InfiniteCanvasPage() {
                 historyCommitTimerRef.current = null;
             }
         };
-    }, [activeChatId, backgroundMode, chatSessions, connections, createHistoryEntry, nodes, projectLoaded, showImageInfo]);
+    }, [activeChatId, backgroundMode, chatSessions, connections, createHistoryEntry, nodes, projectLoaded, showImageInfo, showNodeTitles]);
 
     useEffect(() => {
         if (!projectLoaded || historyPausedRef.current) return;
-        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
-    }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
+        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo, showNodeTitles });
+    }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, showNodeTitles, updateProject]);
 
     useEffect(() => {
         if (!dialogNodeId) setNodeImageSettingsOpen(false);
@@ -653,15 +675,35 @@ function InfiniteCanvasPage() {
         const left = -viewport.x / viewport.k - padding;
         const top = -viewport.y / viewport.k - padding;
         return { left, top, right: left + width / viewport.k + padding * 2, bottom: top + height / viewport.k + padding * 2 };
-        // `nodes` keeps the container rect re-read on node changes, matching the previous behaviour when the container resizes without a size update.
-    }, [nodes, size.height, size.width, viewport.k, viewport.x, viewport.y]);
+        // Bounds depend only on viewport + container size (kept fresh by the ResizeObserver behind `size`),
+        // never on nodes: node drags and other node changes must not recompute the culling bounds.
+    }, [size.height, size.width, viewport.k, viewport.x, viewport.y]);
+
+    // 拖动中的渲染位置：被拖节点是偏移副本、其余节点保持原引用；nodes 正式状态不动，
+    // 所以节点组件靠 memo 跳过未拖节点，连线几何从同一份渲染位置推导、拖动中实时跟随，松手提交后位置一致无跳变。
+    const renderNodes = useMemo(() => {
+        if (!dragPreview) return nodes;
+        const cache = dragPreviewCacheRef.current;
+        if (cache && cache.base === nodes) return cache.nodes;
+        return applyDragOffset(nodes, dragRef.current.initialSelectedNodes, dragPreview.dx, dragPreview.dy);
+    }, [nodes, dragPreview]);
 
     const visibleNodes = useMemo(
-        () => nodes.filter((node) => node.position.x + node.width > viewBounds.left && node.position.x < viewBounds.right && node.position.y + node.height > viewBounds.top && node.position.y < viewBounds.bottom),
-        [nodes, viewBounds],
+        () => renderNodes.filter((node) => node.position.x + node.width > viewBounds.left && node.position.x < viewBounds.right && node.position.y + node.height > viewBounds.top && node.position.y < viewBounds.bottom),
+        [renderNodes, viewBounds],
     );
 
-    const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    const nodeById = useMemo(() => new Map(renderNodes.map((node) => [node.id, node])), [renderNodes]);
+
+    // 输入过期集合（N5）：带指纹的结果节点按其 owner 的当前输入重算比对，过期者面上出徽标。
+    // 只在 nodes/connections/配置变化时重算（拖动走 dragPreview、不动 nodes），不进逐帧渲染路径。
+    const staleInputNodeIds = useMemo(() => {
+        const stale = new Set<string>();
+        for (const node of nodes) {
+            if (node.metadata?.inputFingerprint && isInputStale(node, nodes, connections, effectiveConfig, buildNodeGenerationContext)) stale.add(node.id);
+        }
+        return stale;
+    }, [nodes, connections, effectiveConfig]);
 
     // Connections are culled like nodes; a cubic curve stays inside its control-point hull, so endpoint bounds widened by the curvature is a safe test.
     const visibleConnections = useMemo(
@@ -1130,6 +1172,7 @@ function InfiniteCanvasPage() {
         setActiveChatId(entry.activeChatId);
         setBackgroundMode(entry.backgroundMode);
         setShowImageInfo(entry.showImageInfo);
+        setShowNodeTitles(entry.showNodeTitles);
         setSelectedNodeIds(new Set());
         setSelectedConnectionId(null);
         setContextMenu(null);
@@ -1284,6 +1327,8 @@ function InfiniteCanvasPage() {
             initialSelectedNodes,
             movedIds: new Set(initialSelectedNodes.keys()),
         };
+        dragPreviewCacheRef.current = null;
+        setDragPreview(null);
         historyPausedRef.current = true;
         nodeDraggingRef.current = true;
         setIsNodeDragging(true);
@@ -1296,11 +1341,15 @@ function InfiniteCanvasPage() {
         }
         if (!dragRef.current.isDraggingNode) return;
 
+        // 无坐标的结束路径（blur/pointercancel）退回最后一帧预览偏移提交，落点与此前逐帧写入时一致。
+        const lastPreviewOffset = dragPreviewCacheRef.current;
+        dragPreviewCacheRef.current = null;
+        setDragPreview(null);
         const wasClick = !dragRef.current.hasMoved && dragRef.current.initialSelectedNodes.size === 1;
         const clickedNodeId = dragRef.current.initialSelectedNodes.keys().next().value;
         const currentViewport = viewportRef.current;
-        const dx = clientX == null ? 0 : (clientX - dragRef.current.startX) / currentViewport.k;
-        const dy = clientY == null ? 0 : (clientY - dragRef.current.startY) / currentViewport.k;
+        const dx = clientX == null ? (lastPreviewOffset?.dx ?? 0) : (clientX - dragRef.current.startX) / currentViewport.k;
+        const dy = clientY == null ? (lastPreviewOffset?.dy ?? 0) : (clientY - dragRef.current.startY) / currentViewport.k;
         const initialPositions = dragRef.current.initialSelectedNodes;
         const movedIds = dragRef.current.movedIds;
 
@@ -1308,7 +1357,7 @@ function InfiniteCanvasPage() {
         nodeDraggingRef.current = false;
         setIsNodeDragging(false);
         setDropTargetGroupId(null);
-        if (dragRef.current.hasMoved && clientX != null && clientY != null) {
+        if (dragRef.current.hasMoved && ((clientX != null && clientY != null) || lastPreviewOffset)) {
             setNodes((prev) => {
                 const moved = prev.map((node) => {
                     const initial = initialPositions.get(node.id);
@@ -1358,20 +1407,15 @@ function InfiniteCanvasPage() {
                     dragRef.current.hasMoved = true;
                 }
 
-                // Drop-target detection and node updates both run once per frame; mousemove can fire far more often than the display refreshes.
+                // Drop-target detection and the drag preview both run once per frame; mousemove can fire far more often than the display refreshes.
+                // The preview only feeds the render layer (renderNodes) and the drop-target check; nodes state is committed once on mouse-up.
                 if (rafRef.current) cancelAnimationFrame(rafRef.current);
                 rafRef.current = requestAnimationFrame(() => {
-                    const previewNodes = nodesRef.current.map((node) => {
-                        const initial = initialPositions.get(node.id);
-                        return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                    });
+                    const base = nodesRef.current;
+                    const previewNodes = applyDragOffset(base, initialPositions, dx, dy);
+                    dragPreviewCacheRef.current = { base, nodes: previewNodes, dx, dy };
                     setDropTargetGroupId(findGroupDropTarget(movedIds, previewNodes)?.id || null);
-                    setNodes((prev) =>
-                        prev.map((node) => {
-                            const initial = initialPositions.get(node.id);
-                            return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                        }),
-                    );
+                    setDragPreview({ dx, dy });
                     rafRef.current = null;
                 });
                 return;
@@ -1755,6 +1799,25 @@ function InfiniteCanvasPage() {
     const handleNodeMetadataChange = useCallback((nodeId: string, patch: Partial<CanvasNodeMetadata>) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...patch } } : node)));
     }, []);
+
+    // 「输入已变」徽标的一键重生成（N5）：回到产出该结果的 owner，按其当前输入走既有生成路径重新生成。
+    const handleRegenerateStaleNode = useCallback(
+        (node: CanvasNodeData) => {
+            const owner = resolveInputOwner(node, nodesRef.current, connectionsRef.current);
+            const prompt = (owner.metadata?.composerContent ?? owner.metadata?.prompt ?? "").trim();
+            void handleGenerateNode(owner.id, generationModeForResultNode(node), prompt);
+        },
+        [handleGenerateNode],
+    );
+
+    // 「输入已变」徽标的忽略（N5）：以当前输入为新基线写回指纹，徽标即灭；之后输入再变仍会重新亮起。
+    const handleDismissStaleNode = useCallback(
+        (node: CanvasNodeData) => {
+            const [current] = currentInputFingerprints(node, nodesRef.current, connectionsRef.current, effectiveConfig, buildNodeGenerationContext);
+            if (current) handleNodeMetadataChange(node.id, { inputFingerprint: current });
+        },
+        [effectiveConfig, handleNodeMetadataChange],
+    );
 
     const handleNodeTitleChange = useCallback((nodeId: string, title: string) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, title } : node)));
@@ -2412,6 +2475,7 @@ function InfiniteCanvasPage() {
         setActiveChatId(cleanProject.activeChatId || null);
         setBackgroundMode(data.backgroundMode);
         setShowImageInfo(data.showImageInfo || false);
+        setShowNodeTitles(data.showNodeTitles || false);
         setViewport(data.viewport);
         historyRef.current = { past: [], future: [] };
         if (historyCommitTimerRef.current) {
@@ -2425,6 +2489,7 @@ function InfiniteCanvasPage() {
             activeChatId: cleanProject.activeChatId || null,
             backgroundMode: data.backgroundMode,
             showImageInfo: data.showImageInfo || false,
+            showNodeTitles: data.showNodeTitles || false,
         };
         setHistoryState({ canUndo: false, canRedo: false });
     }, []);
@@ -2997,7 +3062,12 @@ function InfiniteCanvasPage() {
                             groupChildCount={groupChildCountById.get(node.id) || 0}
                             isGroupDropTarget={dropTargetGroupId === node.id}
                             batchExpanded={expandedBatchNodeIds.has(node.id)}
+                            lodTier={lodTier}
                             showImageInfo={showImageInfo}
+                            showNodeTitles={showNodeTitles}
+                            inputStale={staleInputNodeIds.has(node.id)}
+                            onRegenerateStale={handleRegenerateStaleNode}
+                            onDismissStale={handleDismissStaleNode}
                             mentionReferences={mentionReferencesByNodeId.get(node.id) || EMPTY_REFERENCES}
                             pluginHost={pluginHost}
                             registryVersion={nodeRegistryVersion}
@@ -3141,6 +3211,7 @@ function InfiniteCanvasPage() {
                     canRedo={historyState.canRedo}
                     backgroundMode={backgroundMode}
                     showImageInfo={showImageInfo}
+                    showNodeTitles={showNodeTitles}
                     onAddImage={() => createNode(CanvasNodeType.Image)}
                     onAddVideo={() => createNode(CanvasNodeType.Video)}
                     onAddAudio={() => createNode(CanvasNodeType.Audio)}
@@ -3156,11 +3227,12 @@ function InfiniteCanvasPage() {
                     onCanvasToolChange={setCanvasTool}
                     onBackgroundModeChange={setBackgroundMode}
                     onShowImageInfoChange={setShowImageInfo}
+                    onShowNodeTitlesChange={setShowNodeTitles}
                 />
 
                 {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
 
-                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} />
+                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setMiniMapManualOpen(!isMiniMapOpen)} />
                 <GenerationTaskPanel onFocusNode={focusNode} />
                 <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} style={{ top: 124 }} />
                 <StoryboardBoard nodes={nodes} onFocusNode={focusNode} style={{ top: 172 }} />
