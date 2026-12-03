@@ -1,5 +1,5 @@
-import { useMemo, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { ChevronDown, ChevronUp, Clapperboard, Crosshair, Film, Image as ImageIcon } from "lucide-react";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { Clapperboard, Crosshair, Film, Image as ImageIcon, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
@@ -15,43 +15,26 @@ type StoryboardBoardProps = {
     nodes: CanvasNodeData[];
     /** 可选：定位到节点（卡片优先定位产物节点，无产物时定位分镜表节点）。 */
     onFocusNode?: (nodeId: string) => void;
-    /** 可选：覆盖浮层定位（默认右上，与阶段面板同锚点；同屏出现时由挂载方错开）。 */
-    style?: CSSProperties;
+    /** 受控弹出层：是否展开由外部 chrome（左轨）控制，关闭走 onClose。 */
+    open: boolean;
+    onClose: () => void;
 };
 
 /**
  * 分镜故事板：把分镜表节点的镜像渲染成镜头卡片墙（缩略图 + 镜号/景别/时长/状态）加顶部总览，
  * 只读不写——确认、改稿仍走阶段面板与 Agent。画布上没有有效镜像节点时不渲染。
  */
-export function StoryboardBoard({ nodes, onFocusNode, style }: StoryboardBoardProps) {
+export function StoryboardBoard({ nodes, onFocusNode, open, onClose }: StoryboardBoardProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [collapsed, setCollapsed] = useState(false);
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
     const boards = useMemo(() => buildStoryboardBoards(nodes), [nodes]);
     const board = boards.find((item) => item.nodeId === selectedNodeId) || boards[0];
 
+    if (!open) return null;
     if (!board) return null;
     const stop = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
-
-    if (collapsed) {
-        return (
-            <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
-                <button
-                    type="button"
-                    className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={() => setCollapsed(false)}
-                    aria-label={t("storyboard.board.expand")}
-                >
-                    <Clapperboard className="size-3.5" />
-                    {t("storyboard.board.title")}
-                    <ChevronDown className="size-3.5" style={{ color: theme.node.muted }} />
-                </button>
-            </div>
-        );
-    }
 
     const { summary } = board;
     const stateLine = STORYBOARD_SHOT_STATES.filter((state) => summary.stateCounts[state] > 0)
@@ -59,7 +42,7 @@ export function StoryboardBoard({ nodes, onFocusNode, style }: StoryboardBoardPr
         .join(" · ");
 
     return (
-        <div className="absolute right-4 top-[76px] z-40 w-[min(620px,calc(100vw-2rem))] overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, ...style }} {...stop}>
+        <div className="absolute left-[60px] top-[52px] z-40 w-[min(620px,calc(100%-76px))] max-h-[calc(100%-140px)] overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} {...stop}>
             <div className="flex items-center justify-between px-3 py-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
                     <Clapperboard className="size-3.5 shrink-0" />
@@ -74,8 +57,8 @@ export function StoryboardBoard({ nodes, onFocusNode, style }: StoryboardBoardPr
                             <Crosshair className="size-4" />
                         </button>
                     ) : null}
-                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => setCollapsed(true)} aria-label={t("storyboard.board.collapse")}>
-                        <ChevronUp className="size-4" />
+                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("storyboard.board.collapse")}>
+                        <X className="size-4" />
                     </button>
                 </span>
             </div>

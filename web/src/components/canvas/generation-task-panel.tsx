@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AudioLines, ChevronDown, ChevronUp, Crosshair, FileText, Image as ImageIcon, ListTodo, LoaderCircle, RotateCcw, Trash2, TriangleAlert, Video as VideoIcon, X } from "lucide-react";
+import { AudioLines, ChevronUp, Crosshair, FileText, Image as ImageIcon, ListTodo, LoaderCircle, RotateCcw, Trash2, TriangleAlert, Video as VideoIcon, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
@@ -24,15 +24,18 @@ type GenerationControls = ReturnType<typeof getGenerationControls>;
 
 type GenerationTaskPanelProps = {
     onFocusNode?: (nodeId: string) => void;
+    /** 是否打开（受控）：由挂载方（顶栏任务入口）控制，关闭时面板不渲染。 */
+    open: boolean;
+    /** 关闭回调：头部收起按钮触发，由挂载方置 open=false。 */
+    onClose: () => void;
 };
 
-export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
+export function GenerationTaskPanel({ onFocusNode, open, onClose }: GenerationTaskPanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const tasks = useGenerationTaskStore((state) => state.tasks);
     const clearFinished = useGenerationTaskStore((state) => state.clearFinished);
     const projects = useCanvasStore((state) => state.projects);
-    const [collapsed, setCollapsed] = useState(false);
     const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
     const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
     const [now, setNow] = useState(() => Date.now());
@@ -89,38 +92,13 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
         return () => clearInterval(timer);
     }, [active.length, recentProblems.length]);
 
-    if (!visible) return null;
+    if (!open || !visible) return null;
 
     const controls = getGenerationControls();
-    const problemCount = recentProblems.filter((task) => task.status === "failed" || task.status === "submission_unknown").length;
     const stop = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
 
-    if (collapsed) {
-        return (
-            <div className="absolute right-4 top-[76px] z-40" {...stop}>
-                <button
-                    type="button"
-                    className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={() => setCollapsed(false)}
-                    aria-label={t("canvas.generationTask.expand")}
-                >
-                    {active.length ? <LoaderCircle className="size-3.5 animate-spin" /> : <ListTodo className="size-3.5" />}
-                    <span className="tabular-nums">{active.length}</span>
-                    {problemCount ? (
-                        <span className="flex items-center gap-0.5 tabular-nums" style={{ color: theme.error.strong }}>
-                            <TriangleAlert className="size-3.5" />
-                            {problemCount}
-                        </span>
-                    ) : null}
-                    <ChevronDown className="size-3.5" style={{ color: theme.node.muted }} />
-                </button>
-            </div>
-        );
-    }
-
     return (
-        <div className="absolute right-4 top-[76px] z-40 w-[320px] overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} {...stop}>
+        <div className="absolute right-3 top-[52px] z-40 w-[320px] overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} {...stop}>
             <div className="flex items-center justify-between px-3 py-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
                     {active.length ? <LoaderCircle className="size-3.5 shrink-0 animate-spin" /> : <ListTodo className="size-3.5 shrink-0" />}
@@ -131,7 +109,7 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
                         </span>
                     ) : null}
                 </span>
-                <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => setCollapsed(true)} aria-label={t("canvas.generationTask.collapse")}>
+                <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("canvas.generationTask.collapse")}>
                     <ChevronUp className="size-4" />
                 </button>
             </div>

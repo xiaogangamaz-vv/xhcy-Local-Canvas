@@ -97,6 +97,10 @@ import { CanvasCustomActionsModal } from "@/components/canvas/canvas-custom-acti
 import { executeCustomAction, useCustomActionStore, useCustomActions } from "@/lib/canvas/custom-actions";
 import { CanvasRefreshShell } from "@/components/canvas/canvas-refresh-shell";
 import { CanvasTopBar } from "@/components/canvas/canvas-top-bar";
+import { CanvasLeftRail } from "@/components/canvas/canvas-left-rail";
+import { CanvasAgentFab } from "@/components/canvas/canvas-agent-fab";
+import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
+import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import { ConnectionCreateMenu, NodeCreateMenu, type PendingConnectionCreate } from "@/components/canvas/canvas-create-menus";
 import {
     CanvasNodeType,
@@ -200,6 +204,24 @@ function InfiniteCanvasPage() {
     }, [agentTouchedNodeIds]);
     const toggleAgentPanel = useAgentStore((state) => state.togglePanel);
     const openAgentPanel = useAgentStore((state) => state.openPanel);
+    const chromeActivePanel = useCanvasChromeStore((state) => state.activePanel);
+    const chromeTogglePanel = useCanvasChromeStore((state) => state.togglePanel);
+    const chromeClosePanel = useCanvasChromeStore((state) => state.closePanel);
+    const chromeTimelineOpen = useCanvasChromeStore((state) => state.timelineOpen);
+    const chromeSetTimelineOpen = useCanvasChromeStore((state) => state.setTimelineOpen);
+    const chromeToggleTimeline = useCanvasChromeStore((state) => state.toggleTimeline);
+    const generationTasks = useGenerationTaskStore((state) => state.tasks);
+    // Top-bar task badge mirrors the task panel's own pill counts: in-flight tasks plus
+    // failed / submission-unknown tasks from the last hour (RECENT_WINDOW_MS in generation-task-panel).
+    const taskBadge = useMemo(() => {
+        const now = Date.now();
+        let count = 0;
+        for (const task of generationTasks) {
+            if (task.status === "queued" || task.status === "running") count += 1;
+            else if ((task.status === "failed" || task.status === "submission_unknown") && now - new Date(task.updatedAt).getTime() < 60 * 60 * 1000) count += 1;
+        }
+        return count;
+    }, [generationTasks]);
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const uploadTargetRef = useRef<{ nodeId?: string; position?: Position } | null>(null);
@@ -424,6 +446,20 @@ function InfiniteCanvasPage() {
         if (!projectLoaded || !["new", "recent", "choose"].includes(searchParams.get("mode") || "")) return;
         if (!searchParams.has("agentUrl") && !localAgentEnabled && !fragmentBootstrap) openAgentPanel();
     }, [fragmentBootstrap, localAgentEnabled, openAgentPanel, projectLoaded, searchParams]);
+
+    // Chrome shortcuts: Ctrl/Cmd+J toggles the Agent dock (TapNow convention); Esc closes an open library/task popup.
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "j") {
+                event.preventDefault();
+                toggleAgentPanel();
+            } else if (event.key === "Escape" && chromeActivePanel) {
+                chromeClosePanel();
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [toggleAgentPanel, chromeActivePanel, chromeClosePanel]);
 
     useEffect(() => {
         if (!projectLoaded || applyingHistoryRef.current || historyPausedRef.current) return;
@@ -3073,7 +3109,13 @@ function InfiniteCanvasPage() {
                     agentOpen={agentPanelOpen}
                     compactAgentStatus={{ connected: localAgentConnected, enabled: localAgentEnabled, activity: localAgentActivity }}
                     onToggleAgent={toggleAgentPanel}
+                    taskBadge={taskBadge}
+                    tasksActive={chromeActivePanel === "tasks"}
+                    onOpenTasks={() => chromeTogglePanel("tasks")}
                 />
+
+                <CanvasLeftRail activePanel={chromeActivePanel} onTogglePanel={chromeTogglePanel} timelineOpen={chromeTimelineOpen} onToggleTimeline={chromeToggleTimeline} onAddNode={(type) => createNode(type)} onUpload={() => handleUploadRequest()} />
+                <CanvasAgentFab />
 
                 <InfiniteCanvas
                     containerRef={containerRef}
@@ -3085,6 +3127,7 @@ function InfiniteCanvasPage() {
                         setContextMenu(null);
                     }}
                     onCanvasMouseDown={(event) => {
+                        chromeClosePanel();
                         if (!referencePickerNodeId) handleCanvasMouseDown(event);
                     }}
                     onCanvasDeselect={referencePickerNodeId ? undefined : deselectCanvas}
@@ -3212,7 +3255,7 @@ function InfiniteCanvasPage() {
                 ) : null}
 
                 {saveConflict ? (
-                    <div role="alert" className="absolute left-1/2 top-16 z-[90] flex max-w-[86%] -translate-x-1/2 items-center gap-3 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}>
+                    <div role="alert" className="absolute left-1/2 top-[52px] z-[90] flex max-w-[86%] -translate-x-1/2 items-center gap-3 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}>
                         <span>{`保存冲突：项目「${saveConflict.titles.join("、")}」已被另一个标签页修改，本页的修改尚未保存，继续保存将覆盖对方的版本。`}</span>
                         <button type="button" className="shrink-0 rounded-full border px-3 py-1 text-xs font-semibold" style={{ borderColor: theme.error.strong, color: theme.error.strong }} onClick={() => resolveSaveConflict("overwrite")}>
                             仍然覆盖保存
@@ -3322,18 +3365,19 @@ function InfiniteCanvasPage() {
                     customActions={customActions}
                     onRunCustomAction={handleRunCustomAction}
                     onOpenCustomActions={() => setCustomActionsOpen(true)}
+                    style={{ bottom: chromeTimelineOpen ? 252 : undefined }}
                 />
 
-                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
+                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} style={{ left: 68, bottom: chromeTimelineOpen ? 252 : undefined }} /> : null}
 
-                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setMiniMapManualOpen(!isMiniMapOpen)} />
-                <GenerationTaskPanel onFocusNode={focusNode} />
-                <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} style={{ top: 124 }} />
-                <StoryboardBoard nodes={nodes} onFocusNode={focusNode} style={{ top: 172 }} />
-                <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} onDeployCharacter={applyCharacterStudioToCanvas} style={{ top: 220 }} />
-                <ProjectHistoryPanel currentProject={currentProject ?? null} onRestoreSnapshot={(entry) => void handleRestoreSnapshot(entry)} onRestoreTrashProject={handleRestoreTrashProject} style={{ top: 268 }} />
-                <SequenceTimelinePanel nodes={nodes} edits={sequence} onEditsChange={setSequence} onFocusNode={focusNode} style={{ top: 316 }} />
-                <DocumentWorkspacePanel projectId={currentProject?.id ?? null} onSendToCanvas={applyDocumentToCanvas} style={{ top: 364 }} />
+                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setMiniMapManualOpen(!isMiniMapOpen)} style={{ left: 64, bottom: chromeTimelineOpen ? 252 : undefined }} />
+                <GenerationTaskPanel open={chromeActivePanel === "tasks"} onClose={chromeClosePanel} onFocusNode={focusNode} />
+                <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} open={chromeActivePanel === "stage"} onClose={chromeClosePanel} />
+                <StoryboardBoard nodes={nodes} onFocusNode={focusNode} open={chromeActivePanel === "board"} onClose={chromeClosePanel} />
+                <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} onDeployCharacter={applyCharacterStudioToCanvas} open={chromeActivePanel === "subjects"} onClose={chromeClosePanel} />
+                <ProjectHistoryPanel currentProject={currentProject ?? null} onRestoreSnapshot={(entry) => void handleRestoreSnapshot(entry)} onRestoreTrashProject={handleRestoreTrashProject} open={chromeActivePanel === "history"} onClose={chromeClosePanel} />
+                <SequenceTimelinePanel nodes={nodes} edits={sequence} onEditsChange={setSequence} onFocusNode={focusNode} open={chromeTimelineOpen} onClose={() => chromeSetTimelineOpen(false)} />
+                <DocumentWorkspacePanel projectId={currentProject?.id ?? null} onSendToCanvas={applyDocumentToCanvas} open={chromeActivePanel === "docs"} onClose={chromeClosePanel} />
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu

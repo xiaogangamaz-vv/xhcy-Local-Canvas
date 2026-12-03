@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { ArrowLeft, ChevronDown, Clapperboard, ImagePlus, Pencil, Plus, Rocket, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
+import { ArrowLeft, Clapperboard, ImagePlus, Pencil, Plus, Rocket, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -30,8 +30,9 @@ type SubjectLibraryPanelProps = {
     onUseSubject?: (subject: Subject, references: SubjectReference[]) => void;
     /** 角色工作室「一键落画布」：把角色（按当前编辑态组装）交出去成套落画布。缺省不渲染该按钮。 */
     onDeployCharacter?: (subject: Subject) => void;
-    /** 可选：覆盖浮层定位（默认右上；同屏与其他面板共存时由挂载方错开）。 */
-    style?: CSSProperties;
+    /** 受控弹出层：是否展开由外部 chrome（左轨）控制，关闭走 onClose。 */
+    open: boolean;
+    onClose: () => void;
 };
 
 type Draft = {
@@ -61,12 +62,11 @@ const draftOf = (subject: Subject): Draft => ({
  * 锁定图组从资产库挑图片资产引用（不复制字节）。数据走 subject-library 的
  * localforage 存储；存档损坏时面板转只读，绝不覆盖原文。
  */
-export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, style }: SubjectLibraryPanelProps) {
+export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onClose }: SubjectLibraryPanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const assets = useAssetStore((state) => state.assets);
     const projects = useCanvasStore((state) => state.projects);
-    const [collapsed, setCollapsed] = useState(false);
     const [subjects, setSubjects] = useState<Subject[] | null>(null);
     const [corrupt, setCorrupt] = useState(false);
     const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
@@ -215,26 +215,10 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, style }: 
         return asset ? assetCoverUrl(asset) : image.url || "";
     };
 
-    if (collapsed) {
-        return (
-            <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
-                <button
-                    type="button"
-                    className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={() => setCollapsed(false)}
-                    aria-label={t("subjects.expand")}
-                >
-                    <Users className="size-3.5" />
-                    {t("subjects.title")}
-                    <ChevronDown className="size-3.5" style={{ color: theme.node.muted }} />
-                </button>
-            </div>
-        );
-    }
+    if (!open) return null;
 
     return (
-        <div className={`absolute right-4 top-[76px] z-40 flex max-h-[70vh] flex-col rounded-xl border shadow-xl backdrop-blur ${studio ? "w-[26rem]" : "w-80"}`} style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text, ...style }} {...stop}>
+        <div className={`absolute left-[60px] top-[52px] z-40 flex max-h-[70vh] flex-col rounded-xl border shadow-xl backdrop-blur ${studio ? "w-[26rem]" : "w-80"}`} style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} {...stop}>
             <div className="flex items-center justify-between px-3 pb-1 pt-2.5">
                 <span className="flex items-center gap-1.5 text-xs font-medium">
                     <Users className="size-3.5" />
@@ -253,8 +237,8 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, style }: 
                             </button>
                         </>
                     ) : null}
-                    <button type="button" className={flatButton} onClick={() => setCollapsed(true)} aria-label={t("subjects.title")}>
-                        <ChevronDown className="size-3.5 rotate-180" />
+                    <button type="button" className={flatButton} onClick={onClose} aria-label={t("subjects.title")}>
+                        <X className="size-3.5" />
                     </button>
                 </span>
             </div>

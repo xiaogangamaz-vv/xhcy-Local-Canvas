@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState, type CSSProperties } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Input, Modal } from "antd";
-import { Check, ChevronDown, ChevronUp, Clapperboard, Crosshair, Film, ScrollText } from "lucide-react";
+import { Check, Clapperboard, Crosshair, Film, ScrollText, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
@@ -44,8 +44,9 @@ type StoryboardStagePanelProps = {
     onNodesChange: (nodes: CanvasNodeData[]) => void;
     /** 可选：定位到分镜表节点。 */
     onFocusNode?: (nodeId: string) => void;
-    /** 可选：覆盖浮层定位（默认右上，与任务中心面板同锚点；同屏出现时由挂载方错开）。 */
-    style?: CSSProperties;
+    /** 受控弹出层：是否展开由外部 chrome（左轨）控制，关闭走 onClose。 */
+    open: boolean;
+    onClose: () => void;
 };
 
 /**
@@ -53,10 +54,9 @@ type StoryboardStagePanelProps = {
  * 并给 1/3/5 三个确认型 Step 提供确认/撤销入口（写入走 storyboard-mirror 的唯一写入 API）。
  * 画布上没有有效镜像节点时不渲染；镜像在但还没有镜头时照常渲染阶段行并显示空镜头提示。
  */
-export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style }: StoryboardStagePanelProps) {
+export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, onClose }: StoryboardStagePanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [collapsed, setCollapsed] = useState(false);
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
     const boards = useMemo(() => findStoryboardMirrorNodes(nodes), [nodes]);
@@ -535,29 +535,32 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
         </Modal>
     );
 
+    if (!open) return null;
+
     if (!board) {
-        // 没有分镜表节点时面板主体不渲染，但草稿入口保留：点开后在 Modal 里可直接新建分镜表并写入草稿。
+        // 没有分镜表节点时面板主体不渲染阶段行，但草稿/拉片入口保留：点开后在 Modal 里可直接新建分镜表并写入。
         return (
             <>
-                <div className="absolute right-4 top-[76px] z-40 flex flex-col items-end gap-2" style={style} {...stop}>
-                    <button
-                        type="button"
-                        className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                        onClick={() => setDraftOpen(true)}
-                    >
-                        <ScrollText className="size-3.5" />
-                        {t("canvas.storyboardPanel.draft.button")}
-                    </button>
-                    <button
-                        type="button"
-                        className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                        onClick={openBreakdownModal}
-                    >
-                        <Film className="size-3.5" />
-                        {t("canvas.storyboardPanel.breakdown.button")}
-                    </button>
+                <div className="absolute left-[60px] top-[52px] z-40 w-[320px] max-h-[calc(100%-140px)] overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} {...stop}>
+                    <div className="flex items-center justify-between px-3 py-2">
+                        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
+                            <Clapperboard className="size-3.5 shrink-0" />
+                            {t("canvas.storyboardPanel.title")}
+                        </span>
+                        <button type="button" className="flex size-6 shrink-0 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("canvas.storyboardPanel.collapse")}>
+                            <X className="size-4" />
+                        </button>
+                    </div>
+                    <div className="px-3 pb-2">
+                        <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={() => setDraftOpen(true)}>
+                            <ScrollText className="size-3.5" />
+                            {t("canvas.storyboardPanel.draft.button")}
+                        </button>
+                        <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={openBreakdownModal}>
+                            <Film className="size-3.5" />
+                            {t("canvas.storyboardPanel.breakdown.button")}
+                        </button>
+                    </div>
                 </div>
                 {draftModal}
                 {breakdownModal}
@@ -566,30 +569,8 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
     }
     const { node, mirror } = board;
 
-    if (collapsed) {
-        return (
-            <>
-                <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
-                    <button
-                        type="button"
-                        className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                        onClick={() => setCollapsed(false)}
-                        aria-label={t("canvas.storyboardPanel.expand")}
-                    >
-                        <Clapperboard className="size-3.5" />
-                        {t("canvas.storyboardPanel.title")}
-                        <ChevronDown className="size-3.5" style={{ color: theme.node.muted }} />
-                    </button>
-                </div>
-                {draftModal}
-                {breakdownModal}
-            </>
-        );
-    }
-
     return (
-        <div className="absolute right-4 top-[76px] z-40 w-[320px] overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, ...style }} {...stop}>
+        <div className="absolute left-[60px] top-[52px] z-40 w-[320px] max-h-[calc(100%-140px)] overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} {...stop}>
             <div className="flex items-center justify-between px-3 py-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
                     <Clapperboard className="size-3.5 shrink-0" />
@@ -604,8 +585,8 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                             <Crosshair className="size-4" />
                         </button>
                     ) : null}
-                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => setCollapsed(true)} aria-label={t("canvas.storyboardPanel.collapse")}>
-                        <ChevronUp className="size-4" />
+                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("canvas.storyboardPanel.collapse")}>
+                        <X className="size-4" />
                     </button>
                 </span>
             </div>

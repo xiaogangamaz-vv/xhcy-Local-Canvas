@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { AudioLines, Blend, Captions, ChevronDown, ChevronUp, Clapperboard, Crosshair, Eye, EyeOff, Film, Image as ImageIcon, ListVideo, RotateCcw, Scissors } from "lucide-react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { AudioLines, Blend, Captions, Clapperboard, Crosshair, Eye, EyeOff, Film, Image as ImageIcon, ListVideo, RotateCcw, Scissors, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -25,8 +25,10 @@ type SequenceTimelinePanelProps = {
     onEditsChange: (edits: SequenceEdits) => void;
     /** 可选：定位到节点（镜头优先定位产物节点，无产物时定位分镜表节点）。 */
     onFocusNode?: (nodeId: string) => void;
-    /** 可选：覆盖浮层定位（默认右上，与其他面板同锚点；同屏出现时由挂载方错开）。 */
-    style?: CSSProperties;
+    /** 是否展开（底部停靠）；收起态的入口由挂载方（底部把手）负责。 */
+    open: boolean;
+    /** 关闭面板（收起）回调。 */
+    onClose: () => void;
 };
 
 const formatClock = (sec: number) => {
@@ -37,14 +39,14 @@ const formatClock = (sec: number) => {
 const formatSeconds = (sec: number) => (Number.isInteger(sec) ? String(sec) : String(Math.round(sec * 10) / 10));
 
 /**
- * 成片时间线（一期）：把 B1 序列模型渲染成多轨时间线——视频轨按镜头序列排布（缩略图+时长），
- * 字幕轨/音频轨同轴对齐；支持拖拽排序、每镜时长调整、启用/停用与点击定位。
+ * 成片时间线（一期）：底部停靠面板，把 B1 序列模型渲染成多轨时间线——视频轨是按镜头序列
+ * 横向排布的胶片条（缩略图+时长），字幕轨/音频轨同轴对齐；支持拖拽排序、每镜时长调整、
+ * 启用/停用与点击定位，选中镜头的编辑控件在胶片条下方一行。
  * 转场只显示标记不做渲染；MP4 成片渲染不在一期。画布上没有分镜表时不渲染。
  */
-export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode, style }: SequenceTimelinePanelProps) {
+export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode, open, onClose }: SequenceTimelinePanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [collapsed, setCollapsed] = useState(false);
     const [selectedKey, setSelectedKey] = useState<string | null>(null);
     const [durationDraft, setDurationDraft] = useState<string | null>(null);
     const [dragKey, setDragKey] = useState<string | null>(null);
@@ -57,26 +59,8 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
         setDurationDraft(null);
     }, [selectedKey]);
 
-    if (!film) return null;
+    if (!film || !open) return null;
     const stop = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
-
-    if (collapsed) {
-        return (
-            <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
-                <button
-                    type="button"
-                    className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={() => setCollapsed(false)}
-                    aria-label={t("storyboard.timeline.expand")}
-                >
-                    <ListVideo className="size-3.5" />
-                    {t("storyboard.timeline.title")}
-                    <ChevronDown className="size-3.5" style={{ color: theme.node.muted }} />
-                </button>
-            </div>
-        );
-    }
 
     const axisPx = Math.max(1, Math.round(film.axisDurationSec * TIMELINE_PX_PER_SEC));
     const ticks: number[] = [];
@@ -102,7 +86,7 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
     const sourceLabel = selected ? t(`storyboard.timeline.durationFrom.${selected.durationSource}`) : "";
 
     return (
-        <div className="absolute right-4 top-[76px] z-40 w-[min(920px,calc(100vw-2rem))] overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, ...style }} {...stop}>
+        <div className="absolute inset-x-0 bottom-0 z-40 flex h-[236px] flex-col" style={{ background: theme.toolbar.panel, borderTop: `1px solid ${theme.toolbar.border}` }} {...stop}>
             <div className="flex items-center justify-between px-3 py-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
                     <ListVideo className="size-3.5 shrink-0" />
@@ -117,8 +101,8 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                             <Crosshair className="size-4" />
                         </button>
                     ) : null}
-                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => setCollapsed(true)} aria-label={t("storyboard.timeline.collapse")}>
-                        <ChevronUp className="size-4" />
+                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("storyboard.timeline.collapse")}>
+                        <X className="size-4" />
                     </button>
                 </span>
             </div>
@@ -129,56 +113,7 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                 </div>
             ) : null}
 
-            {selected ? (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5" style={{ borderTop: `1px solid ${theme.toolbar.border}`, color: theme.node.text }}>
-                    <span className="text-xs font-medium">
-                        {t("storyboard.timeline.shotLabel", { no: selected.no })}
-                        {selected.title ? <span className="ml-1.5 font-normal" style={{ color: theme.node.muted }}>{selected.title}</span> : null}
-                    </span>
-                    <label className="flex items-center gap-1 text-[11px]" style={{ color: theme.node.muted }}>
-                        {t("storyboard.timeline.durationLabel")}
-                        <input
-                            type="number"
-                            min={0.5}
-                            step={0.5}
-                            className="w-16 rounded-md border bg-transparent px-1.5 py-0.5 text-xs tabular-nums outline-none"
-                            style={{ borderColor: theme.toolbar.border, color: theme.node.text }}
-                            value={durationDraft ?? formatSeconds(selected.durationSec)}
-                            onChange={(event) => setDurationDraft(event.target.value)}
-                            onBlur={commitDuration}
-                            onKeyDown={(event) => {
-                                if (event.key === "Enter") (event.target as HTMLInputElement).blur();
-                            }}
-                        />
-                    </label>
-                    <span className="text-[11px]" style={{ color: theme.node.muted }}>
-                        {sourceLabel}
-                    </span>
-                    {selected.durationSource === "override" ? (
-                        <button type="button" className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => onEditsChange(withSequenceShotDuration(edits, selected.key, undefined))}>
-                            <RotateCcw className="size-3" />
-                            {t("storyboard.timeline.resetDuration")}
-                        </button>
-                    ) : null}
-                    <button
-                        type="button"
-                        className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
-                        style={{ color: theme.toolbar.item }}
-                        onClick={() => onEditsChange(withSequenceShotEnabled(edits, selected.key, !selected.enabled))}
-                    >
-                        {selected.enabled ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-                        {selected.enabled ? t("storyboard.timeline.disable") : t("storyboard.timeline.enable")}
-                    </button>
-                    {onFocusNode ? (
-                        <button type="button" className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => onFocusNode(selected.focusNodeId)}>
-                            <Crosshair className="size-3" />
-                            {t("storyboard.timeline.locate")}
-                        </button>
-                    ) : null}
-                </div>
-            ) : null}
-
-            <div className="flex" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
+            <div className="flex min-h-0 flex-1" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
                 <div className="w-12 shrink-0 select-none" style={{ color: theme.node.muted }}>
                     <div style={{ height: RULER_HEIGHT }} />
                     <div className="flex items-center justify-center" style={{ height: VIDEO_LANE_HEIGHT }} title={t("storyboard.timeline.trackVideo")}>
@@ -191,7 +126,7 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                         <AudioLines className="size-3.5" />
                     </div>
                 </div>
-                <div className="min-w-0 flex-1 overflow-x-auto pb-2">
+                <div className="min-w-0 flex-1 overflow-x-auto">
                     <div className="relative" style={{ width: axisPx, minWidth: "100%" }}>
                         <div className="relative" style={{ height: RULER_HEIGHT }}>
                             {ticks.map((sec) => (
@@ -202,7 +137,7 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                         </div>
 
                         <div
-                            className="relative"
+                            className="relative flex"
                             style={{ height: VIDEO_LANE_HEIGHT }}
                             onDragOver={(event) => event.preventDefault()}
                             onDrop={(event) => {
@@ -295,6 +230,66 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                     </div>
                 </div>
             </div>
+
+            {selected ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5" style={{ borderTop: `1px solid ${theme.toolbar.border}`, color: theme.node.text }}>
+                    <span className="text-xs font-medium">
+                        {t("storyboard.timeline.shotLabel", { no: selected.no })}
+                        {selected.title ? <span className="ml-1.5 font-normal" style={{ color: theme.node.muted }}>{selected.title}</span> : null}
+                    </span>
+                    {selected.shotSize ? (
+                        <span className="text-[11px]" style={{ color: theme.node.muted }}>
+                            {selected.shotSize}
+                        </span>
+                    ) : null}
+                    <label className="flex items-center gap-1 text-[11px]" style={{ color: theme.node.muted }}>
+                        {t("storyboard.timeline.durationLabel")}
+                        <input
+                            type="number"
+                            min={0.5}
+                            step={0.5}
+                            className="w-16 rounded-md border bg-transparent px-1.5 py-0.5 text-xs tabular-nums outline-none"
+                            style={{ borderColor: theme.toolbar.border, color: theme.node.text }}
+                            value={durationDraft ?? formatSeconds(selected.durationSec)}
+                            onChange={(event) => setDurationDraft(event.target.value)}
+                            onBlur={commitDuration}
+                            onKeyDown={(event) => {
+                                if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+                            }}
+                        />
+                    </label>
+                    <span className="text-[11px]" style={{ color: theme.node.muted }}>
+                        {sourceLabel}
+                    </span>
+                    {selected.durationSource === "override" ? (
+                        <button type="button" className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => onEditsChange(withSequenceShotDuration(edits, selected.key, undefined))}>
+                            <RotateCcw className="size-3" />
+                            {t("storyboard.timeline.resetDuration")}
+                        </button>
+                    ) : null}
+                    <button
+                        type="button"
+                        className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.toolbar.item }}
+                        onClick={() => onEditsChange(withSequenceShotEnabled(edits, selected.key, !selected.enabled))}
+                    >
+                        {selected.enabled ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+                        {selected.enabled ? t("storyboard.timeline.disable") : t("storyboard.timeline.enable")}
+                    </button>
+                    {onFocusNode ? (
+                        <button type="button" className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => onFocusNode(selected.focusNodeId)}>
+                            <Crosshair className="size-3" />
+                            {t("storyboard.timeline.locate")}
+                        </button>
+                    ) : null}
+                    {selected.dialogue ? (
+                        <span className="min-w-0 flex-1 truncate text-[11px]" style={{ color: theme.node.muted }} title={selected.speaker ? `${selected.speaker}：${selected.dialogue}` : selected.dialogue}>
+                            {selected.speaker ? `${selected.speaker}：` : ""}
+                            {selected.dialogue}
+                        </span>
+                    ) : null}
+                </div>
+            ) : null}
         </div>
     );
 }
@@ -331,19 +326,19 @@ function TimelineShotClip({
     const imageUrl = thumbnail?.kind === "image" ? previewUrlFor(thumbnail.storageKey) || thumbnail.contentUrl : undefined;
     const videoUrl = thumbnail?.kind === "video" ? thumbnail.contentUrl : undefined;
     const PlaceholderIcon = shot.productKind === "video" || (!shot.productKind && shot.productMissing) ? Film : shot.productKind === "image" ? ImageIcon : Clapperboard;
-    const left = shot.startSec * TIMELINE_PX_PER_SEC;
-    const width = Math.max(56, shot.durationSec * TIMELINE_PX_PER_SEC - 3);
+    /** 胶片条槽位宽 = 该镜在时间轴上的占位（与字幕/音频轨同轴）；chip 本体在槽内左对齐，短镜保留最小可读宽。 */
+    const slotWidth = shot.durationSec * TIMELINE_PX_PER_SEC;
+    const width = Math.max(56, slotWidth - 3);
 
     return (
-        <>
+        <div className="relative shrink-0" style={{ width: slotWidth, height: VIDEO_LANE_HEIGHT }}>
             <div
                 role="button"
                 tabIndex={0}
                 draggable
                 aria-label={t("storyboard.timeline.shotLabel", { no: shot.no })}
-                className="group absolute top-0 cursor-grab overflow-hidden rounded-md border text-left active:cursor-grabbing"
+                className="group absolute left-0 top-0 cursor-grab overflow-hidden rounded-md border text-left active:cursor-grabbing"
                 style={{
-                    left,
                     width,
                     height: VIDEO_LANE_HEIGHT - 6,
                     borderColor: theme.toolbar.border,
@@ -352,6 +347,7 @@ function TimelineShotClip({
                     boxShadow: selected ? `inset 0 0 0 2px ${theme.selection.stroke}` : dropSide ? `inset ${dropSide === "before" ? "" : "-"}3px 0 0 ${theme.selection.stroke}` : undefined,
                 }}
                 onClick={onSelect}
+                onDoubleClick={() => onFocus?.()}
                 onDragStart={(event) => {
                     event.dataTransfer.effectAllowed = "move";
                     onDragStart();
@@ -410,13 +406,13 @@ function TimelineShotClip({
             </div>
             {!isLast ? (
                 <span
-                    className="absolute top-0 flex w-4 -translate-x-1/2 items-start justify-center pt-0.5"
-                    style={{ left: left + shot.durationSec * TIMELINE_PX_PER_SEC, color: theme.node.faint }}
+                    className="absolute top-0 flex w-4 translate-x-1/2 items-start justify-center pt-0.5"
+                    style={{ right: 0, color: theme.node.faint }}
                     title={shot.transitionAfter === "dissolve" ? t("storyboard.timeline.transitionDissolve") : t("storyboard.timeline.transitionCut")}
                 >
                     {shot.transitionAfter === "dissolve" ? <Blend className="size-3" /> : <Scissors className="size-3" />}
                 </span>
             ) : null}
-        </>
+        </div>
     );
 }

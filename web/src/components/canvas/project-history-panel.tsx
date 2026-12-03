@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Popconfirm } from "antd";
-import { Camera, ChevronDown, ChevronUp, History, RotateCcw, Trash2 } from "lucide-react";
+import { Camera, ChevronUp, History, RotateCcw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -28,8 +28,10 @@ export type ProjectHistoryPanelProps = {
     onRestoreSnapshot: (entry: ProjectSnapshotEntry) => void;
     /** 恢复回收站项目：条目已从回收站移除，entry.data 交集成写回项目列表（并清理主存档里对应的 deletedProjects 墓碑）。 */
     onRestoreTrashProject: (entry: ProjectTrashEntry) => void;
-    /** 可选：覆盖浮层定位（默认右上，与任务中心/分镜面板同锚点；同屏出现时由挂载方错开）。 */
-    style?: CSSProperties;
+    /** 是否打开（受控）：由挂载方（左轨）控制，关闭时面板不渲染。 */
+    open: boolean;
+    /** 关闭回调：头部收起按钮触发，由挂载方置 open=false。 */
+    onClose: () => void;
 };
 
 /**
@@ -37,10 +39,9 @@ export type ProjectHistoryPanelProps = {
  * 打开时先触发一次回收站到期清理（清掉的条数会以 notice 显示，不静默）。
  * 存储信封损坏时对应区块显示警告且不提供写操作之外的假成功——写入会被存储层拒绝并以错误行显形。
  */
-export function ProjectHistoryPanel({ currentProject, onRestoreSnapshot, onRestoreTrashProject, style }: ProjectHistoryPanelProps) {
+export function ProjectHistoryPanel({ currentProject, onRestoreSnapshot, onRestoreTrashProject, open, onClose }: ProjectHistoryPanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [collapsed, setCollapsed] = useState(false);
     const [snapshots, setSnapshots] = useState<ProjectSnapshotEntry[]>([]);
     const [trash, setTrash] = useState<ProjectTrashEntry[]>([]);
     const [snapshotCorrupt, setSnapshotCorrupt] = useState(false);
@@ -96,32 +97,16 @@ export function ProjectHistoryPanel({ currentProject, onRestoreSnapshot, onResto
     const stop = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
     const flatButton = "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50";
 
-    if (collapsed) {
-        return (
-            <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
-                <button
-                    type="button"
-                    className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={() => setCollapsed(false)}
-                    aria-label={t("history.expand")}
-                >
-                    <History className="size-3.5" />
-                    {t("history.title")}
-                    <ChevronDown className="size-3.5" style={{ color: theme.node.muted }} />
-                </button>
-            </div>
-        );
-    }
+    if (!open) return null;
 
     return (
-        <div className="absolute right-4 top-[76px] z-40 flex max-h-[76vh] w-[320px] flex-col overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, ...style }} {...stop}>
+        <div className="absolute left-[60px] top-[52px] z-40 flex max-h-[76vh] w-[320px] flex-col overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} {...stop}>
             <div className="flex items-center justify-between px-3 py-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
                     <History className="size-3.5 shrink-0" />
                     {t("history.title")}
                 </span>
-                <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => setCollapsed(true)} aria-label={t("history.collapse")}>
+                <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("history.collapse")}>
                     <ChevronUp className="size-4" />
                 </button>
             </div>

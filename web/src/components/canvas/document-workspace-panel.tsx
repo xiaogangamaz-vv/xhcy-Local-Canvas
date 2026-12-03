@@ -25,8 +25,10 @@ type DocumentWorkspacePanelProps = {
     projectId: string | null;
     /** 「落成文本节点」：把一篇文档的标题+正文交给挂载方落成画布文本节点（单向，不做双向同步）。缺省不渲染该按钮。 */
     onSendToCanvas?: (doc: { title: string; content: string }) => void;
-    /** 可选：覆盖浮层定位（默认右上；同屏与其他面板共存时由挂载方错开）。 */
-    style?: CSSProperties;
+    /** 是否打开（受控）：由挂载方（左轨）控制，关闭时面板不渲染。 */
+    open: boolean;
+    /** 关闭回调：头部关闭按钮触发，由挂载方置 open=false。 */
+    onClose: () => void;
 };
 
 type Draft = { docId: string; baseRevision: number; title: string; kind: DocumentKind; content: string };
@@ -38,10 +40,9 @@ const draftOf = (doc: ProjectDocument): Draft => ({ docId: doc.id, baseRevision:
  * 独立存储键；存档信封损坏时面板转只读、绝不覆盖原文。Agent 经文档工具写入后会广播
  * 变更事件，面板重新 load 对齐（正在编辑的草稿是独立 state，不被对齐冲掉）。
  */
-export function DocumentWorkspacePanel({ projectId, onSendToCanvas, style }: DocumentWorkspacePanelProps) {
+export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClose }: DocumentWorkspacePanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [collapsed, setCollapsed] = useState(false);
     const [file, setFile] = useState<DocumentStoreFile | null>(null);
     const [corrupt, setCorrupt] = useState(false);
     const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
@@ -172,26 +173,10 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, style }: Doc
         mutate({ ...file, agentReadOnly: !file.agentReadOnly });
     };
 
-    if (collapsed) {
-        return (
-            <div className="absolute right-4 top-[76px] z-40" style={style} {...stop}>
-                <button
-                    type="button"
-                    className="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs shadow-lg backdrop-blur transition hover:opacity-80"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={() => setCollapsed(false)}
-                    aria-label={t("documents.expand")}
-                >
-                    <FileText className="size-3.5" />
-                    {t("documents.title")}
-                    <ChevronDown className="size-3.5" style={{ color: theme.node.muted }} />
-                </button>
-            </div>
-        );
-    }
+    if (!open) return null;
 
     return (
-        <div className="absolute right-4 top-[76px] z-40 flex max-h-[76vh] w-96 flex-col rounded-xl border shadow-xl backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text, ...style }} {...stop}>
+        <div className="absolute left-[60px] top-[52px] z-40 flex max-h-[76vh] w-96 flex-col rounded-xl border shadow-xl backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} {...stop}>
             <div className="flex items-center justify-between px-3 pb-1 pt-2.5">
                 <span className="flex items-center gap-1.5 text-xs font-medium">
                     <FileText className="size-3.5" />
@@ -207,7 +192,7 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, style }: Doc
                         <Plus className="size-3.5" />
                         {t("documents.add")}
                     </button>
-                    <button type="button" className={flatButton} onClick={() => setCollapsed(true)} aria-label={t("documents.collapse")}>
+                    <button type="button" className={flatButton} onClick={onClose} aria-label={t("documents.collapse")}>
                         <X className="size-3.5" />
                     </button>
                 </span>
