@@ -1,3 +1,4 @@
+import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ConnectionHandle, type ViewportTransform } from "@/types/canvas";
 
 export function nodeBounds(nodes: CanvasNodeData[]) {
@@ -138,16 +139,142 @@ export function getConnectionTargetAnchor(node: CanvasNodeData, current: Connect
     };
 }
 
-export function normalizeConnection(firstNodeId: string, secondNodeId: string, nodes: CanvasNodeData[], firstHandleType: "source" | "target") {
+export type ConnectionRejectReason = "node_not_found" | "self_loop" | "target_group" | "config_to_config" | "duplicate" | "kind_not_accepted" | "cycle";
+
+export type ConnectionValidation = { ok: true; fromNodeId: string; toNodeId: string } | { ok: false; reason: ConnectionRejectReason; message: string };
+
+export type ConnectionValidationOptions = {
+    /** 重连校验时排除原连线本身，避免它被算作重复边或环路的一段。 */
+    excludeConnectionId?: string;
+    /** structural 只查结构规则（节点存在/自环/目标分组/配置互连），供「建节点顺带连线」等以创建为主的场景；缺省 full 再查重复边、kind 准入与成环。 */
+    level?: "structural" | "full";
+};
+
+type ConnectionResourceKind = "image" | "video" | "audio" | "text";
+
+// 源节点提供的资源 kind：按节点类型静态判定，不看当前内容——空图片节点填入内容后连线即生效，
+// 不能按一时为空拦下。返回 null 表示不参与 kind 校验：分组（成员 kind 混合）、配置（编排与来源
+// 标记）、插件类型按其定义声明的当前资源 kind 取值（取不到不拦）。
+function connectionSourceKind(node: CanvasNodeData): ConnectionResourceKind | null {
+    switch (node.type) {
+        case CanvasNodeType.Image:
+            return "image";
+        case CanvasNodeType.Video:
+            return "video";
+        case CanvasNodeType.Audio:
+            return "audio";
+        case CanvasNodeType.Text:
+            return "text";
+        case CanvasNodeType.Character:
+            return "image"; // builtin-nodes 的 builtinResource：角色节点以锁定图作为 image 资源提供
+        case CanvasNodeType.Group:
+        case CanvasNodeType.Config:
+            return null;
+        default:
+            return getNodeDefinition(node.type)?.resource?.(node)?.kind ?? null;
+    }
+}
+
+// 目标节点实际会消费的输入 kind 集，依据生成派发与上下文组装的消费证据
+// （use-generation-dispatch.ts、canvas-node-generation.ts、canvas-resource-references.ts）：
+// - Image（生图模式）：派发只发 referenceImages 与文本提示词，视频/音频参考在上下文里收集后从不下发；
+// - Video（生视频模式）：completeVideoNodeTask 同时收图片/视频/音频参考，文本进提示词，四类全消费；
+// - Audio（生音频模式）：requestAudioGeneration 只收提示词，图片/视频/音频参考一概不下发；
+// - Text（文本模式）：buildNodeResponseMessages 只把图片内联进消息，视频/音频不进消息；
+// - Character：全仓没有任何消费方读取角色节点的连线输入（它只作为 image 源被消费），故不接受任何资源 kind；
+// - Config：生成模式由配置决定、四类都可能消费，全收（null）；插件类型消费口径未知，同样不拦（undefined）。
+const TARGET_ACCEPTED_KINDS: Partial<Record<CanvasNodeType, ReadonlySet<ConnectionResourceKind> | null>> = {
+    [CanvasNodeType.Config]: null,
+    [CanvasNodeType.Image]: new Set<ConnectionResourceKind>(["image", "text"]),
+    [CanvasNodeType.Video]: new Set<ConnectionResourceKind>(["image", "video", "audio", "text"]),
+    [CanvasNodeType.Audio]: new Set<ConnectionResourceKind>(["text"]),
+    [CanvasNodeType.Text]: new Set<ConnectionResourceKind>(["text", "image"]),
+    [CanvasNodeType.Character]: new Set<ConnectionResourceKind>(),
+};
+
+const CONNECTION_KIND_LABEL: Record<ConnectionResourceKind, string> = { image: "图片", video: "视频", audio: "音频", text: "文本" };
+const CONNECTION_TARGET_LABEL: Partial<Record<CanvasNodeType, string>> = {
+    [CanvasNodeType.Image]: "图片节点",
+    [CanvasNodeType.Video]: "视频节点",
+    [CanvasNodeType.Audio]: "音频节点",
+    [CanvasNodeType.Text]: "文本节点",
+    [CanvasNodeType.Character]: "角色节点",
+};
+
+// 沿连线方向从 start 出发能否到达 target（成环判定与重连排除都走这里）。
+function connectionReaches(startId: string, targetId: string, connections: CanvasConnection[], excludeConnectionId?: string) {
+    const outgoing = new Map<string, string[]>();
+    connections.forEach((conn) => {
+        if (conn.id === excludeConnectionId) return;
+        const list = outgoing.get(conn.fromNodeId);
+        if (list) list.push(conn.toNodeId);
+        else outgoing.set(conn.fromNodeId, [conn.toNodeId]);
+    });
+    const visited = new Set<string>([startId]);
+    const queue = [startId];
+    while (queue.length) {
+        const current = queue.shift()!;
+        for (const next of outgoing.get(current) || []) {
+            if (next === targetId) return true;
+            if (!visited.has(next)) {
+                visited.add(next);
+                queue.push(next);
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * 连线准入的单一真源：手动建线、拖线落点过滤、端点重连与 Agent ops 的 connect_nodes 全部走这里，
+ * 不许再在各入口另写一份校验（历史上 ops 侧自写三项校验、漏掉目标分组与配置互连两条禁令，已分叉）。
+ * 入参是有向的 from→to；无向的拖拽端点先经 resolveConnectionPair 定向再进来。
+ */
+export function validateConnection(fromNodeId: string, toNodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], options: ConnectionValidationOptions = {}): ConnectionValidation {
+    const from = nodes.find((node) => node.id === fromNodeId);
+    const to = nodes.find((node) => node.id === toNodeId);
+    if (!from || !to) {
+        const missing = [!from ? fromNodeId : "", !to ? toNodeId : ""].filter(Boolean);
+        return { ok: false, reason: "node_not_found", message: `节点不存在：${missing.join("、")}` };
+    }
+    if (from.id === to.id) return { ok: false, reason: "self_loop", message: "节点不能与自身相连" };
+    if (to.type === CanvasNodeType.Group) return { ok: false, reason: "target_group", message: "分组节点不能作为连线目标" };
+    if (from.type === CanvasNodeType.Config && to.type === CanvasNodeType.Config) return { ok: false, reason: "config_to_config", message: "配置节点之间不能直接相连" };
+    if (options.level !== "structural") {
+        if (connections.some((conn) => conn.id !== options.excludeConnectionId && conn.fromNodeId === from.id && conn.toNodeId === to.id)) {
+            return { ok: false, reason: "duplicate", message: "连线已存在，未重复创建" };
+        }
+        const sourceKind = connectionSourceKind(from);
+        const accepted = TARGET_ACCEPTED_KINDS[to.type as CanvasNodeType];
+        if (sourceKind && accepted && !accepted.has(sourceKind)) {
+            return { ok: false, reason: "kind_not_accepted", message: `${CONNECTION_TARGET_LABEL[to.type as CanvasNodeType] || "目标节点"}不消费${CONNECTION_KIND_LABEL[sourceKind]}输入，这条连线不会生效` };
+        }
+        // 新增 from→to 会成环当且仅当现有连线里 to 已经能到达 from；生成上下文按依赖顺序消费输入，环上必有一条边被静默忽略，不如明拦。
+        if (connectionReaches(to.id, from.id, connections, options.excludeConnectionId)) {
+            return { ok: false, reason: "cycle", message: "这条连线会形成环路，环形依赖无法被生成上下文消费" };
+        }
+    }
+    return { ok: true, fromNodeId: from.id, toNodeId: to.id };
+}
+
+// 把一次无向拖拽（从某节点的 source/target 端口出发、落到另一个节点）定向成 from→to。
+// 规则沿用历史口径：落点是配置节点时一律指向配置；从配置节点的 target 端口出发则反向指回配置；其余按拖拽先后。
+export function resolveConnectionPair(firstNodeId: string, secondNodeId: string, nodes: CanvasNodeData[], firstHandleType: "source" | "target") {
     const first = nodes.find((node) => node.id === firstNodeId);
     const second = nodes.find((node) => node.id === secondNodeId);
-    if (!first || !second || first.id === second.id) return null;
-    if (second.type === CanvasNodeType.Group) return null;
-    if (first.type === CanvasNodeType.Config && second.type === CanvasNodeType.Config) return null;
+    if (!first || !second) return null;
     if (second.type === CanvasNodeType.Config) return { fromNodeId: first.id, toNodeId: second.id };
     if (first.type === CanvasNodeType.Config && firstHandleType === "target") return { fromNodeId: second.id, toNodeId: first.id };
-    if (first.type === CanvasNodeType.Config) return { fromNodeId: first.id, toNodeId: second.id };
     return { fromNodeId: first.id, toNodeId: second.id };
+}
+
+// 兼容包装：只做定向 + 结构级校验（不查重复/kind/成环），供 createConnectedNode 等以创建为主、
+// 落点连线尚未进入连线集的场景；需要完整准入的入口请直接用 validateConnection。
+export function normalizeConnection(firstNodeId: string, secondNodeId: string, nodes: CanvasNodeData[], firstHandleType: "source" | "target") {
+    const pair = resolveConnectionPair(firstNodeId, secondNodeId, nodes, firstHandleType);
+    if (!pair) return null;
+    const validation = validateConnection(pair.fromNodeId, pair.toNodeId, nodes, [], { level: "structural" });
+    return validation.ok ? { fromNodeId: validation.fromNodeId, toNodeId: validation.toNodeId } : null;
 }
 
 export type FocusFrame = {

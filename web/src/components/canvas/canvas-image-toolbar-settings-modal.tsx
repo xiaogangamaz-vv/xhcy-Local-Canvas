@@ -3,6 +3,8 @@ import { Button, Card, Checkbox, Form, Modal, Space, Switch, Tag, Tooltip, Typog
 import { Ellipsis, Image as ImageIcon, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { canvasThemes } from "@/lib/canvas-theme";
+import { useThemeStore } from "@/stores/use-theme-store";
 import type { ImageQuickToolId } from "./canvas-image-toolbar-tools";
 
 export type ImageToolbarSettingsTool = {
@@ -220,9 +222,10 @@ export function ImageToolSettingsModal({
 }
 
 function PreviewToolbarItem({ tool, showLabels }: { tool: PreviewTool; showLabels: boolean }) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     return (
         <Tooltip title={tool.title}>
-            <span className="flex h-12 shrink-0 items-center px-1.5" style={{ color: tool.danger ? "#ef4444" : undefined }}>
+            <span className="flex h-12 shrink-0 items-center px-1.5" style={{ color: tool.danger ? theme.error.strong : undefined }}>
                 <span className={`flex h-9 items-center rounded-lg px-2 ${showLabels ? "gap-2" : "justify-center"}`}>
                     {tool.icon}
                     {showLabels ? <span className="whitespace-nowrap">{tool.label}</span> : null}

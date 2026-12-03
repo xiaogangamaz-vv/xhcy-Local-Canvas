@@ -12,7 +12,6 @@ import { buildStoryboardDraftFromScript, toStoryboardShots, validateRuleDraft, t
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
-const ERROR_COLOR = "#ef4444";
 const WARNING_COLOR = "#f59e0b";
 
 type RuleDraftPreview = {
@@ -178,7 +177,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                         <div className="text-xs" style={{ color: theme.node.text }}>
                             {t("canvas.storyboardPanel.draft.summary", { shots: draftPreview.shots.length, scenes: draftPreview.sceneCount })}
                             {draftHasError ? (
-                                <span className="ml-2" style={{ color: ERROR_COLOR }}>
+                                <span className="ml-2" style={{ color: theme.error.strong }}>
                                     {t("canvas.storyboardPanel.draft.errorBlock", { count: draftPreview.issues.filter((issue) => issue.level === "error").length })}
                                 </span>
                             ) : null}
@@ -193,7 +192,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                                 {draftPreview.issues.map((issue, index) => {
                                     const where = [typeof issue.sceneIndex === "number" ? t("canvas.storyboardPanel.draft.scenePrefix", { n: issue.sceneIndex + 1 }) : null, typeof issue.shotNo === "number" ? t("canvas.storyboardPanel.draft.shotPrefix", { n: issue.shotNo }) : null].filter(Boolean).join(" · ");
                                     return (
-                                        <p key={index} className="text-[11px] leading-relaxed" style={{ color: issue.level === "error" ? ERROR_COLOR : WARNING_COLOR }}>
+                                        <p key={index} className="text-[11px] leading-relaxed" style={{ color: issue.level === "error" ? theme.error.strong : WARNING_COLOR }}>
                                             {where ? `${where}：` : ""}
                                             {issue.message}
                                         </p>
@@ -379,7 +378,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, style 
                                         {String(shot.no).padStart(2, "0")}
                                     </span>
                                     <span className="min-w-0 flex-1 truncate">{shot.title || t("canvas.storyboardPanel.untitledShot")}</span>
-                                    <span className="shrink-0 text-[11px]" style={{ color: shot.state === "failed" ? ERROR_COLOR : theme.node.muted }}>
+                                    <span className="shrink-0 text-[11px]" style={{ color: shot.state === "failed" ? theme.error.strong : theme.node.muted }}>
                                         {t(`canvas.storyboardPanel.shotStates.${shot.state}`)}
                                     </span>
                                 </div>

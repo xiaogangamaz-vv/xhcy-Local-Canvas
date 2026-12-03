@@ -21,7 +21,7 @@ import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { App, Button, Modal } from "antd";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
-import { ActiveConnectionPath, ConnectionPath } from "@/components/canvas/canvas-connections";
+import { ActiveConnectionPath, ConnectionPath, ConnectionPortRing } from "@/components/canvas/canvas-connections";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
@@ -59,7 +59,7 @@ import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNod
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
 import { applyNodeConfigPatch, audioMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
-import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, focusViewportForNode, getConnectionTargetAnchor, getGroupWrapRect, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
+import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, focusViewportForNode, getConnectionTargetAnchor, getGroupWrapRect, normalizeConnection, resolveConnectionPair, snapNodesIntoGroup, validateConnection, type ConnectionRejectReason, type ConnectionValidation } from "@/lib/canvas/canvas-node-geometry";
 import {
     audioExtension,
     buildAngleLabel,
@@ -114,8 +114,17 @@ type CanvasClipboard = {
 };
 
 type ConnectionDropTarget = {
+    /** 优先级最高的合法落点；无合法落点时为 null。 */
     nodeId: string | null;
     isNearNode: boolean;
+    /** 优先级最高且压过合法落点的非法候选（用于端口染色与松手时报具体原因）；没有时为 null。 */
+    invalidNodeId: string | null;
+    invalidReason: ConnectionRejectReason | null;
+};
+
+type ConnectionReconnectParams = {
+    connectionId: string;
+    end: "from" | "to";
 };
 
 type CanvasHistoryEntry = Pick<CanvasClipboard, "nodes" | "connections"> & {
@@ -234,6 +243,8 @@ function InfiniteCanvasPage() {
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
     const [connectingParams, setConnectingParams] = useState<ConnectionHandle | null>(null);
     const [connectionTargetNodeId, setConnectionTargetNodeId] = useState<string | null>(null);
+    const [connectionInvalidTarget, setConnectionInvalidTarget] = useState<{ nodeId: string; reason: ConnectionRejectReason } | null>(null);
+    const [reconnectParams, setReconnectParams] = useState<ConnectionReconnectParams | null>(null);
     const [pendingConnectionCreate, setPendingConnectionCreate] = useState<PendingConnectionCreate | null>(null);
     const [mouseWorld, setMouseWorld] = useState<Position>({ x: 0, y: 0 });
     const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
@@ -279,6 +290,7 @@ function InfiniteCanvasPage() {
     const generateNodeRef = useRef<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => Promise<void>) | null>(null);
     const connectingParamsRef = useRef(connectingParams);
     const connectionTargetNodeIdRef = useRef(connectionTargetNodeId);
+    const reconnectParamsRef = useRef(reconnectParams);
     const selectionBoxRef = useRef(selectionBox);
     const pendingConnectionCreateRef = useRef(pendingConnectionCreate);
 
@@ -483,8 +495,51 @@ function InfiniteCanvasPage() {
         if (!next) {
             connectionTargetNodeIdRef.current = null;
             setConnectionTargetNodeId(null);
+            setConnectionInvalidTarget(null);
         }
     }, []);
+
+    const setReconnect = useCallback((next: ConnectionReconnectParams | null) => {
+        reconnectParamsRef.current = next;
+        setReconnectParams(next);
+        if (!next) {
+            connectionTargetNodeIdRef.current = null;
+            setConnectionTargetNodeId(null);
+            setConnectionInvalidTarget(null);
+        }
+    }, []);
+
+    // 拖线悬停在非法候选上时，光标给出禁止语义；环与线本身的染色在 SVG 层（canvas-connections）。
+    useEffect(() => {
+        const container = containerRef.current;
+        if (container) container.style.cursor = connectionInvalidTarget ? "not-allowed" : "";
+    }, [connectionInvalidTarget]);
+
+    const warnConnectionReason = useCallback(
+        (reason: ConnectionRejectReason) => {
+            const key =
+                reason === "config_to_config"
+                    ? "canvas.projectPage.configConnection"
+                    : reason === "node_not_found"
+                      ? "canvas.projectPage.connection.nodeNotFound"
+                      : reason === "self_loop"
+                        ? "canvas.projectPage.connection.selfLoop"
+                        : reason === "target_group"
+                          ? "canvas.projectPage.connection.targetGroup"
+                          : reason === "duplicate"
+                            ? "canvas.projectPage.connection.duplicate"
+                            : reason === "kind_not_accepted"
+                              ? "canvas.projectPage.connection.kindNotAccepted"
+                              : "canvas.projectPage.connection.cycle";
+            message.warning(t(key));
+        },
+        [message, t],
+    );
+
+    const warnConnectionRejected = useCallback(
+        (validation: Extract<ConnectionValidation, { ok: false }>) => warnConnectionReason(validation.reason),
+        [warnConnectionReason],
+    );
 
     const keepNodeToolbar = useCallback(
         (nodeId: string) => {
@@ -500,19 +555,21 @@ function InfiniteCanvasPage() {
         (current: ConnectionHandle, targetNodeId: string) => {
             if (current.nodeId === targetNodeId) return;
 
-            const connection = normalizeConnection(current.nodeId, targetNodeId, nodesRef.current, current.handleType);
-            if (!connection) {
-                message.warning(t("canvas.projectPage.configConnection"));
+            const pair = resolveConnectionPair(current.nodeId, targetNodeId, nodesRef.current, current.handleType);
+            if (!pair) {
+                message.warning(t("canvas.projectPage.connection.nodeNotFound"));
                 return;
             }
-            const { fromNodeId, toNodeId } = connection;
-            const exists = connectionsRef.current.some((conn) => conn.fromNodeId === fromNodeId && conn.toNodeId === toNodeId);
-            if (!exists) {
-                setConnections((prev) => [...prev, { id: `conn-${Date.now()}`, fromNodeId, toNodeId }]);
+            // 与 ops 的 connect_nodes 共用同一份准入（validateConnection），重复边也在其中判定，不再单独查 exists。
+            const validation = validateConnection(pair.fromNodeId, pair.toNodeId, nodesRef.current, connectionsRef.current);
+            if (!validation.ok) {
+                warnConnectionRejected(validation);
+                return;
             }
+            setConnections((prev) => [...prev, { id: `conn-${Date.now()}`, fromNodeId: validation.fromNodeId, toNodeId: validation.toNodeId }]);
             setContextMenu(null);
         },
-        [message, t],
+        [message, t, warnConnectionRejected],
     );
 
     const createConnectedNode = useCallback(
@@ -541,40 +598,52 @@ function InfiniteCanvasPage() {
     }, [setConnecting]);
 
     const getConnectionDropTarget = useCallback(
-        (clientX: number, clientY: number, current: ConnectionHandle): ConnectionDropTarget => {
+        (clientX: number, clientY: number, current: ConnectionHandle, excludeConnectionId?: string): ConnectionDropTarget => {
             const world = screenToCanvas(clientX, clientY);
             const scale = Math.max(viewportRef.current.k, 0.05);
             const padding = CONNECTION_NODE_HIT_PADDING / scale;
             const handleRadius = CONNECTION_HANDLE_HIT_RADIUS / scale;
             let isNearNode = false;
-            let bestNodeId: string | null = null;
-            let bestPriority = Number.POSITIVE_INFINITY;
+            let bestValid: { nodeId: string; priority: number } | null = null;
+            let bestInvalid: { nodeId: string; priority: number; reason: ConnectionRejectReason } | null = null;
 
-            [...nodesRef.current]
-                .reverse()
-                .forEach((node) => {
-                    const anchor = getConnectionTargetAnchor(node, current);
-                    const dx = world.x - anchor.x;
-                    const dy = world.y - anchor.y;
-                    const hitsHandle = dx * dx + dy * dy <= handleRadius * handleRadius;
-                    const hitsInside = world.x >= node.position.x && world.x <= node.position.x + node.width && world.y >= node.position.y && world.y <= node.position.y + node.height;
-                    const hitsExpanded = world.x >= node.position.x - padding && world.x <= node.position.x + node.width + padding && world.y >= node.position.y - padding && world.y <= node.position.y + node.height + padding;
+            for (const node of [...nodesRef.current].reverse()) {
+                const anchor = getConnectionTargetAnchor(node, current);
+                const dx = world.x - anchor.x;
+                const dy = world.y - anchor.y;
+                const hitsHandle = dx * dx + dy * dy <= handleRadius * handleRadius;
+                const hitsInside = world.x >= node.position.x && world.x <= node.position.x + node.width && world.y >= node.position.y && world.y <= node.position.y + node.height;
+                const hitsExpanded = world.x >= node.position.x - padding && world.x <= node.position.x + node.width + padding && world.y >= node.position.y - padding && world.y <= node.position.y + node.height + padding;
 
-                    if (!hitsHandle && !hitsInside && !hitsExpanded) return;
-                    isNearNode = true;
-                    if (node.id === current.nodeId || !normalizeConnection(current.nodeId, node.id, nodesRef.current, current.handleType)) return;
+                if (!hitsHandle && !hitsInside && !hitsExpanded) continue;
+                isNearNode = true;
+                if (node.id === current.nodeId) continue;
 
-                    const priority = hitsInside ? 0 : hitsHandle ? 1 : 2;
-                    if (priority < bestPriority) {
-                        bestNodeId = node.id;
-                        bestPriority = priority;
-                    }
-                });
+                // 每个几何命中候选都跑完整准入：合法的参与落点竞争，非法的记下来源供端口染色与松手报错。
+                const pair = resolveConnectionPair(current.nodeId, node.id, nodesRef.current, current.handleType);
+                if (!pair) continue;
+                const validation = validateConnection(pair.fromNodeId, pair.toNodeId, nodesRef.current, connectionsRef.current, { excludeConnectionId });
+                const priority = hitsInside ? 0 : hitsHandle ? 1 : 2;
+                if (validation.ok) {
+                    if (!bestValid || priority < bestValid.priority) bestValid = { nodeId: node.id, priority };
+                } else if (!bestInvalid || priority < bestInvalid.priority) {
+                    bestInvalid = { nodeId: node.id, priority, reason: validation.reason };
+                }
+            }
 
-            return { nodeId: bestNodeId, isNearNode };
+            // 非法候选只有在压过合法落点（优先级更高）或根本没有合法落点时才作为反馈目标，避免挡住身后可连的节点。
+            const showInvalid = bestInvalid && (!bestValid || bestInvalid.priority < bestValid.priority) ? bestInvalid : null;
+            return { nodeId: bestValid?.nodeId ?? null, isNearNode, invalidNodeId: showInvalid?.nodeId ?? null, invalidReason: showInvalid?.reason ?? null };
         },
         [screenToCanvas],
     );
+
+    // 重连拖拽的固定端：拖 to 端时固定 from 节点（等价于从它的 source 端口出发拖线），拖 from 端时反之。
+    const getReconnectHandle = useCallback((params: ConnectionReconnectParams): ConnectionHandle | null => {
+        const connection = connectionsRef.current.find((conn) => conn.id === params.connectionId);
+        if (!connection) return null;
+        return params.end === "to" ? { nodeId: connection.fromNodeId, handleType: "source" } : { nodeId: connection.toNodeId, handleType: "target" };
+    }, []);
 
     const viewBounds = useMemo(() => {
         const padding = 280;
@@ -612,6 +681,19 @@ function InfiniteCanvasPage() {
             }),
         [connections, nodeById, viewBounds],
     );
+    // 重连拖拽的固定端 handle（渲染拖拽线用；状态机里走 getReconnectHandle，两处口径一致）。
+    const reconnectConnection = reconnectParams ? connections.find((connection) => connection.id === reconnectParams.connectionId) : undefined;
+    const reconnectHandle: ConnectionHandle | null =
+        reconnectConnection && reconnectParams
+            ? reconnectParams.end === "to"
+                ? { nodeId: reconnectConnection.fromNodeId, handleType: "source" }
+                : { nodeId: reconnectConnection.toNodeId, handleType: "target" }
+            : null;
+    // 拖线/重连共用的端口环锚点：优先非法候选（红环），否则合法落点（激活色环）。
+    const dragHandle = connectingParams || reconnectHandle;
+    const dragFeedbackNodeId = connectionInvalidTarget?.nodeId ?? connectionTargetNodeId;
+    const dragFeedbackNode = dragFeedbackNodeId ? nodeById.get(dragFeedbackNodeId) : undefined;
+    const dragFeedbackAnchor = dragFeedbackNode && dragHandle ? getConnectionTargetAnchor(dragFeedbackNode, dragHandle) : null;
     // The toolbar follows a single selected node selected by click, creation, marquee, or keyboard.
     // It stays hidden for multi-selection and while isNodeDragging is true.
     const singleSelectedNodeId = selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null;
@@ -1299,10 +1381,22 @@ function InfiniteCanvasPage() {
                 const dropTarget = getConnectionDropTarget(event.clientX, event.clientY, connectingParamsRef.current);
                 connectionTargetNodeIdRef.current = dropTarget.nodeId;
                 setConnectionTargetNodeId(dropTarget.nodeId);
+                setConnectionInvalidTarget(dropTarget.invalidNodeId && dropTarget.invalidReason ? { nodeId: dropTarget.invalidNodeId, reason: dropTarget.invalidReason } : null);
                 setMouseWorld(screenToCanvas(event.clientX, event.clientY));
             }
+
+            if (reconnectParamsRef.current && !pendingConnectionCreateRef.current) {
+                const handle = getReconnectHandle(reconnectParamsRef.current);
+                if (handle) {
+                    const dropTarget = getConnectionDropTarget(event.clientX, event.clientY, handle, reconnectParamsRef.current.connectionId);
+                    connectionTargetNodeIdRef.current = dropTarget.nodeId;
+                    setConnectionTargetNodeId(dropTarget.nodeId);
+                    setConnectionInvalidTarget(dropTarget.invalidNodeId && dropTarget.invalidReason ? { nodeId: dropTarget.invalidNodeId, reason: dropTarget.invalidReason } : null);
+                    setMouseWorld(screenToCanvas(event.clientX, event.clientY));
+                }
+            }
         },
-        [finishNodeDrag, getConnectionDropTarget, screenToCanvas],
+        [finishNodeDrag, getConnectionDropTarget, getReconnectHandle, screenToCanvas],
     );
 
     const handleGlobalPointerMove = useCallback(
@@ -1347,11 +1441,37 @@ function InfiniteCanvasPage() {
 
             if (pendingConnectionCreateRef.current) return;
 
+            const currentReconnect = reconnectParamsRef.current;
+            if (currentReconnect) {
+                const handle = getReconnectHandle(currentReconnect);
+                if (handle) {
+                    const dropTarget = getConnectionDropTarget(event.clientX, event.clientY, handle, currentReconnect.connectionId);
+                    if (dropTarget.nodeId) {
+                        const pair = resolveConnectionPair(handle.nodeId, dropTarget.nodeId, nodesRef.current, handle.handleType);
+                        const validation = pair ? validateConnection(pair.fromNodeId, pair.toNodeId, nodesRef.current, connectionsRef.current, { excludeConnectionId: currentReconnect.connectionId }) : null;
+                        if (validation?.ok) {
+                            // 重连只换端点、保留原连线 id：选中态、引用顺序等按节点 id 的引用都不受影响，变更面最小。
+                            setConnections((prev) => prev.map((conn) => (conn.id === currentReconnect.connectionId ? { ...conn, fromNodeId: validation.fromNodeId, toNodeId: validation.toNodeId } : conn)));
+                        } else if (validation) {
+                            warnConnectionRejected(validation);
+                        }
+                    } else if (dropTarget.invalidNodeId && dropTarget.invalidReason) {
+                        warnConnectionReason(dropTarget.invalidReason);
+                    }
+                    // 落空或非法都回弹：不改任何连线，拖拽线随状态清空消失。
+                }
+                setReconnect(null);
+                return;
+            }
+
             const currentConnection = connectingParamsRef.current;
             if (currentConnection) {
                 const dropTarget = getConnectionDropTarget(event.clientX, event.clientY, currentConnection);
                 if (dropTarget.nodeId) {
                     connectNodes(currentConnection, dropTarget.nodeId);
+                    setConnecting(null);
+                } else if (dropTarget.invalidNodeId && dropTarget.invalidReason) {
+                    warnConnectionReason(dropTarget.invalidReason);
                     setConnecting(null);
                 } else if (dropTarget.isNearNode) {
                     setConnecting(null);
@@ -1361,7 +1481,7 @@ function InfiniteCanvasPage() {
                 }
             }
         },
-        [connectNodes, finishNodeDrag, getConnectionDropTarget, screenToCanvas, setConnecting],
+        [connectNodes, finishNodeDrag, getConnectionDropTarget, getReconnectHandle, screenToCanvas, setConnecting, setReconnect, warnConnectionReason, warnConnectionRejected],
     );
 
     useEffect(() => {
@@ -1557,6 +1677,7 @@ function InfiniteCanvasPage() {
                 setNodeCreatePosition(null);
                 setSelectionBox(null);
                 setConnecting(null);
+                setReconnect(null);
                 setHoveredNodeId(null);
                 setToolbarNodeId(null);
                 setDialogNodeId(null);
@@ -1569,18 +1690,34 @@ function InfiniteCanvasPage() {
 
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [copySelectedNodes, deleteConnection, deleteNodes, groupSelection, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectedConnectionId, setConnecting, undoCanvas, ungroupSelection]);
+    }, [copySelectedNodes, deleteConnection, deleteNodes, groupSelection, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectedConnectionId, setConnecting, setReconnect, undoCanvas, ungroupSelection]);
 
     const handleConnectStart = useCallback(
         (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => {
             event.stopPropagation();
             setMouseWorld(screenToCanvas(event.clientX, event.clientY));
+            setReconnect(null);
             setConnecting({ nodeId, handleType });
             connectionTargetNodeIdRef.current = null;
             setConnectionTargetNodeId(null);
             setSelectedConnectionId(null);
         },
-        [screenToCanvas, setConnecting],
+        [screenToCanvas, setConnecting, setReconnect],
+    );
+
+    const handleReconnectStart = useCallback(
+        (event: ReactMouseEvent, connectionId: string, end: "from" | "to") => {
+            event.stopPropagation();
+            setMouseWorld(screenToCanvas(event.clientX, event.clientY));
+            setConnecting(null);
+            setReconnect({ connectionId, end });
+            connectionTargetNodeIdRef.current = null;
+            setConnectionTargetNodeId(null);
+            setSelectedConnectionId(connectionId);
+            setSelectedNodeIds(new Set());
+            setContextMenu(null);
+        },
+        [screenToCanvas, setConnecting, setReconnect],
     );
 
     const handleNodeResize = useCallback((nodeId: string, width: number, height: number, position?: Position) => {
@@ -2823,6 +2960,10 @@ function InfiniteCanvasPage() {
                                 from={from}
                                 to={to}
                                 active={selectedConnectionId === connection.id || relatedHighlight.connectionIds.has(connection.id)}
+                                selected={selectedConnectionId === connection.id}
+                                reconnecting={reconnectParams?.connectionId === connection.id}
+                                endpointRadius={8 / viewport.k}
+                                onReconnectStart={handleReconnectStart}
                                 onSelect={() => {
                                     setSelectedConnectionId(connection.id);
                                     setSelectedNodeIds(new Set());
@@ -2835,7 +2976,9 @@ function InfiniteCanvasPage() {
                                 }}
                             />
                         ))}
-                        {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
+                        {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} invalid={Boolean(connectionInvalidTarget)} /> : null}
+                        {reconnectHandle ? <ActiveConnectionPath node={nodeById.get(reconnectHandle.nodeId)} handle={reconnectHandle} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} invalid={Boolean(connectionInvalidTarget)} /> : null}
+                        {dragFeedbackAnchor ? <ConnectionPortRing x={dragFeedbackAnchor.x} y={dragFeedbackAnchor.y} radius={10 / viewport.k} invalid={Boolean(connectionInvalidTarget)} /> : null}
                     </svg>
 
                     {visibleNodes.map((node) => (

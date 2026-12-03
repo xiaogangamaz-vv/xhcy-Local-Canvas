@@ -15,7 +15,6 @@ const HISTORY_LIMIT = 100;
 
 type HistoryFilter = "all" | "succeeded" | "failed";
 type SourceFilter = "all" | "canvas" | "agent";
-const ERROR_COLOR = "#ef4444";
 const WARNING_COLOR = "#d97706";
 
 const KIND_ICONS = { image: ImageIcon, video: VideoIcon, audio: AudioLines, text: FileText } as const;
@@ -84,7 +83,7 @@ export function GenerationTaskPanel({ onFocusNode }: GenerationTaskPanelProps) {
                     {active.length ? <LoaderCircle className="size-3.5 animate-spin" /> : <ListTodo className="size-3.5" />}
                     <span className="tabular-nums">{active.length}</span>
                     {problemCount ? (
-                        <span className="flex items-center gap-0.5 tabular-nums" style={{ color: ERROR_COLOR }}>
+                        <span className="flex items-center gap-0.5 tabular-nums" style={{ color: theme.error.strong }}>
                             <TriangleAlert className="size-3.5" />
                             {problemCount}
                         </span>
@@ -214,7 +213,7 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                     </div>
                 )}
                 {task.status === "failed" && task.error ? (
-                    <div className="mt-0.5 truncate text-[11px] leading-4" style={{ color: ERROR_COLOR }} title={task.error}>
+                    <div className="mt-0.5 truncate text-[11px] leading-4" style={{ color: theme.error.strong }} title={task.error}>
                         {task.error}
                     </div>
                 ) : null}

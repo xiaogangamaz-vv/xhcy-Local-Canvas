@@ -4,6 +4,7 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { withLocalProxy } from "@/stores/use-config-store";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
+import { captureVideoFrame } from "@/lib/canvas/canvas-video-frame";
 
 export type UploadedImage = {
     url: string;
@@ -201,6 +202,59 @@ async function storeImagePreview(storageKey: string, original: Blob) {
 function cacheImagePreview(storageKey: string, preview: Blob) {
     const url = URL.createObjectURL(preview);
     previewUrls.set(storageKey, url);
+    previewRevision += 1;
+    previewListeners.forEach((listener) => listener());
+    return url;
+}
+
+// 视频封面（首帧图）与图片预览同口径：只存本地 IndexedDB，不写进节点数据，也不参与导出和 WebDAV 同步；
+// 单独开 video_posters 库，避免图片预览的孤儿清理按 image: 前缀误删视频封面。
+const posterStore = localforage.createInstance({ name: "xhcy-canvas", storeName: "video_posters" });
+const posterUrls = new Map<string, string>();
+const posterFailures = new Set<string>();
+const posterAttempts = new Set<string>();
+let posterQueue: Promise<unknown> = Promise.resolve();
+const VIDEO_POSTER_VERSION = 1;
+
+type StoredVideoPoster = { version: number; blob?: Blob };
+
+export function videoPosterUrlFor(key?: string) {
+    return key ? posterUrls.get(key) : undefined;
+}
+
+export function isVideoPosterFailed(key?: string) {
+    return key ? posterFailures.has(key) : false;
+}
+
+// 封面抽取排成一队，与图片预览一样避免一次出现多个视频时同时解码；抽好后经同一套 revision 订阅通知重渲染。
+// 跨源无 CORS 的远程视频截帧会失败：记入 posterFailures，节点面据此降级为原生播放器，不再重复抽取。
+export function ensureVideoPoster(key?: string, sourceUrl?: string, cleanup?: () => void) {
+    if (!key || !sourceUrl || posterUrls.has(key) || posterFailures.has(key) || posterAttempts.has(key)) {
+        cleanup?.();
+        return;
+    }
+    posterAttempts.add(key);
+    posterQueue = posterQueue
+        .then(async () => {
+            const stored = await posterStore.getItem<StoredVideoPoster>(key).catch(() => null);
+            if (stored?.version === VIDEO_POSTER_VERSION && stored.blob) return cacheVideoPoster(key, stored.blob);
+            const frame = await captureVideoFrame(sourceUrl, "first", 0);
+            const poster = (await createImageThumbnail(frame).catch(() => undefined)) || frame;
+            await posterStore.setItem<StoredVideoPoster>(key, { version: VIDEO_POSTER_VERSION, blob: poster }).catch(() => undefined);
+            return cacheVideoPoster(key, poster);
+        })
+        .catch(() => {
+            posterFailures.add(key);
+            previewRevision += 1;
+            previewListeners.forEach((listener) => listener());
+            return undefined;
+        })
+        .finally(() => cleanup?.());
+}
+
+function cacheVideoPoster(key: string, poster: Blob) {
+    const url = URL.createObjectURL(poster);
+    posterUrls.set(key, url);
     previewRevision += 1;
     previewListeners.forEach((listener) => listener());
     return url;

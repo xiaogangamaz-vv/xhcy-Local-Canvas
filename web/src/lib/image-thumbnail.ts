@@ -22,6 +22,11 @@ export function pickImageSource({ previewUrl, originalUrl, naturalWidth, natural
     return requiredLongEdge > previewLongEdge ? originalUrl : previewUrl;
 }
 
+// 图片加载失败后的重试路径：有本地原图时重新从存储取 Blob 换新对象 URL（旧对象 URL 可能已被回收，重挂原地址没用），否则只能原地址重挂一次。
+export function imageRetryPlan(storageKey?: string): "blob" | "reload" {
+    return storageKey ? "blob" : "reload";
+}
+
 export function getThumbnailDimensions(width: number, height: number, maxEdge = CANVAS_IMAGE_PREVIEW_MAX_EDGE) {
     const scale = Math.min(1, maxEdge / Math.max(width, height));
     return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };

@@ -19,7 +19,6 @@ import {
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
-const ERROR_COLOR = "#ef4444";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type ProjectHistoryPanelProps = {
@@ -129,7 +128,7 @@ export function ProjectHistoryPanel({ currentProject, onRestoreSnapshot, onResto
 
             <div className="min-h-0 overflow-y-auto px-3 pb-3">
                 {error ? (
-                    <p className="pb-2 text-[11px] leading-relaxed" style={{ color: ERROR_COLOR }}>
+                    <p className="pb-2 text-[11px] leading-relaxed" style={{ color: theme.error.strong }}>
                         {error}
                     </p>
                 ) : null}
@@ -139,7 +138,7 @@ export function ProjectHistoryPanel({ currentProject, onRestoreSnapshot, onResto
                     </p>
                 ) : null}
                 {corruptEntryCount > 0 ? (
-                    <p className="pb-2 text-[11px] leading-relaxed" style={{ color: ERROR_COLOR }}>
+                    <p className="pb-2 text-[11px] leading-relaxed" style={{ color: theme.error.strong }}>
                         {t("history.error.corruptEntries", { count: corruptEntryCount })}
                     </p>
                 ) : null}
@@ -160,7 +159,7 @@ export function ProjectHistoryPanel({ currentProject, onRestoreSnapshot, onResto
                         {t("history.snapshot.noProject")}
                     </p>
                 ) : snapshotCorrupt ? (
-                    <p className="py-2 text-[11px] leading-relaxed" style={{ color: ERROR_COLOR }}>
+                    <p className="py-2 text-[11px] leading-relaxed" style={{ color: theme.error.strong }}>
                         {t("history.error.storageCorrupt")}
                     </p>
                 ) : snapshots.length === 0 ? (
@@ -201,7 +200,7 @@ export function ProjectHistoryPanel({ currentProject, onRestoreSnapshot, onResto
                     </span>
                 </div>
                 {trashCorrupt ? (
-                    <p className="py-2 text-[11px] leading-relaxed" style={{ color: ERROR_COLOR }}>
+                    <p className="py-2 text-[11px] leading-relaxed" style={{ color: theme.error.strong }}>
                         {t("history.error.storageCorrupt")}
                     </p>
                 ) : trash.length === 0 ? (
@@ -228,7 +227,7 @@ export function ProjectHistoryPanel({ currentProject, onRestoreSnapshot, onResto
                                     {t("history.trash.restore")}
                                 </button>
                                 <Popconfirm title={t("history.trash.deleteConfirm")} disabled={busy} onConfirm={() => void runMutation(() => deleteProjectFromTrash(entry.id).then(() => undefined))}>
-                                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50" style={{ color: ERROR_COLOR }} disabled={busy} aria-label={t("history.trash.deleteForever")}>
+                                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50" style={{ color: theme.error.strong }} disabled={busy} aria-label={t("history.trash.deleteForever")}>
                                         <Trash2 className="size-3.5" />
                                     </button>
                                 </Popconfirm>

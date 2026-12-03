@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Lock, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
+import { ChevronRight, Copy, Download, Group, Image as ImageIcon, ImageOff, Lock, Music2, Play, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
 
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
-import { pickImageSource } from "@/lib/image-thumbnail";
-import { previewUrlFor, subscribeImagePreviews, getImagePreviewRevision } from "@/services/image-storage";
+import { imageRetryPlan, pickImageSource } from "@/lib/image-thumbnail";
+import { getImageBlob, previewUrlFor, subscribeImagePreviews, getImagePreviewRevision, videoPosterUrlFor, isVideoPosterFailed } from "@/services/image-storage";
+import { videoPosterKey, requestVideoPoster } from "@/lib/canvas/video-poster";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -17,7 +18,6 @@ import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-refer
 import { useTranslation } from "react-i18next";
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
-const selectionBlue = "#2f80ff";
 
 type CanvasNodeProps = {
     data: CanvasNodeData;
@@ -152,7 +152,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     // Transparent nodes such as SVGs blend into the canvas while retaining outlines for selected or related states.
     const transparentBg = Boolean(definition?.transparentBackground);
     const isActive = isConnectionTarget || isSelected || isFocusRelated;
-    const imageBorderColor = isActive ? selectionBlue : isRelated ? theme.node.muted : "transparent";
+    const imageBorderColor = isActive ? theme.selection.stroke : isRelated ? theme.node.muted : "transparent";
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
     const resizeRef = useRef({
@@ -369,9 +369,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                 className="relative h-full w-full overflow-visible rounded-3xl border-2"
                 style={{
                     background: isGroup ? "transparent" : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
-                    borderColor: isGroup ? (isGroupDropTarget || isActive ? selectionBlue : theme.node.stroke) : hasImageContent ? imageBorderColor : isActive ? selectionBlue : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
+                    borderColor: isGroup ? (isGroupDropTarget || isActive ? theme.selection.stroke : theme.node.stroke) : hasImageContent ? imageBorderColor : isActive ? theme.selection.stroke : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
                     borderStyle: isGroup ? "dashed" : "solid",
-                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${selectionBlue}66, inset 0 0 0 999px ${selectionBlue}10` : isActive ? `0 0 0 1px ${selectionBlue}55` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
+                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${theme.selection.stroke}66, inset 0 0 0 999px ${theme.selection.stroke}10` : isActive ? `0 0 0 1px ${theme.selection.stroke}55` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
                 }}
                 onMouseDown={(event) => {
                     if (!referenceSelectionState) onMouseDown(event, data.id);
@@ -457,7 +457,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 {!isGroup && !hasImageContent && !hasVideoContent && !hasAudioContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
 
                 {referenceSelectionState && (referenceSelectionState !== "available" || hovered) ? (
-                    <div className="pointer-events-none absolute inset-0 z-[60] grid place-items-center rounded-[inherit]" style={{ background: `color-mix(in srgb, ${theme.canvas.background} ${referenceSelectionState === "target" ? 78 : referenceSelectionState === "disabled" ? 60 : 34}%, transparent)`, boxShadow: referenceSelectionState === "available" ? `inset 0 0 0 2px ${selectionBlue}` : undefined }}>
+                    <div className="pointer-events-none absolute inset-0 z-[60] grid place-items-center rounded-[inherit]" style={{ background: `color-mix(in srgb, ${theme.canvas.background} ${referenceSelectionState === "target" ? 78 : referenceSelectionState === "disabled" ? 60 : 34}%, transparent)`, boxShadow: referenceSelectionState === "available" ? `inset 0 0 0 2px ${theme.selection.stroke}` : undefined }}>
                         {referenceSelectionState !== "disabled" ? <span className="rounded-lg px-3 py-2 text-sm font-medium shadow-sm" style={{ background: theme.toolbar.panel, color: theme.node.text }}>{t(referenceSelectionState === "target" ? "canvas.references.selecting" : "canvas.references.choose")}</span> : null}
                     </div>
                 ) : null}
@@ -539,7 +539,7 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
     const { t } = useTranslation();
     return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5 text-red-300">{node.metadata?.errorDetails || t("canvas.node.failed")}</div>
+            <div className="text-xs leading-5" style={{ color: theme.error.softText }}>{node.metadata?.errorDetails || t("canvas.node.failed")}</div>
             <button
                 type="button"
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
@@ -675,7 +675,7 @@ function ExpandedTextCard({ node, text, index, onSetPrimary }: { node: CanvasNod
                         {text.content}
                     </div>
                     <button type="button" className="pointer-events-none absolute right-2.5 top-2.5 flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium opacity-0 transition duration-150 hover:bg-black/5 group-hover/node:pointer-events-auto group-hover/node:opacity-100 dark:hover:bg-white/10" style={{ color: theme.node.text }} onClick={(event) => (event.stopPropagation(), onSetPrimary())}>
-                        <Star className="size-3.5" style={{ color: selectionBlue }} />
+                        <Star className="size-3.5" style={{ color: theme.selection.stroke }} />
                         {t("canvas.node.setPrimaryText")}
                     </button>
                 </>
@@ -732,14 +732,53 @@ function EmptyImageContent({ theme }: NodeContentRendererProps) {
 
 function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     const { t } = useTranslation();
-    if (!node.metadata?.content)
+    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const [playing, setPlaying] = useState(false);
+    const content = node.metadata?.content;
+    const posterKey = videoPosterKey(node.metadata);
+    const posterUrl = videoPosterUrlFor(posterKey);
+    const posterFailed = isVideoPosterFailed(posterKey);
+    // 内容换了（重新生成/换源）就回到封面态，新封面由下面的抽取 effect 补。
+    useEffect(() => {
+        setPlaying(false);
+    }, [content]);
+    useEffect(() => {
+        if (content && !posterUrl) requestVideoPoster(node.metadata);
+    }, [content, posterUrl, posterKey]);
+    if (!content)
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
                 <Video className="size-7 opacity-35" />
                 <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
             </div>
         );
-    return <video src={node.metadata.content} controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />;
+    // 点开后挂真播放器并维持该形态，不再退回封面（避免反复挂载丢播放进度）。
+    if (playing) return <video src={content} controls autoPlay className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />;
+    if (posterUrl)
+        return (
+            <div className="relative h-full w-full overflow-hidden rounded-[18px] bg-black">
+                <img src={posterUrl} alt={node.title} draggable={false} decoding="async" className="pointer-events-none block h-full w-full select-none object-contain" />
+                <VideoPlayButton theme={theme} label={t("canvas.node.playVideo")} onPlay={() => setPlaying(true)} />
+            </div>
+        );
+    // 跨源无 CORS 等拿不到封面的来源：降级为原生播放器（metadata 预加载），行为与改造前一致。
+    if (posterFailed) return <video src={content} controls preload="metadata" className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />;
+    // 封面还在抽取：先给可点的播放占位，点了直接进播放器，不必等封面。
+    return (
+        <div className="relative h-full w-full overflow-hidden rounded-[18px] bg-black">
+            <VideoPlayButton theme={theme} label={t("canvas.node.playVideo")} onPlay={() => setPlaying(true)} />
+        </div>
+    );
+}
+
+function VideoPlayButton({ theme, label, onPlay }: { theme: CanvasTheme; label: string; onPlay: () => void }) {
+    return (
+        <button type="button" aria-label={label} title={label} data-canvas-no-zoom className="absolute inset-0 z-10 grid w-full place-items-center" onClick={(event) => (event.stopPropagation(), onPlay())}>
+            <span className="grid size-14 place-items-center rounded-full border shadow-[0_6px_18px_rgba(15,23,42,.25)] backdrop-blur-md transition hover:scale-105" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}>
+                <Play className="ml-0.5 size-6" fill="currentColor" />
+            </span>
+        </button>
+    );
 }
 
 function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
@@ -760,6 +799,42 @@ function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
             <audio src={node.metadata.content} controls className="w-full" data-canvas-no-zoom />
         </div>
     );
+}
+
+// 节点面图片：加载失败不再只剩 alt 文本，进与生成槽位同语言的失败态（图标+文案+重试）。
+// 重试按 imageRetryPlan 走：有本地原图时从存储重新取 Blob 换新对象 URL，远程/直链则原地址重挂一次；再失败就停在失败态保留重试。
+// loading 策略维持现状：画布已有视口剔除，进视口才挂载，不再叠加 lazy；只补 decoding="async" 让解码不堵主线程。
+function LoadableImage({ src, storageKey, alt, className, onDragStart }: { src?: string; storageKey?: string; alt: string; className?: string; onDragStart?: (event: React.DragEvent) => void }) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const { t } = useTranslation();
+    const [failed, setFailed] = useState(false);
+    const [retrySource, setRetrySource] = useState<string>();
+    const [attempt, setAttempt] = useState(0);
+    useEffect(() => {
+        setFailed(false);
+        setRetrySource(undefined);
+        setAttempt(0);
+    }, [src, storageKey]);
+    const retry = useCallback(async () => {
+        if (imageRetryPlan(storageKey) === "blob") {
+            const blob = await getImageBlob(storageKey!).catch(() => null);
+            if (blob) setRetrySource(URL.createObjectURL(blob));
+        }
+        setAttempt((value) => value + 1);
+        setFailed(false);
+    }, [storageKey]);
+    if (failed)
+        return (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: theme.node.text }}>
+                <ImageOff className="size-7 opacity-35" />
+                <span className="text-xs leading-5">{t("canvas.node.imageLoadFailed")}</span>
+                <button type="button" className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => (event.stopPropagation(), void retry())}>
+                    <RefreshCw className="size-3.5" />
+                    {t("canvas.node.retry")}
+                </button>
+            </div>
+        );
+    return <img key={attempt} src={retrySource || src} alt={alt} draggable={false} decoding="async" onDragStart={onDragStart} onError={() => setFailed(true)} className={className} />;
 }
 
 function ImageContent({
@@ -816,10 +891,10 @@ function ImageContent({
                 : null}
             <div className="h-full w-full overflow-hidden rounded-3xl">
                 {primaryContent ? (
-                    <img
+                    <LoadableImage
                         src={primarySource}
+                        storageKey={primaryImage?.storageKey || node.metadata?.storageKey}
                         alt={node.title}
-                        draggable={false}
                         onDragStart={(event) => event.preventDefault()}
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
@@ -905,7 +980,7 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus image={image} />}
+            {image.content ? <LoadableImage src={source} storageKey={image.storageKey} alt={node.title} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus image={image} />}
             {image.content ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownload())}>
@@ -917,7 +992,7 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                         <span className="truncate">{t("canvas.node.createCopy")}</span>
                     </button>
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("canvas.node.setPrimary")} onClick={(event) => (event.stopPropagation(), onSetPrimary())}>
-                        <Star className="size-3 shrink-0" style={{ color: selectionBlue }} />
+                        <Star className="size-3 shrink-0" style={{ color: theme.selection.stroke }} />
                         <span className="truncate">{t("canvas.node.setPrimary")}</span>
                     </button>
                 </div>

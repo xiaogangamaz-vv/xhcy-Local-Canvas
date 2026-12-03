@@ -212,7 +212,7 @@ export function SubjectLibraryPanel({ onUseSubject, style }: SubjectLibraryPanel
 
             <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
                 {corrupt ? (
-                    <p className="rounded-md px-2 py-1.5 text-[11px] leading-relaxed" style={{ color: "#ef4444" }}>
+                    <p className="rounded-md px-2 py-1.5 text-[11px] leading-relaxed" style={{ color: theme.error.strong }}>
                         {t("subjects.corrupt")}
                     </p>
                 ) : null}
@@ -231,7 +231,7 @@ export function SubjectLibraryPanel({ onUseSubject, style }: SubjectLibraryPanel
                     </div>
                 ) : null}
                 {themeError ? (
-                    <p className="rounded-md px-2 py-1.5 text-[11px] leading-relaxed" style={{ color: "#ef4444" }}>
+                    <p className="rounded-md px-2 py-1.5 text-[11px] leading-relaxed" style={{ color: theme.error.strong }}>
                         {themeError}
                     </p>
                 ) : null}
@@ -367,7 +367,7 @@ export function SubjectLibraryPanel({ onUseSubject, style }: SubjectLibraryPanel
                                                 <button
                                                     type="button"
                                                     className={flatButton}
-                                                    style={confirmDeleteId === subject.id ? { color: "#ef4444" } : undefined}
+                                                    style={confirmDeleteId === subject.id ? { color: theme.error.strong } : undefined}
                                                     onClick={() => {
                                                         if (confirmDeleteId === subject.id) {
                                                             mutate(removeSubject(subjects, subject.id));

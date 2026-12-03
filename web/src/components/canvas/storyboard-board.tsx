@@ -9,7 +9,6 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
 
 // 与 storyboard-stage-panel 同口径：主题 token 里没有状态色，失败/缺失这类警示沿用该常量。
-const ERROR_COLOR = "#ef4444";
 
 type StoryboardBoardProps = {
     /** 当前画布的节点列表（页面本地状态，与 project.tsx 的 nodes 同源）。 */
@@ -103,7 +102,7 @@ export function StoryboardBoard({ nodes, onFocusNode, style }: StoryboardBoardPr
                     {summary.durationShots > 0 ? ` · ${t("storyboard.board.totalDuration", { seconds: summary.totalDurationSec })}` : ""}
                 </div>
                 {stateLine ? <div>{stateLine}</div> : null}
-                {summary.missingProductShots > 0 ? <div style={{ color: ERROR_COLOR }}>{t("storyboard.board.summaryMissing", { count: summary.missingProductShots })}</div> : null}
+                {summary.missingProductShots > 0 ? <div style={{ color: theme.error.strong }}>{t("storyboard.board.summaryMissing", { count: summary.missingProductShots })}</div> : null}
             </div>
 
             <div className="max-h-[min(560px,62vh)] overflow-y-auto" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
@@ -160,7 +159,7 @@ function StoryboardCard({ card, board, theme, onFocusNode }: { card: StoryboardC
                 <span className="min-w-0 flex-1 truncate" style={{ color: theme.node.muted }}>
                     {meta}
                 </span>
-                <span className="shrink-0" style={{ color: card.state === "failed" ? ERROR_COLOR : theme.node.muted }}>
+                <span className="shrink-0" style={{ color: card.state === "failed" ? theme.error.strong : theme.node.muted }}>
                     {t(`canvas.storyboardPanel.shotStates.${card.state}`)}
                 </span>
             </span>
@@ -175,7 +174,7 @@ function StoryboardCard({ card, board, theme, onFocusNode }: { card: StoryboardC
                 </span>
             ) : null}
             {card.imageMissing || card.videoMissing ? (
-                <span className="w-full text-[11px]" style={{ color: ERROR_COLOR }}>
+                <span className="w-full text-[11px]" style={{ color: theme.error.strong }}>
                     {t("storyboard.board.productMissing")}
                 </span>
             ) : null}

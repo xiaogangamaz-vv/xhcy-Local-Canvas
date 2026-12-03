@@ -1,6 +1,7 @@
 import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
+import { validateConnection } from "@/lib/canvas/canvas-node-geometry";
 import { getNodeSpec, isRegisteredNodeType } from "@/lib/canvas/node-registry";
 import type { SubjectKind, SubjectLockImage, SubjectProfile } from "@/lib/canvas/subject-library";
 import { readNodeStoryboardMirror } from "@/lib/canvas/storyboard-mirror";
@@ -233,20 +234,14 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 fail(index, op.type, "缺少连线端点");
                 return;
             }
-            if (op.fromNodeId === op.toNodeId) {
-                fail(index, op.type, "节点不能与自身相连");
+            // 连线准入与手动建线共用同一份真源（validateConnection），不在这里另写校验——
+            // 历史上这里自写的三项校验漏掉了目标分组、配置互连、kind 与成环，两条入口已经分叉过一次。
+            const validation = validateConnection(op.fromNodeId, op.toNodeId, nodes, connections);
+            if (!validation.ok) {
+                fail(index, op.type, validation.message);
                 return;
             }
-            const missing = [op.fromNodeId, op.toNodeId].filter((id) => !nodes.some((node) => node.id === id));
-            if (missing.length) {
-                fail(index, op.type, `节点不存在：${missing.join("、")}`);
-                return;
-            }
-            if (connections.some((conn) => conn.fromNodeId === op.fromNodeId && conn.toNodeId === op.toNodeId)) {
-                fail(index, op.type, "连线已存在，未重复创建");
-                return;
-            }
-            const connection = { id: op.id || nanoid(), fromNodeId: op.fromNodeId, toNodeId: op.toNodeId };
+            const connection = { id: op.id || nanoid(), fromNodeId: validation.fromNodeId, toNodeId: validation.toNodeId };
             connections = [...connections, connection];
             receipt.applied += 1;
             receipt.createdConnections.push(connection);
