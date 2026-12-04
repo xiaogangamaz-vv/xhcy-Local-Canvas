@@ -7,6 +7,8 @@ import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@/lib/medi
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
+import { proxyVideoRequest } from "./agent-media-proxy";
+import { isNetworkLayerFailure } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -260,6 +262,17 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
         if (!created.id) throw new Error(apiText("noVideoTaskId"));
         return { id: created.id, provider: "openai", model };
     } catch (error) {
+        // 直连死在网络层（跨域预检被拒、断网等）且本地 Agent 已连接时，回退 Agent 代理重发一次；
+        // 超时不回退——请求可能已送达并计费。代理带回的上游状态与原文按状态码处理，不再二次加工。
+        if (isNetworkLayerFailure(error)) {
+            const proxied = await proxyVideoRequest({ baseUrl: config.baseUrl, apiKey: config.apiKey, method: "POST", path: VIDEO_PATH, body }, options);
+            if (proxied) {
+                if (proxied.status < 200 || proxied.status >= 300) throw new Error(readApiErrorMessage(proxied.data) || apiText("videoTaskCreateFailed"));
+                const created = unwrapVideoResponse(proxied.data as ApiVideoResponse);
+                if (!created.id) throw new Error(apiText("noVideoTaskId"));
+                return { id: created.id, provider: "openai", model };
+            }
+        }
         throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
     }
 }
@@ -271,7 +284,7 @@ const VIDEO_FAILED_STATUS = new Set(["failed", "failure", "error", "cancelled", 
 
 async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
     try {
-        const video = unwrapVideoResponse((await axios.get<ApiVideoResponse>(aiApiUrl(config, videoTaskPath(task.id)), { headers: aiHeaders(config), signal: options?.signal })).data);
+        const video = unwrapVideoResponse(await fetchOpenAIVideoPayload(config, task, options));
         // 有些网关失败时直接把 error 放在响应里，不一定改 status；先认 error。
         const failure = readApiErrorMessage(video.error?.message);
         if (failure) return { status: "failed", error: failure };
@@ -279,17 +292,49 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         if (url) return { status: "completed", result: await videoResultFromUrl(url, options) };
         const status = String(video.status || "").trim().toLowerCase();
         if (VIDEO_COMPLETED_STATUS.has(status)) {
-            const content = await axios.get<Blob>(aiApiUrl(config, `${videoTaskPath(task.id)}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });
-            await assertVideoBlob(content.data);
-            return { status: "completed", result: { blob: content.data } };
+            return { status: "completed", result: { blob: await fetchOpenAIVideoContent(config, task, options) } };
         }
         if (VIDEO_FAILED_STATUS.has(status)) return { status: "failed", error: apiText("videoGenerationFailed") };
         return { status: "pending" };
     } catch (error) {
         // 404 在这一层标记：原始 axios 错误的 response.status 到这里还完整，再往外 readAxiosError 会把状态压成文案，
-        // 等待层就分不清「任务还没落库/已丢失」和普通瞬时错误了。
+        // 等待层就分不清「任务还没落库/已丢失」和普通瞬时错误了。代理回退里已标记好的同名错误原样透传。
+        if (isVideoTaskNotFound(error)) throw error;
         if (axios.isAxiosError(error) && error.response?.status === 404) throw videoTaskNotFound(readAxiosError(error, apiText("videoTaskQueryFailed")));
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
+    }
+}
+
+/**
+ * 取一次任务状态 payload：直连网络层失败时回退 Agent 代理（契约见 /agent/video/request）。
+ * 代理回 404 在这里就标记 VideoTaskNotFound（与直连 404 同口径）；代理未连接或传输失败时
+ * 抛回原直连错误，等待层的轮询容错照常计数，不在这里编造状态。
+ */
+async function fetchOpenAIVideoPayload(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<ApiVideoResponse> {
+    try {
+        return (await axios.get<ApiVideoResponse>(aiApiUrl(config, videoTaskPath(task.id)), { headers: aiHeaders(config), signal: options?.signal })).data;
+    } catch (error) {
+        if (!isNetworkLayerFailure(error)) throw error;
+        const proxied = await proxyVideoRequest({ baseUrl: config.baseUrl, apiKey: config.apiKey, method: "GET", path: videoTaskPath(task.id) }, options);
+        if (!proxied) throw error;
+        if (proxied.status === 404) throw videoTaskNotFound(readApiErrorMessage(proxied.data) || apiText("videoTaskQueryFailed"));
+        if (proxied.status < 200 || proxied.status >= 300) throw new Error(readApiErrorMessage(proxied.data) || apiText("videoTaskQueryFailed"));
+        return proxied.data as ApiVideoResponse;
+    }
+}
+
+/** 下载成片：与状态查询同一回退口径，代理二进制直回 Blob 后照常走 assertVideoBlob 校验。 */
+async function fetchOpenAIVideoContent(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<Blob> {
+    try {
+        const content = await axios.get<Blob>(aiApiUrl(config, `${videoTaskPath(task.id)}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });
+        await assertVideoBlob(content.data);
+        return content.data;
+    } catch (error) {
+        if (!isNetworkLayerFailure(error)) throw error;
+        const proxied = await proxyVideoRequest({ baseUrl: config.baseUrl, apiKey: config.apiKey, method: "GET", path: `${videoTaskPath(task.id)}/content`, binary: true }, options);
+        if (!proxied) throw error;
+        await assertVideoBlob(proxied);
+        return proxied;
     }
 }
 
@@ -298,7 +343,12 @@ async function cancelOpenAIVideoTask(config: AiConfig, taskId: string) {
     try {
         await axios.delete(aiApiUrl(config, videoTaskPath(taskId)), { headers: aiHeaders(config) });
     } catch {
-        // 上游不支持取消或已结束：忽略
+        // 直连失败（跨域拦截等）时经 Agent 代理再补一次；仍是尽力而为，全部吞掉。
+        try {
+            await proxyVideoRequest({ baseUrl: config.baseUrl, apiKey: config.apiKey, method: "DELETE", path: videoTaskPath(taskId) });
+        } catch {
+            // 上游不支持取消或已结束：忽略
+        }
     }
 }
 

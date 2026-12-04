@@ -1,0 +1,123 @@
+import i18n from "@/i18n";
+import { useAgentStore } from "@/stores/use-agent-store";
+import { AgentApiError, fetchAgentBinary, fetchAgentJson } from "./canvas-agent";
+
+const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
+
+type RequestOptions = { signal?: AbortSignal };
+
+// 代理音频/视频状态查询的整体超时：必须大于 agent 侧的上游超时，留出回程余量；
+// 视频成片下载可能很大，给到与生图代理同一量级（320 秒）。
+const AGENT_MEDIA_PROXY_TIMEOUT_MS = 140_000;
+const AGENT_VIDEO_BINARY_PROXY_TIMEOUT_MS = 320_000;
+
+/** 与 image.ts 同一实现：组合「整体超时 + 调用方取消」的 AbortSignal；cleanup 必须在请求结束后调用。 */
+function withTimeoutSignal(timeoutMs: number, outer?: AbortSignal) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), timeoutMs);
+    const onOuterAbort = () => controller.abort(outer?.reason);
+    if (outer) {
+        if (outer.aborted) controller.abort(outer.reason);
+        else outer.addEventListener("abort", onOuterAbort, { once: true });
+    }
+    return {
+        signal: controller.signal,
+        cleanup: () => {
+            clearTimeout(timer);
+            outer?.removeEventListener("abort", onOuterAbort);
+        },
+    };
+}
+
+/** 与「选择模型」弹窗同一口径：本地 Agent 在 store 里有 url + token 才算已连接（与 image.ts 的回退共用同一连接来源）。 */
+function resolveConnectedAgent() {
+    const agent = useAgentStore.getState();
+    const endpoint = agent.url.trim().replace(/\/$/, "");
+    const token = agent.token.trim();
+    return endpoint && token ? { endpoint, token } : null;
+}
+
+export type AgentAudioSpeechParams = {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    input: string;
+    voice: string;
+    responseFormat: string;
+    speed: number;
+    instructions?: string;
+};
+
+/**
+ * 经本地 Agent 代理语音合成（契约见 /agent/audio/speech）：Agent 未连接返回 null；
+ * 代理失败把服务端原文直抛（AgentApiError 的 message 即服务端 error 原文）。
+ */
+export async function tryAgentAudioSpeech(params: AgentAudioSpeechParams, options?: RequestOptions): Promise<Blob | null> {
+    const agent = resolveConnectedAgent();
+    if (!agent) return null;
+    const { signal, cleanup } = withTimeoutSignal(AGENT_MEDIA_PROXY_TIMEOUT_MS, options?.signal);
+    try {
+        const { blob, contentType } = await fetchAgentBinary(agent.endpoint, agent.token, "/agent/audio/speech", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(params),
+            signal,
+        });
+        return contentType ? new Blob([blob], { type: contentType }) : blob;
+    } catch (error) {
+        if (error instanceof AgentApiError) throw new Error(error.message);
+        if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(apiText("audioProxyTimeout"));
+        if (error instanceof DOMException && error.name === "AbortError") throw new Error(apiText("requestCanceled"));
+        throw error;
+    } finally {
+        cleanup();
+    }
+}
+
+export type AgentVideoRequestParams = {
+    baseUrl: string;
+    apiKey: string;
+    method: string;
+    path: string;
+    body?: unknown;
+    binary?: boolean;
+};
+
+type AgentVideoProxyEnvelope = { ok?: boolean; status?: number; data?: unknown; error?: string };
+
+export function proxyVideoRequest(params: AgentVideoRequestParams & { binary: true }, options?: RequestOptions): Promise<Blob | null>;
+export function proxyVideoRequest(params: AgentVideoRequestParams, options?: RequestOptions): Promise<{ status: number; data: unknown } | null>;
+/**
+ * 经本地 Agent 转发一次视频接口请求（契约见 /agent/video/request）：Agent 未连接返回 null。
+ * binary=false 回 JSON 信封，解出上游的 {status, data}（上游业务错误也照此返回，由调用方按状态码处理）；
+ * binary=true 成功回二进制 Blob。代理自身拒绝（AgentApiError）抛原文；连不上 Agent、超时等
+ * 传输层失败返回 null，调用方据此沿用原直连错误或轮询容错，不在这里编造文案。
+ */
+export async function proxyVideoRequest(params: AgentVideoRequestParams, options?: RequestOptions): Promise<{ status: number; data: unknown } | Blob | null> {
+    const agent = resolveConnectedAgent();
+    if (!agent) return null;
+    const { signal, cleanup } = withTimeoutSignal(params.binary ? AGENT_VIDEO_BINARY_PROXY_TIMEOUT_MS : AGENT_MEDIA_PROXY_TIMEOUT_MS, options?.signal);
+    try {
+        const init: RequestInit = {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(params),
+            signal,
+        };
+        if (params.binary) {
+            const { blob, contentType } = await fetchAgentBinary(agent.endpoint, agent.token, "/agent/video/request", init);
+            return contentType ? new Blob([blob], { type: contentType }) : blob;
+        }
+        const data = await fetchAgentJson<AgentVideoProxyEnvelope>(agent.endpoint, agent.token, "/agent/video/request", init);
+        if (data.ok === false) throw new Error(data.error || apiText("requestFailed"));
+        return { status: data.status ?? 200, data: data.data };
+    } catch (error) {
+        if (error instanceof AgentApiError) throw new Error(error.message);
+        if (error instanceof DOMException && error.name === "AbortError") throw error;
+        // fetch 连不上 Agent 是 TypeError，整体超时是 TimeoutError：都按传输层失败回 null。
+        if (error instanceof TypeError || error instanceof DOMException) return null;
+        throw error;
+    } finally {
+        cleanup();
+    }
+}

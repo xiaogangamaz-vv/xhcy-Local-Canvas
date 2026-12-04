@@ -245,6 +245,17 @@ export async function fetchAgentJson<T>(endpoint: string, token: string, path: s
     return data;
 }
 
+/** 二进制版的 Agent 请求：成功返回 blob 与 content-type；失败按 JSON 错误体抛 AgentApiError（与 fetchAgentJson 同口径）。 */
+export async function fetchAgentBinary(endpoint: string, token: string, path: string, init?: RequestInit) {
+    const url = `${endpoint}${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+    const res = await fetch(url, init);
+    if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string; msg?: string };
+        throw new AgentApiError(res.status, data);
+    }
+    return { blob: await res.blob(), contentType: res.headers.get("content-type") || "" };
+}
+
 export async function discoverAgentConfig(endpoint: string) {
     try {
         const res = await fetch(`${endpoint}/config`);

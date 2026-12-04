@@ -4,6 +4,8 @@ import i18n from "@/i18n";
 import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
+import { tryAgentAudioSpeech } from "./agent-media-proxy";
+import { isNetworkLayerFailure } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
 
 type RequestOptions = { signal?: AbortSignal };
@@ -62,6 +64,27 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
         await assertAudioBlob(response.data);
         return response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: audioMimeType(format) });
     } catch (error) {
+        // 直连死在网络层（跨域预检被拒、断网等）且本地 Agent 已连接时，回退 Agent 代理重发一次；
+        // 超时不回退——请求可能已送达并计费。代理的错误原文直接抛，不再过 readAxiosError 压成泛化文案。
+        if (isNetworkLayerFailure(error)) {
+            const proxied = await tryAgentAudioSpeech(
+                {
+                    baseUrl: requestConfig.baseUrl,
+                    apiKey: requestConfig.apiKey,
+                    model,
+                    input: prompt,
+                    voice: normalizeAudioVoiceValue(config.audioVoice),
+                    responseFormat: format,
+                    speed: Number(normalizeAudioSpeedValue(config.audioSpeed)),
+                    ...(instructions ? { instructions } : {}),
+                },
+                options,
+            );
+            if (proxied) {
+                await assertAudioBlob(proxied);
+                return proxied.type.startsWith("audio/") ? proxied : new Blob([proxied], { type: audioMimeType(format) });
+            }
+        }
         throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
     }
 }

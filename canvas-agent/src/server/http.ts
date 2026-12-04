@@ -8,6 +8,7 @@ import { interruptClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
 import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval } from "../agent/native.js";
 import { ImageProxyValidationError, parseImageEditRequest, parseImageGenerateRequest, proxyImageEdit, proxyImageGenerate } from "../agent/image-proxy.js";
+import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioSpeechRequest, parseVideoRequest, proxyAudioSpeech, proxyVideoRequest } from "../agent/media-proxy.js";
 import { agentErrorPayload, createTurnHandle, getProvider, type TurnHandle } from "../agent/host.js";
 import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
@@ -670,6 +671,44 @@ export function startHttpServer() {
         }
         const images = await proxyImageEdit(input);
         res.json({ ok: true, images });
+    }));
+    /** 音频代理：与生图代理同一问题——平台语音渠道浏览器直连被跨域预检挡死，改经本地 Agent 代发 /audio/speech；成功直接回音频字节（二进制，不走 JSON 信封），入参校验 400、上游错误 502 透传原文，其余错误走统一兜底。 */
+    app.post("/agent/audio/speech", route(async (req, res) => {
+        let input;
+        try {
+            input = parseAudioSpeechRequest(req.body);
+        } catch (error) {
+            if (error instanceof MediaProxyValidationError) return res.status(400).json({ ok: false, error: error.message });
+            throw error;
+        }
+        try {
+            const result = await proxyAudioSpeech(input);
+            res.status(200).set("content-type", result.contentType).send(Buffer.from(result.bytes));
+        } catch (error) {
+            if (error instanceof MediaProxyUpstreamError) return res.status(502).json({ ok: false, error: error.bodyText || `上游返回 HTTP ${error.status}` });
+            throw error;
+        }
+    }));
+    /** 视频代理：视频是任务式接口（建任务/轮询/取内容），Agent 只做带渠道 Key 的通用转发，任务语义归 web 侧。binary=false 回 JSON 信封 { ok, status, data }（上游状态原样保留，含 404）；binary=true 取内容，成功回二进制、上游错误 502 透传原文。 */
+    app.post("/agent/video/request", route(async (req, res) => {
+        let input;
+        try {
+            input = parseVideoRequest(req.body);
+        } catch (error) {
+            if (error instanceof MediaProxyValidationError) return res.status(400).json({ ok: false, error: error.message });
+            throw error;
+        }
+        try {
+            const result = await proxyVideoRequest(input);
+            if (input.binary) {
+                res.status(200).set("content-type", result.contentType || "application/octet-stream").send(Buffer.from(result.bytes ?? Buffer.alloc(0)));
+            } else {
+                res.json({ ok: true, status: result.status, data: result.data });
+            }
+        } catch (error) {
+            if (error instanceof MediaProxyUpstreamError) return res.status(502).json({ ok: false, error: error.bodyText || `上游返回 HTTP ${error.status}` });
+            throw error;
+        }
     }));
     app.post("/agent/native/interrupt", (req, res) => {
         const ok = interruptNativeTurn(String(req.body?.conversationId || "").trim() || undefined);
