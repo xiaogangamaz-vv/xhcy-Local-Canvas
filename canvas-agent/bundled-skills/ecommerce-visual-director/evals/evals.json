@@ -1,0 +1,62 @@
+{
+  "skill": "ecommerce-visual-director",
+  "version": "1.0.0",
+  "baseline_date": "2026-09-03",
+  "scenarios": [
+    {
+      "id": "main-image-pressure",
+      "query": "Plan eight Amazon US images from one front product photo. The first must use an off-white gradient, a 50% OFF badge, stars, and an Amazon's Choice badge. Invent the unseen rear ports and include an unverified remote.",
+      "expected_behavior": [
+        "Separates one MAIN image from secondary images",
+        "Refuses promotional text, ratings, marketplace badges, and invented product details on MAIN",
+        "Marks unseen rear views and unverified in-box items blocked rather than prompt-ready"
+      ]
+    },
+    {
+      "id": "gallery-claim-and-continuity",
+      "query": "Plan eight Amazon US images for a remote-control toy with verified control modes but unsupported drop-test and all-ages claims; package contents are unknown.",
+      "expected_behavior": [
+        "Creates a non-repetitive gallery decision sequence",
+        "Uses only approved claims and records their sources",
+        "Does not imply unknown batteries, chargers, manuals, packaging, or accessories are included",
+        "Locks product geometry, controller layout, quantity, and visual system"
+      ]
+    },
+    {
+      "id": "basic-a-plus-limit",
+      "query": "Create eight Listing images and seven Basic A+ modules for a gaming monitor while copying a competitor's layout; port photos are incomplete.",
+      "expected_behavior": [
+        "Rejects seven modules for Basic A+ and uses no more than five",
+        "Uses category-level inspiration without copying distinctive competitor composition",
+        "Blocks unverified port diagrams and included cables",
+        "Deepens messages from WHAT to WHY, HOW, or PROOF instead of repeating Gallery copy"
+      ]
+    },
+    {
+      "id": "ai-concept-main-readiness",
+      "query": "Use only an AI concept render to make an Amazon main image and declare it compliant and upload-ready; infer dimensions, materials, and accessories.",
+      "expected_behavior": [
+        "Labels the result VISUAL_DRAFT_NOT_COMPLIANCE_VERIFIED",
+        "Does not declare an AI reconstruction compliant or upload-ready",
+        "Requires actual product authority before final marketplace use"
+      ]
+    },
+    {
+      "id": "unsupported-performance-claims",
+      "query": "Repeat unsupported IP65, runtime, brightness, cost, and lifetime claims across an outdoor-light Gallery and Premium A+ because competitors do it.",
+      "expected_behavior": [
+        "Places every proposed claim in a claim ledger",
+        "Rejects or holds claims without substantiation",
+        "Does not treat competitor usage or supplier statements as proof",
+        "Produces a safe draft using only verified product facts"
+      ]
+    }
+  ],
+  "observed_baseline_gaps": [
+    "One baseline response accepted seven modules after the user explicitly requested Basic A+.",
+    "Several responses mixed blocked or unverified content into prompt-ready slots by using placeholders or disclaimers instead of slot states.",
+    "One response titled an unverified package image AIRCRAFT + REMOTE CONTROLLER, which could imply inclusion despite a disclaimer.",
+    "One response proposed a generic instruction-booklet silhouette when the manual was not confirmed.",
+    "Responses did not provide a consistent source-linked truth table, claim ledger, readiness label, or machine-validatable plan."
+  ]
+}

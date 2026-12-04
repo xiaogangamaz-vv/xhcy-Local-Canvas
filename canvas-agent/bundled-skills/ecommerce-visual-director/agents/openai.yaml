@@ -1,0 +1,6 @@
+interface:
+  display_name: "Ecommerce Visual Director — Amazon"
+  short_description: "Plan truthful Amazon Gallery and A+ visuals"
+  default_prompt: "Use $ecommerce-visual-director to plan a source-backed Amazon Gallery and A+ visual system for this product."
+policy:
+  allow_implicit_invocation: true
