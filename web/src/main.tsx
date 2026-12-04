@@ -2,6 +2,9 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import "antd/dist/reset.css";
 import "streamdown/styles.css";
+import "@fontsource/noto-sans-sc/400.css";
+import "@fontsource/noto-sans-sc/500.css";
+import "@fontsource/noto-sans-sc/700.css";
 import "./styles/globals.css";
 import { RouterProvider } from "react-router-dom";
 
@@ -18,8 +21,6 @@ initAnalytics();
 document.title = APP_NAME;
 const descriptionMeta = document.querySelector('meta[name="description"]');
 if (descriptionMeta) descriptionMeta.setAttribute("content", APP_DESCRIPTION);
-
-document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
 createRoot(document.getElementById("root")!).render(
     <React.StrictMode>

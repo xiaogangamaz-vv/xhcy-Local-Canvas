@@ -35,6 +35,8 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
         algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
         cssVar: { key: dark ? "xhcy-canvas-dark" : "xhcy-canvas-light" },
         token: {
+            // 与 globals.css 的全局字体栈同一口径：思源黑体 SC（本机 local）→ 随包分发的 Noto Sans SC（同一字型设计），均为 SIL OFL 1.1。
+            fontFamily: '"Source Han Sans SC", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif',
             colorPrimary: color.primary,
             colorInfo: color.primary,
             colorLink: color.primary,
