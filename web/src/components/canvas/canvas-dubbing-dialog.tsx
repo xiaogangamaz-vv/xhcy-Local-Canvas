@@ -12,16 +12,20 @@ import { NODE_STATUS_ERROR } from "@/lib/canvas/canvas-generation-helpers";
 import {
     buildDubbingNodeSpecs,
     dubbingSourceText,
+    registerDubbingTaskController,
     runDubbingSegments,
     splitTextSegments,
     storyboardDubbingSegments,
+    unregisterDubbingTaskController,
     type DubbingSegment,
     type DubbingSegmentStatus,
 } from "@/lib/canvas/dubbing";
+import { acquireGenerationSlot, releaseGenerationSlot } from "@/lib/canvas/generation-scheduler";
 import { readNodeStoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import type { VoicePreset } from "@/lib/canvas/voice-library";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { useAgentStore } from "@/stores/use-agent-store";
+import { isGenerationTaskTerminal, useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
@@ -136,40 +140,79 @@ export function CanvasDubbingDialog({ node, open, onClose }: CanvasDubbingDialog
         });
 
         const specs = buildDubbingNodeSpecs(node, selectedSegments, nanoid, provenance);
-        const result = await runDubbingSegments(selectedSegments, specs, {
-            createNode: async (spec) => {
-                const snapshot = applyOps([{ type: "add_node", id: spec.id, nodeType: CanvasNodeType.Audio, title: spec.title, position: spec.position, width: spec.width, height: spec.height, metadata: spec.metadata }]);
-                return Boolean(snapshot.receipt) && !snapshot.receipt?.failed.length;
-            },
-            connectNode: async (nodeId) => {
-                // 连线尽力而为：kind 准入不收的组合（如音频→音频）回执失败也无妨，节点已落盘。
-                applyOps([{ type: "connect_nodes", fromNodeId: node.id, toNodeId: nodeId }]);
-            },
-            generate: async (text, signal) => storeGeneratedAudio(await requestAudioGeneration(runConfig, text, { signal }), runConfig.audioFormat),
-            completeNode: async (nodeId, audio) => {
-                applyOps([{ type: "update_node", id: nodeId, metadata: { ...audioMetadata(audio), ...buildAudioGenerationMetadata(runConfig) } }]);
-            },
-            failNode: async (nodeId, error) => {
-                applyOps([{ type: "update_node", id: nodeId, metadata: { status: NODE_STATUS_ERROR, errorDetails: error } }]);
-            },
-            removeNode: async (nodeId) => {
-                applyOps([{ type: "delete_node", id: nodeId }]);
-            },
-            onSegmentStatus: (index, status, error) => {
-                const segment = selectedSegments[index];
-                if (!segment) return;
-                setSegmentStates((current) => ({ ...current, [segment.key]: { status, error } }));
-            },
-        }, controller.signal);
 
-        if (result.createdNodeIds.length) applyOps([{ type: "select_nodes", ids: result.createdNodeIds }]);
-        setSummary(
-            result.cancelled
-                ? t("canvas.dubbing.cancelledSummary", { ok: result.succeeded })
-                : t("canvas.dubbing.doneSummary", { ok: result.succeeded, fail: result.failed.length }),
-        );
-        setRunning(false);
-        abortRef.current = null;
+        // B3 收编：整批一条任务记录（source="dubbing"），整批占一个调度槽——调度器按记录
+        // 状态放行，同一条记录二次 acquire 会被拒，所以段间不释放、整批结束才 release。
+        // 任务中心取消经注册表转发到本 controller（排队中则先由调度器结清排队记录）。
+        // 终态口径与工作台批次一致：有成功记 succeeded + 成败计数，全败记 failed + 首条
+        // 失败原文；失败原文同时已落在各失败节点的 errorDetails 上，不静默。
+        const task = useGenerationTaskStore.getState().startTask({ source: "dubbing", kind: "audio", nodeId: node.id, model: runConfig.model, promptSummary: selectedSegments[0]?.text, status: "queued" });
+        registerDubbingTaskController(task.id, controller);
+        let progressSucceeded = 0;
+        let progressFailed = 0;
+        try {
+            try {
+                await acquireGenerationSlot(task.id, controller.signal);
+            } catch {
+                // 排队期间被取消：任务中心取消已由调度器把记录结清为 cancelled，不覆盖该状态；
+                // 对话框内点停止时记录还停在 queued，由这里结清。
+                const current = useGenerationTaskStore.getState().tasks.find((item) => item.id === task.id);
+                if (current && !isGenerationTaskTerminal(current.status)) useGenerationTaskStore.getState().finishTask(task.id, { status: "cancelled" });
+                setSummary(t("canvas.dubbing.cancelledSummary", { ok: 0 }));
+                return;
+            }
+            const result = await runDubbingSegments(selectedSegments, specs, {
+                createNode: async (spec) => {
+                    const snapshot = applyOps([{ type: "add_node", id: spec.id, nodeType: CanvasNodeType.Audio, title: spec.title, position: spec.position, width: spec.width, height: spec.height, metadata: spec.metadata }]);
+                    return Boolean(snapshot.receipt) && !snapshot.receipt?.failed.length;
+                },
+                connectNode: async (nodeId) => {
+                    // 连线尽力而为：kind 准入不收的组合（如音频→音频）回执失败也无妨，节点已落盘。
+                    applyOps([{ type: "connect_nodes", fromNodeId: node.id, toNodeId: nodeId }]);
+                },
+                generate: async (text, signal) => storeGeneratedAudio(await requestAudioGeneration(runConfig, text, { signal }), runConfig.audioFormat),
+                completeNode: async (nodeId, audio) => {
+                    applyOps([{ type: "update_node", id: nodeId, metadata: { ...audioMetadata(audio), ...buildAudioGenerationMetadata(runConfig) } }]);
+                },
+                failNode: async (nodeId, error) => {
+                    applyOps([{ type: "update_node", id: nodeId, metadata: { status: NODE_STATUS_ERROR, errorDetails: error } }]);
+                },
+                removeNode: async (nodeId) => {
+                    applyOps([{ type: "delete_node", id: nodeId }]);
+                },
+                onSegmentStatus: (index, status, error) => {
+                    const segment = selectedSegments[index];
+                    if (!segment) return;
+                    setSegmentStates((current) => ({ ...current, [segment.key]: { status, error } }));
+                    if (status === "succeeded" || status === "failed") {
+                        if (status === "succeeded") progressSucceeded += 1;
+                        else progressFailed += 1;
+                        useGenerationTaskStore.getState().upsertTask({ id: task.id, successCount: progressSucceeded, failCount: progressFailed });
+                    }
+                },
+            }, controller.signal);
+
+            if (result.createdNodeIds.length) applyOps([{ type: "select_nodes", ids: result.createdNodeIds }]);
+            setSummary(
+                result.cancelled
+                    ? t("canvas.dubbing.cancelledSummary", { ok: result.succeeded })
+                    : t("canvas.dubbing.doneSummary", { ok: result.succeeded, fail: result.failed.length }),
+            );
+            const failPatch = result.failed.length ? { failCount: result.failed.length, error: result.failed[0].error } : { failCount: 0 };
+            if (result.cancelled) useGenerationTaskStore.getState().finishTask(task.id, { status: "cancelled", successCount: result.succeeded, ...failPatch });
+            else if (result.succeeded === 0 && result.failed.length) useGenerationTaskStore.getState().finishTask(task.id, { status: "failed", successCount: 0, ...failPatch });
+            else useGenerationTaskStore.getState().finishTask(task.id, { status: "succeeded", successCount: result.succeeded, ...failPatch });
+        } catch (error) {
+            // 编排层预期外的异常也不静默：原文进任务记录，对话框给出失败汇总。
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            useGenerationTaskStore.getState().finishTask(task.id, { status: "failed", error: errorMessage, successCount: progressSucceeded, failCount: progressFailed });
+            setSummary(t("canvas.dubbing.doneSummary", { ok: progressSucceeded, fail: progressFailed }));
+        } finally {
+            releaseGenerationSlot(task.id);
+            unregisterDubbingTaskController(task.id);
+            setRunning(false);
+            abortRef.current = null;
+        }
     };
 
     return (

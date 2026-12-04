@@ -100,6 +100,30 @@ export function buildDubbingNodeSpecs(
 
 export type DubbingSegmentStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 
+// —— 配音任务取消注册表（B3 收编任务中心）——
+// 一次配音整批在任务 store 里是一条 source="dubbing" 的记录，但运行本体（AbortController）
+// 由配音对话框持有，任务中心无从直接触达。对话框开跑时按任务 id 登记 controller，任务中心
+// 取消配音任务时经 cancelDubbingTask 转发 abort；运行中取消与排队取消（调度器
+// cancelQueuedGeneration 负责结清排队记录）共同覆盖整批生命周期。配音不提供任务中心重试——
+// 重跑要在对话框里重新选句开跑，所以这里只有取消、没有 retry 登记面。
+const dubbingTaskControllers = new Map<string, AbortController>();
+
+export function registerDubbingTaskController(taskId: string, controller: AbortController) {
+    dubbingTaskControllers.set(taskId, controller);
+}
+
+export function unregisterDubbingTaskController(taskId: string) {
+    dubbingTaskControllers.delete(taskId);
+}
+
+/** 转发取消到配音对话框的 AbortController；返回 false 表示该任务没有在跑的配音运行（如已结束或已注销）。 */
+export function cancelDubbingTask(taskId: string): boolean {
+    const controller = dubbingTaskControllers.get(taskId);
+    if (!controller) return false;
+    controller.abort();
+    return true;
+}
+
 export type DubbingRunDeps = {
     /** 建占位音频节点（loading 态）；返回 false 表示建节点被拒（整句按失败计，继续下一句）。 */
     createNode: (spec: DubbingNodeSpec) => Promise<boolean>;

@@ -10,7 +10,7 @@ import { useConfigStore } from "@/stores/use-config-store";
 // The task center overlay and the Agent's generation_get_status tool both read from this store.
 // Records are newest-first; only the most recent MAX_TASKS entries are kept.
 
-export type GenerationTaskSource = "canvas" | "image-workbench" | "video-workbench" | "agent";
+export type GenerationTaskSource = "canvas" | "image-workbench" | "video-workbench" | "agent" | "dubbing";
 export type GenerationTaskKind = "text" | "image" | "video" | "audio";
 export type GenerationTaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "submission_unknown";
 

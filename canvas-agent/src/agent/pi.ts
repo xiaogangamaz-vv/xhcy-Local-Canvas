@@ -8,6 +8,7 @@ import { AGENT_PROMPT, CONFIG_DIR, loadConfig } from "../config.js";
 import { postCanvasAgentTool } from "../server/mcp.js";
 import { errorMessage } from "../utils/value.js";
 import { agentErrorPayload, type AgentErrorCode, type AgentProvider, type AgentProviderStatus, type TurnHandle, type TurnRequest, type TurnResult, type TurnUsage } from "./host.js";
+import { buildProjectMemoryInjection, getDefaultProjectMemoryStore, type ProjectMemoryStore } from "./project-memory.js";
 import type { AgentAttachment, AgentEmit } from "./types.js";
 
 /**
@@ -22,7 +23,9 @@ import type { AgentAttachment, AgentEmit } from "./types.js";
  * execute 直接调 MCP 服务端同款的 postCanvasAgentTool（同一条 HTTP 转发 → 面板执行路径，与
  * Claude/Codex 经 MCP 子进程最终落到的执行口径完全一致，第一方 internal 档位全量工具）。
  * 通用指令：走 Pi 的正式通道 DefaultResourceLoader.appendSystemPrompt 追加 AGENT_PROMPT，
- * 不替换 Pi 自带系统提示词。
+ * 不替换 Pi 自带系统提示词。项目记忆（F4 对齐 B4-a）同样走这条通道：本轮带 projectId 且该项目
+ * 有有效条目时，把共享 helper buildProjectMemoryInjection 编译出的同一份注入段作为第二段追加
+ * （与 native/codex/claude 同源同口径，含注入上限）；无 projectId 或无条目时只追加 AGENT_PROMPT。
  *
  * 许可证如实标注：该包 package.json 声明 MIT，但包内未附 LICENSE 文件（spike 已核实）；
  * 这一状态写进 probe 的 detail 供诊断界面展示，不阻断使用。
@@ -106,6 +109,8 @@ export type PiDeps = {
     nodeVersion: () => string;
     callTool: (name: ToolName, input: unknown) => Promise<unknown>;
     sessionsDir: () => string;
+    /** 项目记忆存储（测试注入临时目录的 store；不给时走默认配置目录 store，与 native 的 deps 口径一致）。 */
+    projectMemoryStore?: ProjectMemoryStore;
 };
 
 let cachedModule: Promise<PiModule> | null = null;
@@ -268,7 +273,10 @@ export function createPiProvider(deps: PiDeps = defaultDeps): AgentProvider {
         try {
             fs.mkdirSync(deps.sessionsDir(), { recursive: true });
             const sessionManager = turn.resumeToken ? pi.SessionManager.open(turn.resumeToken) : pi.SessionManager.create(cwd, deps.sessionsDir());
-            const loader = new pi.DefaultResourceLoader({ cwd, agentDir, appendSystemPrompt: [AGENT_PROMPT] });
+            // F4 项目记忆注入（B4-a）：复用共享 helper，与 native/codex/claude 注入的是同一份内容；
+            // 记忆段作为 appendSystemPrompt 的第二段追加在 AGENT_PROMPT 之后，无记忆时数组与此前逐字一致。
+            const memorySection = turn.projectId ? buildProjectMemoryInjection(deps.projectMemoryStore ?? getDefaultProjectMemoryStore(), turn.projectId) : null;
+            const loader = new pi.DefaultResourceLoader({ cwd, agentDir, appendSystemPrompt: memorySection ? [AGENT_PROMPT, memorySection] : [AGENT_PROMPT] });
             await loader.reload();
             const created = await pi.createAgentSession({
                 cwd,
@@ -366,8 +374,8 @@ export function createPiProvider(deps: PiDeps = defaultDeps): AgentProvider {
         probe,
         // 会话由 Pi 的 SessionManager 落盘续接（stateful）；工具走画布工具桥（与 MCP 同一条执行路径）；
         // 附件只收图片（prompt 的 images 入参）；上下文上限随所选模型变化，运行时不固定。
-        // F4 上下文能力：截图回读是面板侧随附件下发（attachments=true 即可）；项目记忆注入与附件预落未接入，如实报不支持。
-        capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } }),
+        // F4 上下文能力：截图回读是面板侧随附件下发（attachments=true 即可）；项目记忆已接入（B4-a，appendSystemPrompt 追加共享注入段）；附件预落未接入，如实报不支持。
+        capabilities: () => ({ stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: true, screenshot: true, attachmentPreland: false } }),
         listModels: async () => {
             const prepared = await prepare();
             if ("error" in prepared) return [];

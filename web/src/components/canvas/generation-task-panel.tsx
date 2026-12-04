@@ -3,9 +3,10 @@ import { AudioLines, ChevronUp, Crosshair, FileText, Image as ImageIcon, ListTod
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
+import { cancelDubbingTask } from "@/lib/canvas/dubbing";
 import { getGenerationControls } from "@/lib/canvas/generation-controls";
 import { mergeGenerationHistory, readWorkbenchHistoryEntries, type UnifiedGenerationHistoryEntry, type WorkbenchHistoryEntry } from "@/lib/canvas/generation-history";
-import { getGenerationQueuePosition } from "@/lib/canvas/generation-scheduler";
+import { cancelQueuedGeneration, getGenerationQueuePosition } from "@/lib/canvas/generation-scheduler";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { isGenerationTaskTerminal, useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -182,7 +183,8 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
     const KindIcon = KIND_ICONS[task.kind];
     const title = task.promptSummary || task.model || t(`canvas.nodeTypes.${task.kind}`);
     const isActive = task.status === "queued" || task.status === "running";
-    const canRetry = (task.status === "failed" || task.status === "cancelled") && Boolean(controls);
+    // 配音任务不提供重试：运行本体在配音对话框里，重跑要在对话框内重新选句开跑。
+    const canRetry = (task.status === "failed" || task.status === "cancelled") && Boolean(controls) && task.source !== "dubbing";
     // Tasks waiting on the generation scheduler show their 1-based queue position; records that
     // are only labelled "queued" (e.g. an unconsumed workbench command) have no position.
     const queuePosition = task.status === "queued" ? getGenerationQueuePosition(task.id) : 0;
@@ -215,6 +217,8 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                         {task.status === "failed" ? t("canvas.generationTask.statusFailed") : null}
                         {task.status === "cancelled" ? t("canvas.generationTask.statusCancelled") : null}
                         {task.source === "agent" ? ` · ${t("canvas.generationTask.sourceAgent")}` : null}
+                        {task.source === "dubbing" ? ` · ${t("canvas.generationTask.sourceDubbing")}` : null}
+                        {task.successCount !== undefined || task.failCount !== undefined ? ` · ${t("canvas.generationTask.statusSucceeded")} ${task.successCount ?? 0} / ${t("canvas.generationTask.statusFailed")} ${task.failCount ?? 0}` : null}
                         {projectName ? ` · ${projectName}` : null}
                     </div>
                 )}
@@ -231,8 +235,22 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                         {t("canvas.generationTask.locate")}
                     </button>
                 ) : null}
-                {isActive && controls ? (
-                    <button type="button" className={actionButtonClass} style={{ color: theme.toolbar.item }} onClick={() => controls.cancel(task.id)} aria-label={t("canvas.generationTask.cancel")}>
+                {isActive && (controls || task.source === "dubbing") ? (
+                    <button
+                        type="button"
+                        className={actionButtonClass}
+                        style={{ color: theme.toolbar.item }}
+                        onClick={() => {
+                            if (task.source === "dubbing") {
+                                // 配音取消：排队中先由调度器结清排队记录，运行中再转发到对话框的 AbortController。
+                                cancelQueuedGeneration(task.id);
+                                cancelDubbingTask(task.id);
+                            } else {
+                                controls?.cancel(task.id);
+                            }
+                        }}
+                        aria-label={t("canvas.generationTask.cancel")}
+                    >
                         <X className="size-3.5" />
                         {t("canvas.generationTask.cancel")}
                     </button>

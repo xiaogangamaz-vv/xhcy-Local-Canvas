@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { AGENT_PROMPT } from "../config.js";
 import { createTurnHandle, getProvider, listProviders, type TurnResult } from "./host.js";
 import { classifyPiError, createPiProvider, nodeVersionSatisfies, piPromptImages, piProvider, type PiDeps } from "./pi.js";
+import { buildProjectMemoryInjection, ProjectMemoryStore } from "./project-memory.js";
 import "./providers.js";
 import type { AgentEmit } from "./types.js";
 
@@ -221,6 +225,45 @@ test("send：一轮完整回合——事件归一、工具桥落到 callTool、A
     assert.deepEqual(done?.payload, { agent: "pi", code: 0 });
 });
 
+test("send：带 projectId 且项目有记忆条目时，共享注入段作为 appendSystemPrompt 第二段追加（B4-a）", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-project-memory-"));
+    try {
+        const store = new ProjectMemoryStore(dir);
+        store.upsert("proj-pi", "卖点库", "卖点一：静音 22dB");
+        const expected = buildProjectMemoryInjection(store, "proj-pi");
+        assert.ok(expected, "造数后共享 helper 应产出注入段");
+        const { deps, record } = fakePiDeps({ hooks: { onPrompt: async () => {} }, projectMemoryStore: store });
+        const provider = createPiProvider(deps);
+        const { emit } = collectEvents();
+        const result = await provider.send({ conversationId: "conv-pm-1", userText: "继续", projectId: "proj-pi" }, emit, createTurnHandle());
+        assert.equal(result.error, "");
+        assert.equal(record.loaderOptions.length, 1);
+        // 第一段仍是 AGENT_PROMPT 全文，第二段与共享 helper 的输出逐字一致（双份对账：不另写一份注入文本）。
+        assert.deepEqual(record.loaderOptions[0].appendSystemPrompt, [AGENT_PROMPT, expected]);
+        assert.match(expected, /卖点一：静音 22dB/);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("send：无记忆条目或无 projectId 时 appendSystemPrompt 仍恰为 AGENT_PROMPT（B4-a 不改变旧行为）", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-project-memory-empty-"));
+    try {
+        const store = new ProjectMemoryStore(dir);
+        store.upsert("other-project", "卖点库", "别人的条目");
+        // 有 projectId 但该项目无条目 → 不注入。
+        const noEntries = fakePiDeps({ hooks: { onPrompt: async () => {} }, projectMemoryStore: store });
+        await createPiProvider(noEntries.deps).send({ conversationId: "conv-pm-2", userText: "hi", projectId: "proj-pi" }, collectEvents().emit, createTurnHandle());
+        assert.deepEqual(noEntries.record.loaderOptions[0].appendSystemPrompt, [AGENT_PROMPT]);
+        // 无 projectId（即使 store 里有别的项目的条目）→ 不注入。
+        const noProject = fakePiDeps({ hooks: { onPrompt: async () => {} }, projectMemoryStore: store });
+        await createPiProvider(noProject.deps).send({ conversationId: "conv-pm-3", userText: "hi" }, collectEvents().emit, createTurnHandle());
+        assert.deepEqual(noProject.record.loaderOptions[0].appendSystemPrompt, [AGENT_PROMPT]);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test("send：带 resumeToken 时用 SessionManager.open 续接同一会话文件", async () => {
     const { deps, record } = fakePiDeps({ hooks: { onPrompt: async () => {} } });
     const provider = createPiProvider(deps);
@@ -305,5 +348,5 @@ test("pi 注册进宿主注册表末位，能力声明与诊断形状不变", ()
     assert.equal(getProvider("pi"), piProvider);
     const ids = listProviders().map((provider) => provider.id);
     assert.equal(ids[ids.length - 1], "pi");
-    assert.deepEqual(piProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: false, screenshot: true, attachmentPreland: false } });
+    assert.deepEqual(piProvider.capabilities(), { stateful: true, tools: "mcp", attachments: true, contextWindow: null, context: { projectMemory: true, screenshot: true, attachmentPreland: false } });
 });

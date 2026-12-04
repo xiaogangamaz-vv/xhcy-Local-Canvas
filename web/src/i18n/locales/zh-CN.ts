@@ -344,7 +344,7 @@ export default {
             unknownWarning: "结果未取回，可能已扣费", locate: "定位", cancel: "取消", retry: "重试",
             history: "历史记录", historyLimit: "仅显示最近 {{count}} 条", historyEmpty: "没有符合条件的记录", clearFinished: "清除已结束",
             filter: { all: "全部", succeeded: "成功", failed: "失败" },
-            sourceFilter: { all: "全部", canvas: "画布", agent: "Agent", workbench: "工作台" }, sourceAgent: "Agent", sourceWorkbenchImage: "图片工作台", sourceWorkbenchVideo: "视频工作台", statusUnknown: "状态未知",
+            sourceFilter: { all: "全部", canvas: "画布", agent: "Agent", workbench: "工作台" }, sourceAgent: "Agent", sourceDubbing: "配音", sourceWorkbenchImage: "图片工作台", sourceWorkbenchVideo: "视频工作台", statusUnknown: "状态未知",
         },
         createMenu: {
             fromNode: "引用该节点生成", close: "关闭", text: "文本生成", textDescription: "脚本、广告词、品牌文案", image: "图片生成", video: "视频生成", audio: "音频参考", config: "配置节点", configDescription: "模型、尺寸、数量和输入顺序", select: "选择节点",

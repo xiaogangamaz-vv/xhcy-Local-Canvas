@@ -1,7 +1,9 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
-import { buildDubbingNodeSpecs, dubbingSourceText, runDubbingSegments, splitTextSegments, storyboardDubbingSegments, type DubbingRunDeps, type DubbingSegment } from "./dubbing";
+import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
+import { buildDubbingNodeSpecs, cancelDubbingTask, dubbingSourceText, registerDubbingTaskController, runDubbingSegments, splitTextSegments, storyboardDubbingSegments, unregisterDubbingTaskController, type DubbingRunDeps, type DubbingSegment } from "./dubbing";
+import { GENERATION_MAX_CONCURRENCY, acquireGenerationSlot, cancelQueuedGeneration, getGenerationSchedulerSnapshot, releaseGenerationSlot } from "./generation-scheduler";
 import type { StoryboardMirror } from "./storyboard-mirror";
 
 describe("dubbing segments", () => {
@@ -123,5 +125,90 @@ describe("runDubbingSegments", () => {
         expect(result.createdNodeIds).toEqual(["n1"]);
         expect(calls).toContain("remove:n2");
         expect(calls.some((call) => call === "create:n3")).toBe(false);
+    });
+});
+
+describe("dubbing task-center integration (B3)", () => {
+    const store = () => useGenerationTaskStore.getState();
+    const taskStatus = (id: string) => store().tasks.find((task) => task.id === id)?.status;
+    const registeredIds: string[] = [];
+
+    const startDubbingTask = (controller: AbortController) => {
+        const task = store().startTask({ source: "dubbing", kind: "audio", status: "queued" });
+        registerDubbingTaskController(task.id, controller);
+        registeredIds.push(task.id);
+        return task;
+    };
+
+    afterEach(() => {
+        const snapshot = getGenerationSchedulerSnapshot();
+        snapshot.queuedTaskIds.forEach((taskId) => cancelQueuedGeneration(taskId));
+        snapshot.activeTaskIds.forEach((taskId) => releaseGenerationSlot(taskId));
+        registeredIds.forEach((taskId) => unregisterDubbingTaskController(taskId));
+        registeredIds.length = 0;
+        useGenerationTaskStore.setState({ tasks: [] });
+    });
+
+    test("cancel registry forwards to the registered controller only", () => {
+        const controller = new AbortController();
+        const task = startDubbingTask(controller);
+        expect(cancelDubbingTask("no-such-task")).toBe(false);
+        expect(controller.signal.aborted).toBe(false);
+        expect(cancelDubbingTask(task.id)).toBe(true);
+        expect(controller.signal.aborted).toBe(true);
+        unregisterDubbingTaskController(task.id);
+        const second = new AbortController();
+        registerDubbingTaskController(task.id, second);
+        registeredIds.push(task.id);
+        unregisterDubbingTaskController(task.id);
+        expect(cancelDubbingTask(task.id)).toBe(false);
+        expect(second.signal.aborted).toBe(false);
+    });
+
+    test("a dubbing batch takes one scheduler slot and flips its record queued → running", async () => {
+        const controller = new AbortController();
+        const task = startDubbingTask(controller);
+        await acquireGenerationSlot(task.id, controller.signal);
+        expect(taskStatus(task.id)).toBe("running");
+        // 运行中调度器拒绝直接取消（槽位在手），取消必须经注册表转发 abort。
+        expect(cancelQueuedGeneration(task.id)).toBe(false);
+        expect(cancelDubbingTask(task.id)).toBe(true);
+        expect(controller.signal.aborted).toBe(true);
+        releaseGenerationSlot(task.id);
+        store().finishTask(task.id, { status: "cancelled", successCount: 1, failCount: 0 });
+        expect(taskStatus(task.id)).toBe("cancelled");
+    });
+
+    test("a queued dubbing batch cancelled from the task center rejects its acquire as AbortError and stays cancelled", async () => {
+        const blockers = Array.from({ length: GENERATION_MAX_CONCURRENCY }, () => store().startTask({ source: "canvas", kind: "image", status: "queued" }));
+        const blockerWaits = blockers.map((blocker) => acquireGenerationSlot(blocker.id));
+        await blockerWaits[0];
+
+        const controller = new AbortController();
+        const task = startDubbingTask(controller);
+        // 注意：不要用 expect(promise).rejects——本机 bun 版本对 pending promise 取 .rejects
+        // 会同步阻塞事件循环，后续取消调用永远执行不到（整套测试会被拖死）。沿用调度器
+        // 测试的 track 模式：先挂 .then 观察者，再触发取消。
+        const waitState = { settled: false, rejected: false, errorName: "" };
+        const waitDone = acquireGenerationSlot(task.id, controller.signal).then(
+            () => {
+                waitState.settled = true;
+            },
+            (error: Error) => {
+                waitState.settled = true;
+                waitState.rejected = true;
+                waitState.errorName = error?.name || "";
+            },
+        );
+        // 任务中心的配音取消顺序：先调度器结清排队记录，再转发 abort。
+        expect(cancelQueuedGeneration(task.id)).toBe(true);
+        expect(cancelDubbingTask(task.id)).toBe(true);
+        await waitDone;
+        expect(waitState.rejected).toBe(true);
+        expect(waitState.errorName).toBe("AbortError");
+        expect(taskStatus(task.id)).toBe("cancelled");
+
+        blockers.forEach((blocker) => releaseGenerationSlot(blocker.id));
+        await Promise.all(blockerWaits);
     });
 });

@@ -224,6 +224,75 @@ describe("seed / negative prompt channel matrix", () => {
     });
 });
 
+describe("agent proxy fallback carries the seed / negative prompt matrix", () => {
+    const genericConfig = (patch: Partial<AiConfig> = {}): AiConfig =>
+        platformConfig({
+            channels: [
+                {
+                    id: "generic",
+                    name: "通用",
+                    baseUrl: "https://api.example.com/v1",
+                    apiKey: "sk-test",
+                    apiFormat: "openai",
+                    models: [{ name: "nano-banana-2", capability: "image" }],
+                },
+            ],
+            ...patch,
+        });
+
+    // 直连一律网络层失败 + 本地 Agent 已连接 → 请求整体走代理回退，捕获代理请求体。
+    function mockNetworkFailureProxy() {
+        calls = [];
+        postSpy = spyOn(axios, "post").mockImplementation(async (url: string, body: unknown, config?: { headers?: Record<string, string> }) => {
+            calls.push({ url, body, headers: config?.headers || {} });
+            throw new AxiosError("Network Error", "ERR_NETWORK");
+        });
+        const proxyBodies: Record<string, unknown>[] = [];
+        fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+            proxyBodies.push(JSON.parse(String(init?.body ?? "")) as Record<string, unknown>);
+            return new Response(JSON.stringify({ ok: true, images: [REF_DATA_URL] }), { status: 200, headers: { "content-type": "application/json" } });
+        });
+        useAgentStore.setState({ url: "http://127.0.0.1:17371", token: "test-token" });
+        return proxyBodies;
+    }
+
+    test("generation resend carries seed + negativePrompt for an OpenAI-compatible channel", async () => {
+        const proxyBodies = mockNetworkFailureProxy();
+        const images = await requestGeneration(genericConfig({ seed: "42", negativePrompt: "模糊" }), "一只猫");
+        expect(images).toHaveLength(1);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0].seed).toBe(42);
+        expect(proxyBodies[0].negativePrompt).toBe("模糊");
+    });
+
+    test("generation resend omits both fields for the platform channel", async () => {
+        const proxyBodies = mockNetworkFailureProxy();
+        const images = await requestGeneration(platformConfig({ seed: "42", negativePrompt: "模糊" }), "一只猫");
+        expect(images).toHaveLength(1);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0]).not.toHaveProperty("seed");
+        expect(proxyBodies[0]).not.toHaveProperty("negativePrompt");
+    });
+
+    test("edit resend carries seed + negativePrompt for an OpenAI-compatible channel", async () => {
+        const proxyBodies = mockNetworkFailureProxy();
+        const images = await requestEdit(genericConfig({ seed: "7", negativePrompt: "低质量" }), "改图", [reference]);
+        expect(images).toHaveLength(1);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0].seed).toBe(7);
+        expect(proxyBodies[0].negativePrompt).toBe("低质量");
+    });
+
+    test("edit resend omits both fields for the platform channel", async () => {
+        const proxyBodies = mockNetworkFailureProxy();
+        const images = await requestEdit(platformConfig({ seed: "42", negativePrompt: "模糊" }), "改图", [reference]);
+        expect(images).toHaveLength(1);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0]).not.toHaveProperty("seed");
+        expect(proxyBodies[0]).not.toHaveProperty("negativePrompt");
+    });
+});
+
 describe("per-image derived Idempotency-Key (canvas multi-image dispatch contract)", () => {
     // 画布多图生成在 dispatch 层逐张派生 `${任务键}:${序号}` 后以 count=1 逐张调用本模块。
     // 本模块的义务：把调用方给的键原样带上每次 POST——同任务各张键互不相同、只共享任务前缀，

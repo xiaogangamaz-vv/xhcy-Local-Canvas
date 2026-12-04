@@ -11,6 +11,10 @@ import { errorMessage } from "../utils/value.js";
  * - 上游一律要求 response_format="url"（平台对在售生图模型只收 url，b64_json 会被参数门 400）；返回若仍给 b64_json 也照常接收。
  * - 尺寸字段：web 回退请求体若带 aspectRatio/imageSize（平台 nano-banana 家族已在 web 侧整形），
  *   代理只透传为 aspect_ratio/image_size 并省略像素 size；代理自己不做比例/档位推导。
+ * - seed / negativePrompt：与 web 直连同一渠道矩阵——其余渠道按 seed / negative_prompt
+ *   （multipart 同名）转发上游；平台渠道请求面没有这两个字段，解析时即剥离、组装时再判
+ *   一次（双保险），发了会被平台参数门 400 param_not_supported。seed 非整数在解析时
+ *   明确报错（ImageProxyValidationError），不静默丢弃。
  * - apiKey 只进 Authorization 头，不写日志、不进任何错误文案。
  */
 export const IMAGE_PROXY_TIMEOUT_MS = 300_000;
@@ -37,6 +41,8 @@ export interface ImageGenerateRequest {
     size?: string;
     aspectRatio?: string;
     imageSize?: string;
+    seed?: number;
+    negativePrompt?: string;
     n: number;
     clientOperationId?: string;
 }
@@ -49,6 +55,8 @@ export interface ImageEditRequest {
     size?: string;
     aspectRatio?: string;
     imageSize?: string;
+    seed?: number;
+    negativePrompt?: string;
     images: string[];
     clientOperationId?: string;
 }
@@ -87,7 +95,16 @@ function parseCommon(record: Record<string, unknown>) {
     const aspectRatio = typeof record.aspectRatio === "string" && record.aspectRatio.trim() ? record.aspectRatio.trim() : undefined;
     const imageSize = typeof record.imageSize === "string" && record.imageSize.trim() ? record.imageSize.trim() : undefined;
     const clientOperationId = typeof record.clientOperationId === "string" && record.clientOperationId.trim() ? record.clientOperationId.trim() : undefined;
-    return { baseUrl, apiKey, model, prompt, size, aspectRatio, imageSize, clientOperationId };
+    let seed: number | undefined;
+    if (record.seed !== undefined && record.seed !== null && record.seed !== "") {
+        const parsedSeed = Number(record.seed);
+        if (!Number.isInteger(parsedSeed)) throw new ImageProxyValidationError("seed 必须为整数");
+        seed = parsedSeed;
+    }
+    const negativePrompt = typeof record.negativePrompt === "string" && record.negativePrompt.trim() ? record.negativePrompt.trim() : undefined;
+    // 平台请求面没有 seed / negative_prompt 字段：平台渠道在解析处即剥离（组装处再判一次），避免被参数门 400。
+    const platform = isPlatformImageChannel(baseUrl);
+    return { baseUrl, apiKey, model, prompt, size, aspectRatio, imageSize, clientOperationId, seed: platform ? undefined : seed, negativePrompt: platform ? undefined : negativePrompt };
 }
 
 export function parseImageGenerateRequest(body: unknown): ImageGenerateRequest {
@@ -134,6 +151,18 @@ function sizeFields(input: { size?: string; aspectRatio?: string; imageSize?: st
         };
     }
     return input.size ? { size: input.size } : {};
+}
+
+/**
+ * 组装上游 JSON 体的 seed / 负面提示词字段：与 web 直连同名字段（seed / negative_prompt）、
+ * 同一矩阵——平台渠道恒为空（parseCommon 已剥离，这里对未经解析直组装的入参再判一次作双保险）。
+ */
+function seedNegativeFields(input: { baseUrl: string; seed?: number; negativePrompt?: string }): Record<string, unknown> {
+    if (isPlatformImageChannel(input.baseUrl)) return {};
+    return {
+        ...(input.seed !== undefined ? { seed: input.seed } : {}),
+        ...(input.negativePrompt ? { negative_prompt: input.negativePrompt } : {}),
+    };
 }
 
 function upstreamHeaders(apiKey: string, clientOperationId?: string, contentType?: string): Record<string, string> {
@@ -208,7 +237,7 @@ export async function proxyImageGenerate(input: ImageGenerateRequest, options: I
         {
             method: "POST",
             headers: upstreamHeaders(input.apiKey, input.clientOperationId, "application/json"),
-            body: JSON.stringify({ model: input.model, prompt: input.prompt, n: input.n, ...sizeFields(input), response_format: "url" }),
+            body: JSON.stringify({ model: input.model, prompt: input.prompt, n: input.n, ...sizeFields(input), ...seedNegativeFields(input), response_format: "url" }),
         },
         fetchFn,
         timeoutMs,
@@ -222,7 +251,7 @@ export async function proxyImageGenerate(input: ImageGenerateRequest, options: I
  *   改发 POST {baseUrl}/v1/images/generations（JSON），参考图放 image 字段（data URL 数组，与 web 直连版同口径）；
  *   入参 images 在 parseImageEditRequest 已逐张校验为图片 dataUrl，这里原样转发。
  * - 其余渠道：POST {baseUrl}/v1/images/edits，multipart 形状与 web 直连版 requestEdit 同形——
- *   文本字段 model/prompt/n/size，文件部件名单图 "image"、多图 "image[]"，文件名 reference-N.<扩展名>；
+ *   文本字段 model/prompt/n/size（seed / negative_prompt 填了才带，与直连同口径），文件部件名单图 "image"、多图 "image[]"，文件名 reference-N.<扩展名>；
  *   唯一差别是 response_format 按代理契约固定 "url"（直连版的 b64_json 会被平台参数门拒绝）。
  */
 export async function proxyImageEdit(input: ImageEditRequest, options: ImageProxyOptions = {}): Promise<string[]> {
@@ -234,7 +263,7 @@ export async function proxyImageEdit(input: ImageEditRequest, options: ImageProx
             {
                 method: "POST",
                 headers: upstreamHeaders(input.apiKey, input.clientOperationId, "application/json"),
-                body: JSON.stringify({ model: input.model, prompt: input.prompt, n: 1, ...sizeFields(input), response_format: "url", image: input.images }),
+                body: JSON.stringify({ model: input.model, prompt: input.prompt, n: 1, ...sizeFields(input), ...seedNegativeFields(input), response_format: "url", image: input.images }),
             },
             fetchFn,
             timeoutMs,
@@ -247,6 +276,8 @@ export async function proxyImageEdit(input: ImageEditRequest, options: ImageProx
     formData.set("n", "1");
     formData.set("response_format", "url");
     if (input.size) formData.set("size", input.size);
+    if (input.seed !== undefined) formData.set("seed", String(input.seed));
+    if (input.negativePrompt) formData.set("negative_prompt", input.negativePrompt);
     const files = input.images.map((dataUrl, index) => ({ ...decodeReferenceImage(dataUrl, index), index }));
     const imageField = files.length > 1 ? "image[]" : "image";
     for (const file of files) {

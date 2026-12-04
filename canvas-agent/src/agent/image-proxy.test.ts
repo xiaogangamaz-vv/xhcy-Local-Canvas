@@ -256,3 +256,71 @@ test("image proxy request parsing rejects missing fields, bad schemes, bad keys 
     assert.equal(parsed.imageSize, undefined);
     assert.equal(parsed.clientOperationId, undefined);
 });
+
+test("seed / negativePrompt parsing follows the channel matrix: carried for generic channels, integer-validated, stripped for the platform", () => {
+    const parsed = parseImageGenerateRequest({ baseUrl: "https://api.example.com/v1", apiKey: "good-key", model: "m", prompt: "p", seed: 42, negativePrompt: " 模糊 " });
+    assert.equal(parsed.seed, 42);
+    assert.equal(parsed.negativePrompt, "模糊");
+    const parsedEdit = parseImageEditRequest({ baseUrl: "https://api.example.com/v1", apiKey: "good-key", model: "m", prompt: "p", seed: "7", negativePrompt: "低质量", images: [PNG_DATA_URL] });
+    assert.equal(parsedEdit.seed, 7);
+    assert.equal(parsedEdit.negativePrompt, "低质量");
+    // seed 非整数明确报错，不静默丢弃。
+    assert.throws(() => parseImageGenerateRequest({ baseUrl: "https://api.example.com/v1", apiKey: "k", model: "m", prompt: "p", seed: 1.5 }), /seed 必须为整数/);
+    assert.throws(() => parseImageGenerateRequest({ baseUrl: "https://api.example.com/v1", apiKey: "k", model: "m", prompt: "p", seed: "abc" }), /seed 必须为整数/);
+    // 平台渠道解析即剥离：平台请求面没有这两个字段，带过去会被参数门 400。
+    const platformParsed = parseImageGenerateRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "m", prompt: "p", seed: 42, negativePrompt: "模糊" });
+    assert.equal(platformParsed.seed, undefined);
+    assert.equal(platformParsed.negativePrompt, undefined);
+    const platformEdit = parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "m", prompt: "p", seed: 42, negativePrompt: "模糊", images: [PNG_DATA_URL] });
+    assert.equal(platformEdit.seed, undefined);
+    assert.equal(platformEdit.negativePrompt, undefined);
+});
+
+test("proxyImageGenerate forwards seed + negative_prompt to the upstream in the direct version's field names", async () => {
+    let seenBody: Record<string, unknown> = {};
+    const upstream = await startUpstream(async (req, res) => {
+        seenBody = JSON.parse((await readBody(req)).toString("utf8")) as Record<string, unknown>;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ b64_json: Buffer.from("ok").toString("base64") }] }));
+    });
+    try {
+        await proxyImageGenerate(parseImageGenerateRequest({ baseUrl: upstream.baseUrl, apiKey: "good-key", model: "m", prompt: "p", seed: 42, negativePrompt: "模糊" }));
+        assert.equal(seenBody.seed, 42);
+        assert.equal(seenBody.negative_prompt, "模糊");
+    } finally {
+        upstream.close();
+    }
+});
+
+test("proxyImageGenerate never sends seed / negative_prompt to the platform, even for hand-assembled input that bypasses parsing", async () => {
+    const { seen, fetchFn } = captureFetch();
+    await proxyImageGenerate({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "nano-banana-2", prompt: "一只猫", n: 1, seed: 42, negativePrompt: "模糊" }, { fetchFn });
+    assert.ok(seen.body);
+    assert.equal("seed" in seen.body, false);
+    assert.equal("negative_prompt" in seen.body, false);
+});
+
+test("proxyImageEdit carries seed + negative_prompt as multipart fields for non-platform channels", async () => {
+    let raw = "";
+    const upstream = await startUpstream(async (req, res) => {
+        raw = (await readBody(req)).toString("utf8");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ b64_json: Buffer.from("ok").toString("base64") }] }));
+    });
+    try {
+        await proxyImageEdit(parseImageEditRequest({ baseUrl: upstream.baseUrl, apiKey: "good-key", model: "m", prompt: "p", seed: 7, negativePrompt: "低质量", images: [PNG_DATA_URL] }));
+        assert.match(raw, /name="seed"\r\n\r\n7/);
+        assert.match(raw, /name="negative_prompt"\r\n\r\n低质量/);
+    } finally {
+        upstream.close();
+    }
+});
+
+test("proxyImageEdit platform reroute omits seed / negative_prompt from the generations body", async () => {
+    const { seen, fetchFn } = captureFetch();
+    await proxyImageEdit(parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "nano-banana-2", prompt: "换背景", seed: 42, negativePrompt: "模糊", images: [PNG_DATA_URL] }), { fetchFn });
+    assert.equal(seen.url, "https://ai.xhcyai.org/v1/images/generations");
+    assert.ok(seen.body);
+    assert.equal("seed" in seen.body, false);
+    assert.equal("negative_prompt" in seen.body, false);
+});

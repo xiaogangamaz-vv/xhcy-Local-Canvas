@@ -344,7 +344,7 @@ export default {
             unknownWarning: "Result not retrieved — you may have been charged", locate: "Locate", cancel: "Cancel", retry: "Retry",
             history: "History", historyLimit: "Showing the latest {{count}} only", historyEmpty: "No matching records", clearFinished: "Clear finished",
             filter: { all: "All", succeeded: "Succeeded", failed: "Failed" },
-            sourceFilter: { all: "All", canvas: "Canvas", agent: "Agent", workbench: "Workbench" }, sourceAgent: "Agent", sourceWorkbenchImage: "Image Studio", sourceWorkbenchVideo: "Video Studio", statusUnknown: "Unknown",
+            sourceFilter: { all: "All", canvas: "Canvas", agent: "Agent", workbench: "Workbench" }, sourceAgent: "Agent", sourceDubbing: "Dubbing", sourceWorkbenchImage: "Image Studio", sourceWorkbenchVideo: "Video Studio", statusUnknown: "Unknown",
         },
         createMenu: {
             fromNode: "Generate from this node", close: "Close", text: "Generate text", textDescription: "Scripts, ad copy, and brand content", image: "Generate image", video: "Generate video", audio: "Audio reference", config: "Configuration node", configDescription: "Model, size, count, and input order", select: "Select a node",

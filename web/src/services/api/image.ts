@@ -134,7 +134,10 @@ function normalizeQuality(quality: string) {
  * - OpenAI 兼容渠道：随请求下发 seed / negative_prompt，用户显式填写才发，是否被上游
  *   采纳取决于该渠道实现（不少兼容实现支持，官方实现忽略未知字段）；
  * - 模型插件脚本渠道：放进 params，脚本自行取用；
- * - 网络层失败回退的 Agent 代理：代理侧是白名单解析，这两个字段不在其名单内，不经代理下发。
+ * - 网络层失败回退的 Agent 代理：按同一矩阵下发——平台渠道不带（web 侧不放进代理请求体，
+ *   Agent 侧解析时对平台 host 再剥离一次，双保险）；OpenAI 兼容渠道带 seed / negativePrompt
+ *   （代理契约的 camelCase），Agent 转发上游时换成与直连相同的字段名（JSON 体
+ *   seed / negative_prompt、multipart 同名）。Gemini 路径没有代理回退点，不受影响。
  */
 export function parseImageSeed(value?: string): number | undefined {
     const text = (value || "").trim();
@@ -357,6 +360,15 @@ function proxySizeFields(platform: boolean, model: string, configSize: string, r
         return { ...(aspect.aspectRatio ? { aspectRatio: aspect.aspectRatio } : {}), ...(aspect.imageSize ? { imageSize: aspect.imageSize } : {}) };
     }
     return requestSize ? { size: requestSize } : {};
+}
+
+/**
+ * 代理回退请求体的 seed / 负面提示词字段：与直连同一矩阵——平台渠道不带（平台请求面
+ * 无此二字段，带了会被参数门拒绝），其余渠道带已解析的值；Agent 侧对平台 host 另有剥离兜底。
+ */
+function proxySeedNegativeFields(platform: boolean, seed?: number, negativePrompt?: string): Record<string, unknown> {
+    if (platform) return {};
+    return { ...(seed !== undefined ? { seed } : {}), ...(negativePrompt ? { negativePrompt } : {}) };
 }
 
 /**
@@ -924,6 +936,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                     model: requestConfig.model,
                     prompt: withSystemPrompt(requestConfig, prompt),
                     ...proxySizeFields(platform, requestConfig.model, config.size, requestSize),
+                    ...proxySeedNegativeFields(platform, seed, negativePrompt),
                     n,
                     responseFormat: "url",
                     ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
@@ -1036,6 +1049,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                     model: requestConfig.model,
                     prompt: withSystemPrompt(requestConfig, requestPrompt),
                     ...proxySizeFields(platform, requestConfig.model, config.size, requestSize),
+                    ...proxySeedNegativeFields(platform, seed, negativePrompt),
                     images: referenceDataUrls,
                     ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
                 },
