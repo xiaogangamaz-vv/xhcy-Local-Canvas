@@ -73,6 +73,67 @@ describe("video seed (OpenAI format create body)", () => {
     });
 });
 
+describe("video MiniMax platform resolution (H3-Lite 480p 400 fix)", () => {
+    const minimaxConfig = (patch: Partial<AiConfig> = {}): AiConfig => ({
+        ...videoConfig({ model: "MiniMax-H3-Lite", videoModel: "MiniMax-H3-Lite", ...patch }),
+        channels: [
+            {
+                id: "relay",
+                name: "中转",
+                baseUrl: "https://ai.xhcyai.org/v1",
+                apiKey: "sk-test",
+                apiFormat: "openai",
+                models: [{ name: "MiniMax-H3-Lite", capability: "video" }],
+            },
+        ],
+    });
+
+    test("480p is sent as uppercase 480P on the platform channel", async () => {
+        mockPost({ id: "task-h3-480" });
+        await createVideoGenerationTask(minimaxConfig({ vquality: "480" }), "一只猫", []);
+        expect(postCalls[0].body.resolution).toBe("480P");
+    });
+
+    test("720p has no tier and is sent as the nearest legal 768P", async () => {
+        mockPost({ id: "task-h3-720" });
+        await createVideoGenerationTask(minimaxConfig({ vquality: "720" }), "一只猫", []);
+        expect(postCalls[0].body.resolution).toBe("768P");
+    });
+
+    test("1080p is sent as uppercase 1080P", async () => {
+        mockPost({ id: "task-h3-1080" });
+        await createVideoGenerationTask(minimaxConfig({ vquality: "1080" }), "一只猫", []);
+        expect(postCalls[0].body.resolution).toBe("1080P");
+    });
+
+    test("non-MiniMax models keep the lowercase resolution", async () => {
+        mockPost({ id: "task-other" });
+        await createVideoGenerationTask(videoConfig({ vquality: "480" }), "一只猫", []);
+        expect(postCalls[0].body.resolution).toBe("480p");
+    });
+
+    test("MiniMax models on a non-platform channel keep the lowercase resolution", async () => {
+        mockPost({ id: "task-h3-other" });
+        const config = minimaxConfig({ vquality: "480" });
+        config.channels = [{ ...config.channels[0], baseUrl: "https://example.com/v1" }];
+        await createVideoGenerationTask(config, "一只猫", []);
+        expect(postCalls[0].body.resolution).toBe("480p");
+    });
+
+    test("unmappable resolution throws a pre-send error naming the model instead of posting", async () => {
+        mockPost({ id: "task-h3-bad" });
+        let thrown: unknown;
+        try {
+            await createVideoGenerationTask(minimaxConfig({ vquality: "360" }), "一只猫", []);
+        } catch (error) {
+            thrown = error;
+        }
+        expect(postCalls).toHaveLength(0);
+        expect(String(thrown)).toContain("MiniMax-H3-Lite");
+        expect(String(thrown)).toContain("480P");
+    });
+});
+
 describe("video Gemini path (duration fallback + generateAudio/watermark + no seed)", () => {
     test("unset videoSeconds yields durationSeconds 6, generateAudio defaults true, addWatermark defaults false, seed is not sent", async () => {
         mockPost({ name: "operations/op-1" });

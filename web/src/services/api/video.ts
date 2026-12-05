@@ -9,8 +9,9 @@ import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { proxyVideoRequest } from "./agent-media-proxy";
 import { parseImageSeed } from "./image";
-import { isNetworkLayerFailure } from "./image-platform-compat";
+import { isNetworkLayerFailure, isPlatformImageChannel } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
+import { isMinimaxVideoModel, resolveMinimaxVideoResolution } from "./video-platform-compat";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
@@ -251,7 +252,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     const body: Record<string, unknown> = {
         model: modelOptionName(model),
         prompt,
-        resolution: normalizeVideoResolution(config.vquality),
+        resolution: resolveVideoResolutionForCreate(config, model),
         duration: Number(normalizeVideoSeconds(config.videoSeconds)) || 6,
     };
     const size = normalizeVideoSize(config.size, config.vquality);
@@ -492,6 +493,19 @@ function normalizeVideoResolution(value: string) {
     if (value === "auto" || value === "high" || value === "medium") return "720p";
     const resolution = value.replace(/p$/i, "") || "720";
     return `${resolution}p`;
+}
+
+// 平台 MiniMax 视频模型只认大写四档（480P/768P/1080P/2K），小写 480p 在平台入口即被 400；
+// 720p 无独立档，按最接近的 768P 发送（按 768P 计费）；换算不出的值发送前报中文错，不发出去撞 400。
+// 只对平台渠道生效，Gemini 路径与脚本路径不动。
+function resolveVideoResolutionForCreate(config: AiConfig, model: string) {
+    const sentModel = modelOptionName(model);
+    if (isPlatformImageChannel(config.baseUrl) && isMinimaxVideoModel(sentModel)) {
+        const resolved = resolveMinimaxVideoResolution(config.vquality);
+        if (resolved === undefined) throw new Error(apiText("minimaxVideoResolutionUnsupported", { model: sentModel, value: config.vquality || "" }));
+        return resolved;
+    }
+    return normalizeVideoResolution(config.vquality);
 }
 
 function unwrapVideoResponse(payload: ApiVideoResponse) {

@@ -6,6 +6,7 @@ import i18n from "@/i18n";
 import { ImageSettingsTheme, SeedInput } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
+import { isMinimaxVideoModel, MINIMAX_VIDEO_RESOLUTIONS, resolveMinimaxVideoResolution } from "@/services/api/video-platform-compat";
 import { type AiConfig } from "@/stores/use-config-store";
 
 const resolutionOptions = [
@@ -13,6 +14,8 @@ const resolutionOptions = [
     { value: "720", label: "720p" },
     { value: "1080", label: "1080p" },
 ];
+// MiniMax 视频模型在平台上只认大写四档（无 720p 档）：该模型下面板只出这四档，不出 720p。
+const minimaxVideoResolutionOptions = MINIMAX_VIDEO_RESOLUTIONS.map((value) => ({ value, label: value }));
 const videoModeOptions = [
     { value: "frames", labelKey: "frames" },
     { value: "reference", labelKey: "reference" },
@@ -34,7 +37,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const { t } = useTranslation();
     const seconds = Number(clampVideoSeconds(config.videoSeconds || "6"));
     const videoMode = normalizeVideoModeValue(config.videoMode);
-    const resolution = parseVideoResolution(config.vquality);
+    const minimaxVideo = isMinimaxVideoModel(config.model || "");
+    const shownResolutionOptions = minimaxVideo ? minimaxVideoResolutionOptions : resolutionOptions;
+    const resolution = minimaxVideo ? resolveMinimaxVideoResolution(config.vquality) ?? "768P" : parseVideoResolution(config.vquality);
     const selectedRatio = inferVideoRatio(config.size || "auto");
     const dimensions = readVideoDimensions(config.size || "auto", resolution, selectedRatio);
     const applySize = (nextResolution: string, ratio: string) => {
@@ -52,7 +57,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.video.title")}</div> : null}
                 <SettingGroup title={t("settingsPanels.video.quality")} color={theme.node.muted}>
                     <div className="grid grid-cols-4 gap-2.5">
-                        {resolutionOptions.map((item) => (
+                        {shownResolutionOptions.map((item) => (
                             <OptionPill key={item.value} selected={resolution === item.value} theme={theme} onClick={() => selectResolution(item.value)}>
                                 {item.label}
                             </OptionPill>
