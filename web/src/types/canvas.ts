@@ -62,6 +62,10 @@ export type CanvasNodeMetadata = {
     generationType?: CanvasImageGenerationType;
     model?: string;
     reasoningEffort?: "auto" | "low" | "medium" | "high" | "xhigh";
+    // 文本生成参数（节点级覆盖）：未设置（undefined）即回退全局配置，全局也未设置则不发送。
+    temperature?: number;
+    topP?: number;
+    maxTokens?: number;
     size?: string;
     quality?: string;
     background?: string;

@@ -52,9 +52,13 @@ export type AiConfig = {
     quality: string;
     size: string;
     background: string;
-    /** 图片 seed（空 = 随机）与负面提示词：全局设置不提供入口，值来自节点 metadata 经 buildGenerationConfig 合并；可选字段，缺省即未设置。 */
+    /** 图片 seed（空 = 随机）与负面提示词：全局设置不提供入口，值来自节点 metadata 经 buildGenerationConfig 合并；可选字段，缺省即未设置。文本路径另复用 seed 字段：整数文本解析后以 seed 下发（见 services/api/image.ts 的文本参数组装）。 */
     seed?: string;
     negativePrompt?: string;
+    /** 文本生成参数（温度 0–2 / top_p 0–1 / 最大 token 正整数）：未设置即不发送，不给默认值填充；值来自全局配置或节点 metadata 合并。 */
+    temperature?: number;
+    topP?: number;
+    maxTokens?: number;
     count: string;
     canvasImageCount: string;
     proxyEnabled: boolean;

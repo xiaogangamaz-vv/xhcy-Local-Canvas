@@ -37,7 +37,7 @@ function generationParamTokens(config: AiConfig, mode: CanvasNodeGenerationMode)
               ? { model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode }
               : mode === "audio"
                 ? { model: config.model, voice: config.audioVoice, format: config.audioFormat, speed: config.audioSpeed }
-                : { model: config.model, reasoningEffort: config.reasoningEffort };
+                : { model: config.model, reasoningEffort: config.reasoningEffort, temperature: config.temperature, topP: config.topP, maxTokens: config.maxTokens, seed: config.seed };
     return Object.entries(raw)
         .filter(([, value]) => value !== undefined && value !== null && value !== "")
         .sort(([a], [b]) => a.localeCompare(b))

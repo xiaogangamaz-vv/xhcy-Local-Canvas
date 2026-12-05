@@ -1,5 +1,6 @@
 import { type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { InputNumber, Slider } from "antd";
 
 import i18n from "@/i18n";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
@@ -8,15 +9,21 @@ import type { AiConfig, ReasoningEffort } from "@/stores/use-config-store";
 
 const reasoningEffortOptions: ReasoningEffort[] = ["auto", "low", "medium", "high", "xhigh"];
 
+/** 文本设置面板可写的键：seed 在面板边界用整数传递，落盘时由调用方转回 AiConfig 的字符串口径。 */
+export type TextSettingKey = "reasoningEffort" | "temperature" | "topP" | "maxTokens" | "seed";
+export type TextSettingValue = ReasoningEffort | number | undefined;
+
 type TextSettingsPanelProps = {
     config: AiConfig;
-    onConfigChange: (key: "reasoningEffort", value: ReasoningEffort) => void;
+    onConfigChange: (key: TextSettingKey, value: TextSettingValue) => void;
     theme: CanvasTheme;
     className?: string;
 };
 
 export function TextSettingsPanel({ config, onConfigChange, theme, className = "space-y-4" }: TextSettingsPanelProps) {
     const { t } = useTranslation();
+    const seedValue = config.seed?.trim() ? Number(config.seed) : undefined;
+    const seed = seedValue !== undefined && Number.isInteger(seedValue) ? seedValue : undefined;
     return (
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
@@ -33,8 +40,54 @@ export function TextSettingsPanel({ config, onConfigChange, theme, className = "
                         ))}
                     </div>
                 </div>
+                <SliderParam
+                    label={t("settingsPanels.text.temperature")}
+                    theme={theme}
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    value={config.temperature}
+                    placeholder={t("settingsPanels.text.unset")}
+                    onChange={(value) => onConfigChange("temperature", value)}
+                />
+                <SliderParam
+                    label={t("settingsPanels.text.topP")}
+                    theme={theme}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={config.topP}
+                    placeholder={t("settingsPanels.text.unset")}
+                    onChange={(value) => onConfigChange("topP", value)}
+                />
+                <div className="space-y-2.5">
+                    <div className="text-sm font-medium" style={{ color: theme.node.muted }}>
+                        {t("settingsPanels.text.maxTokens")}
+                    </div>
+                    <InputNumber className="w-full" min={1} step={1} precision={0} value={config.maxTokens ?? null} placeholder={t("settingsPanels.text.unsetHint")} onChange={(value) => onConfigChange("maxTokens", value ?? undefined)} />
+                </div>
+                <div className="space-y-2.5">
+                    <div className="text-sm font-medium" style={{ color: theme.node.muted }}>
+                        {t("settingsPanels.text.seed")}
+                    </div>
+                    <InputNumber className="w-full" step={1} precision={0} value={seed ?? null} placeholder={t("settingsPanels.text.unsetHint")} onChange={(value) => onConfigChange("seed", value ?? undefined)} />
+                </div>
             </div>
         </ImageSettingsTheme>
+    );
+}
+
+function SliderParam({ label, theme, min, max, step, value, placeholder, onChange }: { label: string; theme: CanvasTheme; min: number; max: number; step: number; value?: number; placeholder: string; onChange: (value: number | undefined) => void }) {
+    return (
+        <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+                <div className="text-sm font-medium" style={{ color: theme.node.muted }}>
+                    {label}
+                </div>
+                <InputNumber size="small" className="w-24" min={min} max={max} step={step} value={value ?? null} placeholder={placeholder} onChange={(next) => onChange(next ?? undefined)} />
+            </div>
+            <Slider min={min} max={max} step={step} value={value ?? min} onChange={(next) => onChange(Array.isArray(next) ? next[0] : next)} />
+        </div>
     );
 }
 

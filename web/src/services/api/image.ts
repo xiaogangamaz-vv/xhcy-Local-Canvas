@@ -150,6 +150,64 @@ function resolveImageSeedNegative(config: AiConfig) {
     return { seed: parseImageSeed(config.seed), negativePrompt: (config.negativePrompt || "").trim() || undefined };
 }
 
+/**
+ * 文本生成参数（temperature / top_p / max_tokens / seed）：只取已设置且合法的值，
+ * 未设置即不发送、不给默认值填充。temperature 钳制 0–2、topP 钳制 0–1（与面板控件
+ * 范围一致），maxTokens 只收正整数，seed 复用图片口径的整数文本解析（config.seed）。
+ * 平台渠道与通用渠道在文本参数上不做区别对待：上游对 chat 请求体透传，口径一致。
+ */
+export function resolveTextGenerationParams(config: AiConfig) {
+    const temperature = typeof config.temperature === "number" && Number.isFinite(config.temperature) ? Math.min(2, Math.max(0, config.temperature)) : undefined;
+    const topP = typeof config.topP === "number" && Number.isFinite(config.topP) ? Math.min(1, Math.max(0, config.topP)) : undefined;
+    const maxTokens = typeof config.maxTokens === "number" && Number.isInteger(config.maxTokens) && config.maxTokens > 0 ? config.maxTokens : undefined;
+    return { temperature, topP, maxTokens, seed: parseImageSeed(config.seed) };
+}
+
+/** chat-completions 请求体片段：字段名用 OpenAI 口径；reasoningEffort 仅在用户显式设置（非 auto）时补 reasoning_effort。 */
+export function buildChatCompletionTextParams(config: AiConfig): Record<string, unknown> {
+    const { temperature, topP, maxTokens, seed } = resolveTextGenerationParams(config);
+    return {
+        ...(temperature !== undefined ? { temperature } : {}),
+        ...(topP !== undefined ? { top_p: topP } : {}),
+        ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+        ...(seed !== undefined ? { seed } : {}),
+        ...(config.reasoningEffort && config.reasoningEffort !== "auto" ? { reasoning_effort: config.reasoningEffort } : {}),
+    };
+}
+
+/** Responses 请求体片段：maxTokens 映射为 max_output_tokens（Responses 口径）；reasoning:{effort} 由调用点单独组装，不在此处理。 */
+export function buildResponsesTextParams(config: AiConfig): Record<string, unknown> {
+    const { temperature, topP, maxTokens, seed } = resolveTextGenerationParams(config);
+    return {
+        ...(temperature !== undefined ? { temperature } : {}),
+        ...(topP !== undefined ? { top_p: topP } : {}),
+        ...(maxTokens !== undefined ? { max_output_tokens: maxTokens } : {}),
+        ...(seed !== undefined ? { seed } : {}),
+    };
+}
+
+/** Gemini 文本 generationConfig：maxTokens 映射为 maxOutputTokens；reasoningEffort 不映射（保持不发）。 */
+export function buildGeminiTextGenerationConfig(config: AiConfig): Record<string, unknown> {
+    const { temperature, topP, maxTokens, seed } = resolveTextGenerationParams(config);
+    return {
+        ...(temperature !== undefined ? { temperature } : {}),
+        ...(topP !== undefined ? { topP } : {}),
+        ...(maxTokens !== undefined ? { maxOutputTokens: maxTokens } : {}),
+        ...(seed !== undefined ? { seed } : {}),
+    };
+}
+
+/** 模型脚本路径的文本参数对象：脚本经 params 局部变量取用（params.temperature 等），键名用画布内部口径。 */
+export function buildTextPluginParams(config: AiConfig): Record<string, unknown> {
+    const { temperature, topP, maxTokens, seed } = resolveTextGenerationParams(config);
+    return {
+        ...(temperature !== undefined ? { temperature } : {}),
+        ...(topP !== undefined ? { topP } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(seed !== undefined ? { seed } : {}),
+    };
+}
+
 function normalizeBackground(background: string | undefined) {
     return background?.trim().toLowerCase() === "transparent" ? "transparent" : undefined;
 }
@@ -1080,6 +1138,7 @@ async function requestChatCompletions(
             model: config.model,
             messages: normalizedMessages,
             stream: true,
+            ...buildChatCompletionTextParams(config),
         }),
         signal: options?.signal,
     });
@@ -1137,6 +1196,7 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
                 script,
                 config: requestConfig,
                 messages: withSystemMessage(requestConfig, messages),
+                params: buildTextPluginParams(requestConfig),
                 signal: options?.signal,
                 onDelta,
             });
@@ -1154,13 +1214,15 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
             return answer;
         }
         if (requestConfig.apiFormat === "gemini") {
-            const answer = (await requestGeminiStreamingResponse(requestConfig, toGeminiBody(requestConfig, messages), onDelta, options)).content || apiText("noContent");
+            const generationConfig = buildGeminiTextGenerationConfig(requestConfig);
+            const answer = (await requestGeminiStreamingResponse(requestConfig, toGeminiBody(requestConfig, messages, Object.keys(generationConfig).length ? { generationConfig } : undefined), onDelta, options)).content || apiText("noContent");
             if (answer === apiText("noContent")) onDelta(answer);
             return answer;
         }
         const answer = (await requestStreamingResponse(requestConfig, {
             model: requestConfig.model,
             input: toResponseInput(withSystemMessage(requestConfig, messages)),
+            ...buildResponsesTextParams(requestConfig),
             ...(requestConfig.reasoningEffort === "auto" ? {} : { reasoning: { effort: requestConfig.reasoningEffort } }),
         }, onDelta, options)).content || apiText("noContent");
         if (answer === apiText("noContent")) onDelta(answer);
