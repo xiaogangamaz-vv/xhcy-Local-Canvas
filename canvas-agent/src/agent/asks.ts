@@ -87,6 +87,8 @@ function aliasQuestionPrompt(question: Record<string, unknown>): Record<string, 
  * 模型常见的三种传错形状——(1) 整个入参被序列化成 JSON 字符串（解析失败时原样返回，
  * 由后续校验按原错误口径拒绝）；(2) questions 传了单个问题对象而非数组，包成单元素数组；
  * (3) 入参本身就是单个问题对象（没有 questions、题面写在 question 里），整体视作一题。
+ * 另：questions 数组里的每一题同样做 question → prompt 别名（模型常把数组题的题面也写在
+ * question 里；不别名的话该题会被 prompt 必填拒掉，容忍层等于没覆盖这种形态）。
  * 有顶层 prompt 的是标准单问形状，不动。
  */
 export function normalizeAskInput(rawInput: unknown): unknown {
@@ -101,7 +103,10 @@ export function normalizeAskInput(rawInput: unknown): unknown {
     const record = recordOf(input);
     if (!Object.keys(record).length) return input;
     if (record.questions !== undefined) {
-        if (Array.isArray(record.questions) || !isQuestionLike(record.questions)) return input;
+        if (Array.isArray(record.questions)) {
+            return { ...record, questions: record.questions.map((item) => (item && typeof item === "object" && !Array.isArray(item) ? aliasQuestionPrompt(item as Record<string, unknown>) : item)) };
+        }
+        if (!isQuestionLike(record.questions)) return input;
         return { ...record, questions: [aliasQuestionPrompt(recordOf(record.questions))] };
     }
     if (!textOf(record.prompt) && (record.question !== undefined || record.title !== undefined)) return { questions: [aliasQuestionPrompt(record)] };

@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { STORYBOARD_SHOT_SIZES } from "./storyboard-postprocess";
-import { buildStoryboardDraftFromScript, toStoryboardShots, validateRuleDraft, type RuleDraftShotLike } from "./storyboard-rule-engine";
+import { buildStoryboardDraftFromScript, mergeRuleDraftIssues, toStoryboardShots, validateRuleDraft, type RuleDraftShotLike } from "./storyboard-rule-engine";
 
 describe("buildStoryboardDraftFromScript · 双人对话覆盖", () => {
     const script = ["第一场 码头 黄昏 外", "林冲：你来了。", "陆谦：我等你很久了！", "林冲：那就动手吧？"].join("\n");
@@ -161,5 +161,33 @@ describe("toStoryboardShots", () => {
         const draft = buildStoryboardDraftFromScript(`甲：${"话".repeat(60)}`);
         const mirror = toStoryboardShots(draft);
         expect(mirror.find((shot) => (shot as { dialogue?: string }).dialogue)?.duration).toBe(12);
+    });
+});
+
+describe("mergeRuleDraftIssues · 面板预览合并口径（PT-042 回归）", () => {
+    test("单场 8 位说话人：合并结果含点名被舍弃者的 speaker-overflow error，旧口径（只用 validate）则永远看不到", () => {
+        const names = ["甲一", "甲二", "甲三", "甲四", "甲五", "甲六", "甲七", "甲八"];
+        const script = names.map((name) => `${name}：我有话说。`).join("\n");
+        const draft = buildStoryboardDraftFromScript(script);
+        // 面板旧口径的反证：只对成稿镜头跑 validateRuleDraft —— 镜头只剩前 6 位说话人，反推不出溢出。
+        expect(validateRuleDraft(draft.shots).some((issue) => issue.code === "speaker-overflow")).toBe(false);
+        // 面板新口径（generateDraftPreview 的实际组装）：引擎 issues 在前 + validate 去重追加。
+        const issues = mergeRuleDraftIssues(draft.issues, validateRuleDraft(draft.shots));
+        const overflow = issues.find((issue) => issue.code === "speaker-overflow");
+        expect(overflow?.level).toBe("error");
+        expect(overflow?.message).toContain("甲七");
+        expect(overflow?.message).toContain("甲八");
+        // 面板 draftHasError 的判定：合并结果含 error 即阻断写入。
+        expect(issues.some((issue) => issue.level === "error")).toBe(true);
+    });
+
+    test("validate 复检与引擎已报的问题不重复追加；无溢出的普通草稿合并后无 error", () => {
+        // 长台词触发 line-overrun：引擎 issues 本就并入了 validate 的这条，合并后不许出现两遍。
+        const draft = buildStoryboardDraftFromScript(`甲：${"话".repeat(60)}`);
+        const merged = mergeRuleDraftIssues(draft.issues, validateRuleDraft(draft.shots));
+        const overruns = merged.filter((issue) => issue.code === "line-overrun");
+        expect(overruns.length).toBeGreaterThan(0);
+        expect(overruns).toHaveLength(draft.issues.filter((issue) => issue.code === "line-overrun").length);
+        expect(merged.filter((issue) => issue.level === "error")).toEqual([]);
     });
 });

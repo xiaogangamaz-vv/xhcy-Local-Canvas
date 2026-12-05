@@ -9,7 +9,7 @@ import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
 import { createCanvasNode } from "@/lib/canvas/canvas-node-factory";
 import { applyStoryboardStepConfirmation, deriveStoryboardStageViews, findStoryboardMirrorNodes, type StoryboardShotMirror } from "@/lib/canvas/storyboard-mirror";
 import { clampStoryboardShotDurationSeconds, postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/canvas/storyboard-postprocess";
-import { buildStoryboardDraftFromScript, toStoryboardShots, validateRuleDraft, type RuleDraft, type RuleIssue } from "@/lib/canvas/storyboard-rule-engine";
+import { buildStoryboardDraftFromScript, mergeRuleDraftIssues, toStoryboardShots, validateRuleDraft, type RuleDraft, type RuleIssue } from "@/lib/canvas/storyboard-rule-engine";
 import { analyzeVideoBreakdown, resolveVideoNodeSource, type BreakdownProgress } from "@/lib/canvas/video-breakdown-source";
 import { buildBreakdownMirrorShots, formatTimecode, type BreakdownShot } from "@/lib/canvas/video-breakdown";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
@@ -89,7 +89,9 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
 
     const generateDraftPreview = () => {
         const draft = buildStoryboardDraftFromScript(scriptText);
-        const issues = validateRuleDraft(draft.shots);
+        // 预览质检用合并结果：引擎 issues 在前（含点名被舍弃者的 speaker-overflow 阻断），
+        // validate 对成稿镜头的复检去重追加；只用 validate 的结果会丢掉引擎问题（PT-042）。
+        const issues = mergeRuleDraftIssues(draft.issues, validateRuleDraft(draft.shots));
         const shots = toStoryboardShots(draft);
         setDraftPreview({ draft, issues, shots, sceneCount: countRuleDraftScenes(draft, shots) });
         setOverwriteArmed(false);

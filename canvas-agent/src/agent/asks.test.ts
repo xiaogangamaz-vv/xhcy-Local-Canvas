@@ -83,6 +83,16 @@ test("normalizeAskInput wraps a single question object passed as questions", () 
     assert.throws(() => validateAskSpec({ questions: "尺寸？" }), /questions 必须是 1\.\.8 个问题的数组/);
 });
 
+test("normalizeAskInput aliases question to prompt inside a questions array", () => {
+    const input = { questions: [{ question: "选哪种氛围？", options: [{ label: "黄昏" }, { label: "夜晚" }] }] };
+    assert.deepEqual(normalizeAskInput(input), { questions: [{ question: "选哪种氛围？", prompt: "选哪种氛围？", options: [{ label: "黄昏" }, { label: "夜晚" }] }] });
+    const spec = validateAskSpec(input);
+    assert.equal("questions" in spec && spec.questions[0].prompt, "选哪种氛围？");
+    // 已有 prompt 的题不被 question 覆盖，非对象元素原样保留
+    const kept = { questions: [{ prompt: "原题面", question: "别名", allowOther: true }] };
+    assert.deepEqual(normalizeAskInput(kept), kept);
+});
+
 test("normalizeAskInput treats a bare single-question args object as one question", () => {
     const spec = validateAskSpec({ question: "选哪个方向？", options: [{ label: "清新" }, { label: "浓艳" }] });
     assert.equal("questions" in spec && spec.questions.length, 1);

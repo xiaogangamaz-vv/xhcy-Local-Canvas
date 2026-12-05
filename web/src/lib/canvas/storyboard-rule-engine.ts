@@ -326,6 +326,26 @@ export function buildStoryboardDraftFromScript(script: string): RuleDraft {
 }
 
 /**
+ * 合并引擎草稿自带的 issues 与对成稿镜头重跑 validateRuleDraft 的结果（面板预览口径）：
+ * 引擎的在前——speaker-overflow（带被舍弃者名单）、empty-scene、no-dialogue 只有引擎知道，
+ * 成稿镜头只剩被保留的镜头，validate 从镜头反推不出这些问题；validate 的按
+ * code+sceneIndex+shotNo+message 去重后追加（引擎草稿的 issues 本就并入了 validate 的
+ * 逐镜质检，重复项不许出现两遍）。面板若只用 validate 的结果，speaker-overflow 这类
+ * 阻断 error 永不出现、溢出说话人被静默舍弃（PT-042）。
+ */
+export function mergeRuleDraftIssues(draftIssues: readonly RuleIssue[], validationIssues: readonly RuleIssue[]): RuleIssue[] {
+    const keyOf = (issue: RuleIssue) => `${issue.code}|${issue.sceneIndex ?? ""}|${issue.shotNo ?? ""}|${issue.message}`;
+    const seen = new Set(draftIssues.map(keyOf));
+    const merged = [...draftIssues];
+    for (const issue of validationIssues) {
+        if (seen.has(keyOf(issue))) continue;
+        seen.add(keyOf(issue));
+        merged.push(issue);
+    }
+    return merged;
+}
+
+/**
  * 质检入参（宽结构）：规则草稿天然满足，外部来源的草稿（LLM 产出经适配后）也可喂。
  * speaker 是契约字段之外的可选补充——没有它时 speaker-overflow 检查无从触发、不误报。
  */

@@ -85,6 +85,18 @@ export function agentErrorPayload(message: string, code?: AgentErrorCode): { mes
 }
 
 /**
+ * Codex 回合失败文案 → 错误码分类（保守口径，与本模块的映射纪律一致：只认明确的鉴权字样，
+ * 普通上游 4xx 与归不进类的失败一律不给码）：未授权原文（如上游回的 {"detail":"Unauthorized"}）、
+ * 独立出现的 401、未登录 / 登录过期 / token 过期字样 → AUTH_REQUIRED。message 原文不动，码只供面板选标签。
+ * 原定义在 codex.ts；迁到宿主层是因为 codex-client（事件源头）与 codex-history（历史呈现）都要用，
+ * 而它们都被 codex.ts 反向依赖，放回 codex.ts 会成环。codex.ts 保留同名 re-export。
+ */
+export function classifyCodexErrorCode(message: string): AgentErrorCode | undefined {
+    if (/unauthorized|\b401\b|not logged in|please log in|login required|token (?:has )?expired|session expired|未登录|请先登录|登录(?:已)?过期|token\s*过期/i.test(message)) return "AUTH_REQUIRED";
+    return undefined;
+}
+
+/**
  * 宿主层发起一轮对话的统一请求（形状对齐 ComfyReel agentkit 的 TurnRequest）。
  * 字段按各运行时的最大公约数取齐：某运行时用不到的字段直接忽略（例如有状态运行时不读 history）。
  */

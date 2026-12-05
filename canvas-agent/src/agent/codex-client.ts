@@ -8,6 +8,7 @@ import { AGENT_PROMPT, VERSION } from "../config.js";
 import { logger } from "../utils/logger.js";
 import { field, type JsonRecord } from "../utils/value.js";
 import { codexEventHistory, type CodexEventHistory } from "./codex-event-history.js";
+import { classifyCodexErrorCode } from "./host.js";
 import type { CodexNotificationParams, CodexPlanUpdate, CodexReasoningEffort, CodexRequestMethod, CodexRequestParams, CodexRequestResult, CodexSkillSelector, CodexTurnInput } from "./codex-protocol.js";
 import type { AgentEmit, AgentPermissionMode } from "./types.js";
 
@@ -738,7 +739,7 @@ export class CodexAppClient {
         void Promise.all([...finalizing, ...persistence]).then(() => {
             failedTurns.forEach(({ threadId, turnId, prompt, messageText }) => {
                 const turn = { id: turnId, status: "failed", error: { message }, ...(prompt ? { input: prompt } : {}), ...(messageText ? { messageText } : {}) };
-                this.emit("agent_event", { agent: "codex", type: "turn.completed", status: "failed", error: { message }, thread_id: threadId, turn_id: turnId, turn });
+                this.emit("agent_event", { agent: "codex", type: "turn.completed", status: "failed", error: codexErrorWithCode({ message }), thread_id: threadId, turn_id: turnId, turn });
                 this.emit("agent_done", { agent: "codex", status: "failed", error: { message }, thread_id: threadId, turn_id: turnId });
             });
             this.pending.forEach((item) => item.reject(error));
@@ -831,16 +832,33 @@ function mentionsSkill(prompt: string, name: string) {
     return new RegExp(`\\$${name}(?![A-Za-z0-9_-]|:[A-Za-z0-9_-])`).test(prompt);
 }
 
+/**
+ * 给 app-server 的 turn error 对象补上回合级错误码（分类口径见 host.ts 的 classifyCodexErrorCode，
+ * 只认明确的鉴权字样）：面板与 BotEvent 翻译层都靠 error.code 选「需要登录或鉴权」标签，
+ * 源头不补码时未登录失败只会呈现笼统的「任务失败」（PT-041）。已有 code 或归不进类时原样返回。
+ */
+function codexErrorWithCode(error: unknown): unknown {
+    if (!error || typeof error !== "object" || Array.isArray(error)) return error;
+    const record = error as JsonRecord;
+    if (typeof record.code === "string" && record.code) return error;
+    const code = classifyCodexErrorCode(String(record.message || ""));
+    return code ? { ...record, code } : error;
+}
+
 /** 将 app-server 通知转换为前端使用的 Agent 事件。 */
 function normalizeCodexNotification(method: string, params: JsonRecord): AgentEvent | null {
     const scope = codexEventScope(params);
     if (method === "thread/started") return { type: "thread.started", ...scope };
     if (method === "turn/started") return { type: "turn.started", ...scope };
-    if (method === "turn/completed") return { type: "turn.completed", status: field(field(params, "turn"), "status"), error: field(field(params, "turn"), "error"), usage: null, duration_ms: field(field(params, "turn"), "durationMs"), ...scope };
+    if (method === "turn/completed") return { type: "turn.completed", status: field(field(params, "turn"), "status"), error: codexErrorWithCode(field(field(params, "turn"), "error")), usage: null, duration_ms: field(field(params, "turn"), "durationMs"), ...scope };
     if (method === "turn/plan/updated") return { type: "plan.updated", explanation: field(params, "explanation"), plan: field(params, "plan"), ...scope };
     if (method === "item/started") return { type: "item.started", item: normalizeItem(field(params, "item")), ...scope };
     if (method === "item/completed") return { type: "item.completed", item: normalizeItem(field(params, "item")), ...scope };
-    if (method === "error") return { type: "error", message: field(field(params, "error"), "message"), ...scope };
+    if (method === "error") {
+        const message = String(field(field(params, "error"), "message") || "");
+        const code = classifyCodexErrorCode(message);
+        return { type: "error", message: field(field(params, "error"), "message"), ...(code ? { code } : {}), ...scope };
+    }
     return null;
 }
 

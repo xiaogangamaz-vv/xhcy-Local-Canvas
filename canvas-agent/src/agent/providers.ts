@@ -185,6 +185,9 @@ async function sendCodexTurn(turn: TurnRequest, emit: AgentEmit, handle: TurnHan
                 if (value.status === "interrupted") aborted = true;
                 const turnError = value.error && typeof value.error === "object" ? String((value.error as Record<string, unknown>).message || "") : "";
                 if (turnError && !error) error = turnError;
+                // 事件源头（codex-client）已给 error 补过码时直接采信；没带码再按失败原文过 Codex 专属分类。
+                const eventCode = value.error && typeof value.error === "object" ? (value.error as Record<string, unknown>).code : undefined;
+                if (isAgentErrorCode(eventCode) && !errorCode) errorCode = eventCode;
                 // turn.completed 的失败原文（如上游未授权回的 {"detail":"Unauthorized"}）同样过 Codex 专属分类。
                 if (turnError && !errorCode) errorCode = classifyCodexErrorCode(turnError);
             }

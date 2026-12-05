@@ -11,11 +11,18 @@ export type NativeToolCall = { id: string; type: "function"; function: { name: s
 /** 原生模式用户消息的多模态内容部分。 */
 export type NativeContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 
-/** 原生模式的对话消息（OpenAI 兼容形状）。assistant 的 failed 标记只用于落盘：表示这条是失败回合的占位条目（正文是写给模型与用户看的失败说明），组装模型上下文时必须经 toModelContextMessages 剔除标记，不把存储层字段发给上游。 */
+/**
+ * 结构化状态类别（AG-3 WP3.3）：计划、保真清单、未决确认这类「状态而非聊天」的消息，
+ * 在历史摘要压缩时豁免——原文保留不进摘要。类别登记与豁免切分在 compaction-exemptions.ts；
+ * 计划卡等数据结构本身归 AG-1，本批只立标记与机制，不造结构。
+ */
+export type StructuredStateKind = "plan" | "fidelity-checklist" | "pending-confirmation";
+
+/** 原生模式的对话消息（OpenAI 兼容形状）。assistant 的 failed 标记只用于落盘：表示这条是失败回合的占位条目（正文是写给模型与用户看的失败说明），组装模型上下文时必须经 toModelContextMessages 剔除标记，不把存储层字段发给上游。structuredState 同理是存储层标记（见 StructuredStateKind），发给上游前同样经 toModelContextMessages 剔除。 */
 export type NativeMessage =
     | { role: "system"; content: string }
-    | { role: "user"; content: string | NativeContentPart[] }
-    | { role: "assistant"; content: string | null; tool_calls?: NativeToolCall[]; failed?: boolean }
+    | { role: "user"; content: string | NativeContentPart[]; structuredState?: StructuredStateKind }
+    | { role: "assistant"; content: string | null; tool_calls?: NativeToolCall[]; failed?: boolean; structuredState?: StructuredStateKind }
     | { role: "tool"; tool_call_id: string; content: string };
 
 /** 历史文件格式版本；与 Agent 通信协议版本独立管理，升级时先备份再迁移。v2 起会话记录带 model 与 summary 字段。 */
@@ -360,6 +367,12 @@ export function toModelContextMessages(messages: NativeMessage[]): NativeMessage
     for (const message of messages) {
         if (message.role === "assistant" && message.failed) {
             if (typeof message.content === "string" && message.content) context.push({ role: "assistant", content: message.content });
+            continue;
+        }
+        if ((message.role === "user" || message.role === "assistant") && message.structuredState) {
+            // 存储层标记不发给上游：复制一份去掉标记的消息（assistant 的 tool_calls 等其余字段原样保留）。
+            const { structuredState: _marker, ...rest } = message;
+            context.push(rest as NativeMessage);
             continue;
         }
         context.push(message);

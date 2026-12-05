@@ -8,6 +8,7 @@ import { CANVAS_VIEW_ATTACHMENT_KIND, type AgentAttachment } from "../agent/type
 import { logger } from "../utils/logger.js";
 import { buildCanvasToolRequest, findProjectStatusNode, fitAttachmentNodeSize } from "./operations.js";
 import type { ToolName } from "./schemas.js";
+import { computeCanvasVersion } from "./state-summary.js";
 import { compactCanvasState, compactNode, findLockedTargets, fullCanvasNode, isToolName, nextCanvasX, parseToolInput, protectedCanvasNode, readCanvasState, validateToolCall } from "./tools.js";
 import type { CanvasSnapshot } from "./types.js";
 
@@ -552,6 +553,10 @@ export class CanvasSession {
         const request = buildCanvasToolRequest(name, input, this.canvasState);
         // 本轮 txnId 随请求带给网页：桥接层据此给 Agent 触发生成的任务记录打同值标识，与本地 ops 审计同键关联（M3c）。
         if (this.turnContext?.txnId) (request.input as Record<string, unknown>).__txnId = this.turnContext.txnId;
+        // 画布状态版本随 ops 请求回带（AG-3 WP3.1）：与 L0 摘要带给模型的版本同源（同一快照同一哈希），
+        // 网页侧本批不校验、只收下；agent 侧另在操作审计里记同一版本，供事后对账。版本过期拒绝是 AG-2 的守卫职责。
+        const canvasVersion = computeCanvasVersion(this.canvasState);
+        if (canvasVersion) (request.input as Record<string, unknown>).__canvasVersion = canvasVersion;
         // locked 硬拒绝：ops 翻译完成后、转发页面之前拦截——以 locked 节点为写改目标的整次调用直接拒绝并说明原因，
         // 不让锁定节点被 Agent 改动；快照缺失时 findLockedTargets 返回空、行为与此前一致。与《项目状态》去重同层。
         const lockedTargets = findLockedTargets((request.input as { ops?: unknown }).ops, this.canvasState);
@@ -573,9 +578,10 @@ export class CanvasSession {
         }
     }
 
-    /** 写一条操作审计：归属取当前回合上下文（无回合时为 null），受影响节点 id 从 ops 回执提取，非 ops 类结果只有 tool 与 ok。 */
+    /** 写一条操作审计：归属取当前回合上下文（无回合时为 null），受影响节点 id 从 ops 回执提取，非 ops 类结果只有 tool 与 ok；有画布快照时另记当时的状态版本（AG-3）。 */
     private recordOpsAudit(tool: string, ok: boolean, result?: unknown) {
         const ids = ok ? extractOpsAuditIds(result) : { createdNodeIds: [], updatedNodeIds: [], deletedNodeIds: [] };
+        const canvasVersion = computeCanvasVersion(this.canvasState);
         appendOpsAuditEntry({
             ts: new Date().toISOString(),
             txnId: this.turnContext?.txnId ?? null,
@@ -583,6 +589,7 @@ export class CanvasSession {
             tool,
             ok,
             ...ids,
+            ...(canvasVersion ? { canvasVersion } : {}),
         }, this.opsAuditDir);
     }
 

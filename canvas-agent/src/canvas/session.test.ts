@@ -1,10 +1,14 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import type { ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { answerPendingAsk } from "../agent/asks.js";
 import { CanvasSession } from "./session.js";
+import { computeCanvasVersion } from "./state-summary.js";
 
 test("MCP 读取当前激活网页的画布", async (t) => {
     const session = new CanvasSession();
@@ -734,6 +738,50 @@ test("ask_user 经 SSE 发卡、应答后返回结果，hello 能恢复未答提
     assert.equal(resolved?.status, "answered");
 });
 
+test("ask_user 三种畸形入参经 callTool 调用链归一后正常发卡（PT-040 回归）", async (t) => {
+    const session = new CanvasSession();
+    const client = connect(session, "asker");
+    t.after(() => client.close());
+
+    // (1) 整体入参是 JSON 字符串：旧链路在 zod parse 处先行报「Expected object, received string」，容忍层够不着。
+    const fromString = session.callTool("ask_user", JSON.stringify({ prompt: "选哪个方向？", options: [{ label: "清新" }, { label: "浓艳" }] }));
+    await Promise.resolve();
+    const stringAsk = client.events("agent_ask")[0] as { askId?: string; spec?: { prompt?: string } } | undefined;
+    assert.ok(stringAsk?.askId);
+    assert.equal(stringAsk.spec?.prompt, "选哪个方向？");
+    assert.equal(answerPendingAsk(stringAsk.askId, { selected: ["o2"] }), true);
+    assert.deepEqual(await fromString, { status: "answered", selected: ["o2"], otherText: "" });
+
+    // (2) 入参本身是单个问题对象、题面写在 question 里：旧链路 zod 剥掉 question 后只剩「prompt 必填」。
+    const fromSingle = session.callTool("ask_user", { question: "选哪个尺寸？", options: [{ label: "1:1" }, { label: "16:9" }] });
+    await Promise.resolve();
+    const singleAsk = client.events("agent_ask")[1] as { askId?: string; spec?: { questions?: Array<{ prompt?: string }> } } | undefined;
+    assert.ok(singleAsk?.askId);
+    assert.equal(singleAsk.spec?.questions?.[0]?.prompt, "选哪个尺寸？");
+    assert.equal(answerPendingAsk(singleAsk.askId, { answers: { q1: { selected: ["o1"] } } }), true);
+    assert.deepEqual(await fromSingle, { status: "answered", answers: { q1: { selected: ["o1"], otherText: "" } } });
+
+    // (3) questions 数组里题面写在 question 字段：旧链路报 zod 的 questions[0].prompt Required。
+    const fromArray = session.callTool("ask_user", { questions: [{ question: "选哪种氛围？", options: [{ label: "黄昏" }, { label: "夜晚" }] }] });
+    await Promise.resolve();
+    const arrayAsk = client.events("agent_ask")[2] as { askId?: string; spec?: { questions?: Array<{ prompt?: string }> } } | undefined;
+    assert.ok(arrayAsk?.askId);
+    assert.equal(arrayAsk.spec?.questions?.[0]?.prompt, "选哪种氛围？");
+    assert.equal(answerPendingAsk(arrayAsk.askId, { answers: { q1: { selected: ["o2"] } } }), true);
+    assert.deepEqual(await fromArray, { status: "answered", answers: { q1: { selected: ["o2"], otherText: "" } } });
+});
+
+test("ask_user 真正非法的入参经 callTool 仍报 asks.ts 友好原文，不出 zod 转储（PT-040 回归）", async (t) => {
+    const session = new CanvasSession();
+    const client = connect(session, "asker");
+    t.after(() => client.close());
+    // 无法解析的 JSON 字符串：按 asks.ts 口径报 prompt 必填，而不是 zod 的「Expected object, received string」。
+    await assert.rejects(session.callTool("ask_user", "{not json"), /prompt 必填：请写明要问用户的问题/);
+    // 归一后仍不合法（被包成一题后既无选项又不许自由填写）：报 asks.ts 的实质约束原文。
+    await assert.rejects(session.callTool("ask_user", { question: "补充要求？" }), /至少需要一个选项，或开启 allowOther/);
+    assert.equal(client.event("agent_ask"), undefined);
+});
+
 test("附件落图全部未命中：报错列出未命中 id 与本轮可用 id", async (t) => {
     const session = new CanvasSession();
     const first = connect(session, "first");
@@ -747,4 +795,38 @@ test("附件落图全部未命中：报错列出未命中 id 与本轮可用 id"
         /找不到本轮图片附件：ghost-1、ghost-2。本轮可用附件 id：attachment-1/,
     );
     assert.equal(first.event("tool_call"), undefined);
+});
+
+test("ops 请求回带画布状态版本且操作审计记同一版本（AG-3）", async (t) => {
+    const auditDir = fs.mkdtempSync(path.join(os.tmpdir(), "ops-audit-ag3-"));
+    t.after(() => fs.rmSync(auditDir, { recursive: true, force: true }));
+    const session = new CanvasSession("", undefined, auditDir);
+    const client = connect(session, "versioned");
+    t.after(() => client.close());
+    const state = {
+        projectId: "canvas-versioned",
+        title: "canvas-versioned",
+        nodes: [{ id: "n-1", type: "text", title: "已有节点", position: { x: 0, y: 0 }, width: 340, height: 240, metadata: { content: "原文" } }],
+        connections: [],
+        selectedNodeIds: [],
+        viewport: { x: 0, y: 0, k: 1 },
+    };
+    session.updateState(state, "versioned");
+    session.activateClient("versioned");
+
+    const result = session.callTool("canvas_create_text_node", { text: "新节点" });
+    const call = client.event("tool_call");
+    assert.equal(field(call, "name"), "canvas_apply_ops");
+    const input = field(call, "input") as Record<string, unknown>;
+    const expectedVersion = computeCanvasVersion(state);
+    assert.ok(expectedVersion);
+    assert.equal(input.__canvasVersion, expectedVersion);
+    session.resolveResult("versioned", { requestId: String(field(call, "requestId")), result: { ok: true, createdNodes: [{ id: "text-x" }] } });
+    await result;
+
+    const auditLines = fs.readFileSync(path.join(auditDir, "ops-audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    const entry = auditLines.find((line) => line.tool === "canvas_create_text_node");
+    assert.ok(entry, "audit entry for the op must exist");
+    assert.equal(entry.canvasVersion, expectedVersion);
+    assert.equal(entry.ok, true);
 });

@@ -1,3 +1,4 @@
+import { normalizeAskInput } from "../agent/asks.js";
 import { toolInputSchemas, toolNames, type ToolName } from "./schemas.js";
 import type { CanvasNode, CanvasSnapshot } from "./types.js";
 
@@ -8,6 +9,12 @@ export function isToolName(name: unknown): name is ToolName {
 
 /** 按工具名称校验并解析调用参数。 */
 export function parseToolInput(name: ToolName, input: unknown) {
+    // ask_user 例外：它的 zod schema 只用于向模型公示形状，实质校验在 agent/asks.ts 的
+    // validateAskSpec（非法时给可读的工具级错误）。入参先过 normalizeAskInput 修掉模型
+    // 常见的传错形状（整体 JSON 字符串 / 单问题对象 / question 字段），再交给
+    // validateAskSpec；若先走 zod parse，畸形入参会被 zod 剥键与 prompt 必填抢先拦下，
+    // 容忍层在真实调用链上够不着（PT-040），且抛给模型的是 zod 原始转储而非友好原文。
+    if (name === "ask_user") return normalizeAskInput(input ?? {});
     return toolInputSchemas[name].parse(input ?? {});
 }
 

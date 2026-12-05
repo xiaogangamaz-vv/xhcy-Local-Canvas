@@ -1,5 +1,6 @@
 import { field } from "../utils/value.js";
 import type { CodexPlanUpdate } from "./codex-protocol.js";
+import { classifyCodexErrorCode } from "./host.js";
 
 type AgentHistoryMessage = { id: string; itemId: string; threadId: string; turnId: string; role: "user" | "assistant" | "tool" | "error"; title?: string; text: string; detail?: unknown; activityItems?: Record<string, string> };
 export type CodexSupplementalHistoryItem = { threadId: string; turnId: string; itemId: string; sequence?: number; item: Record<string, unknown> };
@@ -454,6 +455,11 @@ function planStatus(tasks: Array<{ status: string }>, turnStatus?: string) {
 /** 将常见 Codex 错误转换为普通用户可理解的提示。 */
 function userFacingCodexError(message: string) {
     if (/selected model is at capacity/i.test(message)) return { title: "模型暂时繁忙", text: "当前选择的模型请求量过大，暂时无法处理。请稍后重试，或切换其他模型后再试。" };
+    // 鉴权类失败给与实时事件（error.code = AUTH_REQUIRED）一致的标签与登录指引，不再笼统收尾为「任务失败」（PT-041）；
+    // 上游原文附在指引之后保留，不丢信息。归不进类的失败维持原口径逐字不变。
+    if (classifyCodexErrorCode(message) === "AUTH_REQUIRED") {
+        return { title: "需要登录或鉴权", text: `Codex 尚未登录或登录已失效，请先在终端运行 codex login 完成登录后重试。${message ? `\n上游原文：${message}` : ""}` };
+    }
     return { title: "任务失败", text: message || "Codex 未能完成本次任务，请稍后重试。" };
 }
 

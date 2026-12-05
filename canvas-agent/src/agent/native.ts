@@ -5,12 +5,14 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 
 import { buildCanvasToolRequest } from "../canvas/operations.js";
 import { toolDescriptions, toolInputSchemas, toolNames, type ToolName } from "../canvas/schemas.js";
-import { toolCatalog } from "../canvas/tool-catalog.js";
+import { buildCanvasStateSummary } from "../canvas/state-summary.js";
+import { toolCatalog, toolsForIntent, type AgentIntent } from "../canvas/tool-catalog.js";
 import { findFinalizedTargets } from "../canvas/tools.js";
 import type { CanvasSnapshot } from "../canvas/types.js";
 import { AGENT_PROMPT } from "../config.js";
 import { errorMessage } from "../utils/value.js";
 import { cancelConversationAsks } from "./asks.js";
+import { partitionCompactionExempt } from "./compaction-exemptions.js";
 import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
 import { agentErrorPayload, type AgentErrorCode, type TurnResult, type TurnUsage } from "./host.js";
 import { getDefaultNativeHistoryStore, sanitizeHistoryTail, stripHistoryImages, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
@@ -138,15 +140,20 @@ export function isCodexAvailable() {
 
 let cachedTools: unknown[] | null = null;
 
-/** 将现有画布工具定义转换为 OpenAI tools 格式（全量构建一次后缓存）；传 allowedNames 时只下发其中的工具（子回合裁剪用）。 */
-function nativeTools(allowedNames?: ReadonlySet<string>) {
+/**
+ * 将现有画布工具定义转换为 OpenAI tools 格式（全量构建一次后缓存）。
+ * 名单口径：传 allowedNames 时只下发其中的工具（子回合裁剪用）；否则走 toolsForIntent 按意图组装——
+ * 意图分类器是 AG-1 的事，当前调用点不传 intent，toolsForIntent 对空意图返回全量，行为与此前一致。
+ */
+function nativeTools(allowedNames?: ReadonlySet<string>, intent?: AgentIntent | null) {
     cachedTools ??= toolNames.map((name) => {
         const parameters = zodToJsonSchema(toolInputSchemas[name], { target: "openApi3", $refStrategy: "none" }) as Record<string, unknown>;
         delete parameters.$schema;
         return { type: "function", function: { name, description: toolDescriptions[name], parameters } };
     });
-    if (!allowedNames) return cachedTools;
-    return cachedTools.filter((tool) => allowedNames.has((tool as { function: { name: string } }).function.name));
+    const names = allowedNames ?? new Set(toolsForIntent(intent));
+    if (!allowedNames && !intent) return cachedTools;
+    return cachedTools.filter((tool) => names.has((tool as { function: { name: string } }).function.name));
 }
 
 /** 子任务回复截断长度（与 ComfyReel 的 SUBAGENT_REPLY_MAX 对齐）：汇总回父回合时每条回复最多带回这么多字符，避免子结果撑爆父上下文。 */
@@ -431,6 +438,15 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             const section = buildProjectMemoryInjection(deps.projectMemoryStore ?? getDefaultProjectMemoryStore(), projectId);
             if (section) messages.push({ role: "system", content: section });
         }
+        // L0 结构摘要注入（AG-3 WP3.1）：有画布快照时，把节点/连线/选区的紧凑摘要与状态版本带进本轮上下文，
+        // 模型不必先花一次 canvas_get_state 往返就知道画布上有什么、要引用哪些节点 id；
+        // 无快照来源或无画布时不注入，行为与此前一致。摘要只是观察快照：执行 ops 时 session 侧会把当时的
+        // 状态版本随请求回带并记入审计（版本校验拒绝是 AG-2 的事，本批不做）。
+        const canvasSnapshot = deps.getCanvasSnapshot?.() ?? null;
+        if (canvasSnapshot) {
+            const canvasSummary = buildCanvasStateSummary(canvasSnapshot);
+            if (canvasSummary) messages.push({ role: "system", content: `以下是当前画布的结构摘要（每轮刷新；其中的版本号是画布内容指纹，用户手动改动画布后会变）：\n\n${canvasSummary}` });
+        }
         messages.push(...toModelContextMessages(history));
         const turnStart = messages.length;
         // 附件预落画布：已登记的上传图先由系统一次性落成画布节点（直接调工具，不走审批与预算计数），
@@ -675,6 +691,8 @@ function extractAnchorIds(serialized: string) {
 /**
  * 把历史的早期轮次压成结构化摘要：保留最近 COMPACTION_KEEP_TURNS 轮原文，其余转录后请模型按六节结构总结，
  * 再把摘要漏掉的标识符确定性回填。摘要为空/带工具调用/过长时视为不合格，返回 null（本轮照旧用原历史，下轮再试）。
+ * 结构化状态豁免（AG-3 WP3.3）：head 里带 structuredState 标记的消息（计划/保真清单/未决确认）不进摘要，
+ * 原文移到 tail 前部保留，covers/coveredCount 只计真正被摘要覆盖的部分；head 全是豁免消息时无可压内容，返回 null。
  */
 async function compactHistory(history: NativeMessage[], prevSummary: string | undefined, prevCovers: number, config: NativeModelConfig, signal: AbortSignal, onAttempt: () => void) {
     const userStarts: number[] = [];
@@ -686,11 +704,13 @@ async function compactHistory(history: NativeMessage[], prevSummary: string | un
     const head = history.slice(0, tailStart);
     const tail = history.slice(tailStart);
     if (!head.length) return null;
+    const { exempt, rest } = partitionCompactionExempt(head);
+    if (!rest.length) return null;
     const reply = await requestChatCompletion(
         config,
         [
             { role: "system", content: COMPACTION_SYSTEM_PROMPT },
-            { role: "user", content: `${prevSummary ? `已有的早期摘要（请在此基础上合并更新，不要丢弃其中仍然有效的信息）：\n${prevSummary}\n\n` : ""}待压缩的对话转录：\n${buildCompactionTranscript(head)}` },
+            { role: "user", content: `${prevSummary ? `已有的早期摘要（请在此基础上合并更新，不要丢弃其中仍然有效的信息）：\n${prevSummary}\n\n` : ""}待压缩的对话转录：\n${buildCompactionTranscript(rest)}` },
         ],
         () => {},
         signal,
@@ -701,10 +721,10 @@ async function compactHistory(history: NativeMessage[], prevSummary: string | un
     );
     const text = (reply.content || "").trim();
     if (!text || reply.toolCalls.length || text.length > 20_000) return null;
-    const anchorSource = head.flatMap((message) => [typeof message.content === "string" ? message.content : "", ...(message.role === "assistant" ? (message.tool_calls || []).map((call) => call.function.arguments) : [])]).join("\n");
+    const anchorSource = rest.flatMap((message) => [typeof message.content === "string" ? message.content : "", ...(message.role === "assistant" ? (message.tool_calls || []).map((call) => call.function.arguments) : [])]).join("\n");
     const missing = extractAnchorIds(anchorSource).filter((id) => !text.includes(id));
     const summaryText = missing.length ? `${text}\n\n## 标识符回填（系统自动补回，勿删）\n${missing.join("、")}` : text;
-    return { tail, summaryText, covers: prevCovers + head.length, coveredCount: head.length };
+    return { tail: [...exempt, ...tail], summaryText, covers: prevCovers + rest.length, coveredCount: rest.length };
 }
 
 /** 付费确认等待上限：5 分钟无人应答按拒绝处理，避免回合无限挂起（数值已在变更说明中告知用户）。 */

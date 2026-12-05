@@ -448,3 +448,16 @@ test("命令完成条目缺少 command 时仍保留历史卡片", () => {
     assert.equal(messages[0].text, "命令已完成");
     assert.equal((messages[0].detail as { status?: string }).status, "completed");
 });
+
+test("未登录失败的历史消息给「需要登录或鉴权」标签与登录指引，非鉴权失败维持原口径（PT-041 回归）", () => {
+    const authMessage = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+    const authError = threadMessages({ id: "thread-1", turns: [{ id: "turn-1", status: "failed", error: { message: authMessage }, items: [] }] }).at(-1);
+    assert.equal(authError?.role, "error");
+    assert.equal(authError?.title, "需要登录或鉴权");
+    assert.match(authError?.text || "", /codex login/);
+    assert.match(authError?.text || "", /401 Unauthorized/);
+
+    const plainError = threadMessages({ id: "thread-1", turns: [{ id: "turn-1", status: "failed", error: { message: "HTTP 500 Internal Server Error" }, items: [] }] }).at(-1);
+    assert.equal(plainError?.title, "任务失败");
+    assert.equal(plainError?.text, "HTTP 500 Internal Server Error");
+});

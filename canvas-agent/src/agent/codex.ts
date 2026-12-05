@@ -7,7 +7,7 @@ import type { CanvasSnapshot } from "../canvas/types.js";
 import { logger } from "../utils/logger.js";
 import { errorMessage, field, type JsonRecord } from "../utils/value.js";
 import { CodexAppClient, CodexReportedError } from "./codex-client.js";
-import { agentErrorPayload, type AgentErrorCode } from "./host.js";
+import { agentErrorPayload, classifyCodexErrorCode } from "./host.js";
 import { codexEventHistory } from "./codex-event-history.js";
 import { settledTurnIds, summarizeCodexThread, threadMessages } from "./codex-history.js";
 import { messageMetadataStore } from "./message-metadata.js";
@@ -188,15 +188,8 @@ export function isRecoverableThreadError(error: unknown) {
     return /thread not loaded|no rollout found/i.test(errorMessage(error));
 }
 
-/**
- * Codex 回合失败文案 → 错误码分类（保守口径，与 host.ts 的映射纪律一致：只认明确的鉴权字样，
- * 普通上游 4xx 与归不进类的失败一律不给码）：未授权原文（如上游回的 {"detail":"Unauthorized"}）、
- * 独立出现的 401、未登录 / 登录过期 / token 过期字样 → AUTH_REQUIRED。message 原文不动，码只供面板选标签。
- */
-export function classifyCodexErrorCode(message: string): AgentErrorCode | undefined {
-    if (/unauthorized|\b401\b|not logged in|please log in|login required|token (?:has )?expired|session expired|未登录|请先登录|登录(?:已)?过期|token\s*过期/i.test(message)) return "AUTH_REQUIRED";
-    return undefined;
-}
+/** 分类器实体已迁到宿主层 host.ts（codex-client / codex-history 也要用，放这里会成环）；此处 re-export 保持既有引用不变。 */
+export { classifyCodexErrorCode } from "./host.js";
 
 /** 执行一次 Codex turn，并负责附件临时文件和线程恢复。 */
 async function runCodexTurnNow(prompt: string, lifecycleEmit: AgentEmit, attachments: AgentAttachment[], options: CodexRunOptions) {

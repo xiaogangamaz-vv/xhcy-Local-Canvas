@@ -18,6 +18,8 @@ export type OpsAuditEntry = {
     createdNodeIds: string[];
     updatedNodeIds: string[];
     deletedNodeIds: string[];
+    /** 执行当时的画布状态版本（AG-3 WP3.1）：与 L0 摘要带给模型的版本同源同算法，可事后对账「这批 ops 是基于哪一版画布下的」；无画布快照时不写此字段。版本校验拒绝是 AG-2 的事，本批只记录不拦截。 */
+    canvasVersion?: string;
 };
 
 const AUDIT_FILE_NAME = "ops-audit.jsonl";

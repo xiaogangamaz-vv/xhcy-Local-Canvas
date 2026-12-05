@@ -6,8 +6,8 @@ import type { CanvasNode, CanvasNodeType, CanvasSnapshot } from "./types.js";
 
 export type CanvasToolRequest = { name: "canvas_apply_ops"; input: Record<string, unknown> };
 
-/** 稳定序列化：对象键递归排序后 JSON 化，同一份入参不论键序都得到同一字符串（创建幂等 id 派生用）。 */
-function stableStringify(value: unknown): string {
+/** 稳定序列化：对象键递归排序后 JSON 化，同一份入参不论键序都得到同一字符串（创建幂等 id 派生用；画布状态版本哈希共用同一实现）。 */
+export function stableStringify(value: unknown): string {
     if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
     if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(",")}]`;
     const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));

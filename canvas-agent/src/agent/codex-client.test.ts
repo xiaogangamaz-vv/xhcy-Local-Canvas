@@ -972,3 +972,44 @@ function eventScope(payload: unknown) {
 function eventType(payload: unknown) {
     return payload && typeof payload === "object" ? (payload as Record<string, unknown>).type : undefined;
 }
+
+test("未登录回合的 error 通知与 turn.completed 事件带 AUTH_REQUIRED 码（PT-041 回归）", async () => {
+    const events: Array<{ type: string; payload: unknown }> = [];
+    const child = { stdin: { write: () => true } };
+    const client = Reflect.construct(CodexAppClient, [child, (type: string, payload: unknown) => events.push({ type, payload }), emptyEventHistory]) as CodexAppClient;
+    const testClient = client as unknown as TestClient;
+    const authMessage = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+
+    testClient.handleNotification("error", { threadId: "thread-1", turnId: "turn-1", error: { message: "Reconnecting... 5/5" }, willRetry: true });
+    testClient.handleNotification("error", { threadId: "thread-1", turnId: "turn-1", error: { message: authMessage }, willRetry: false });
+    testClient.handleNotification("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "failed", error: { message: authMessage, codexErrorInfo: "other" } } });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const agentEvents = events.filter((item) => item.type === "agent_event").map((item) => item.payload as Record<string, unknown>);
+    const errorEvents = agentEvents.filter((payload) => payload.type === "error");
+    assert.equal(errorEvents.length, 2);
+    // 重连文案不含鉴权信号：不给码，呈现与从前一致。
+    assert.equal(errorEvents[0].code, undefined);
+    assert.equal(errorEvents[0].message, "Reconnecting... 5/5");
+    // 最终失败通知带 401 原文：源头补 AUTH_REQUIRED 码，面板据此选「需要登录或鉴权」标签。
+    assert.equal(errorEvents[1].code, "AUTH_REQUIRED");
+    assert.equal(errorEvents[1].message, authMessage);
+    const completed = agentEvents.find((payload) => payload.type === "turn.completed");
+    const completedError = completed?.error as Record<string, unknown> | undefined;
+    assert.equal(completedError?.code, "AUTH_REQUIRED");
+    assert.equal(completedError?.message, authMessage);
+    // app-server 自带的 codexErrorInfo 等字段不被吞掉。
+    assert.equal(completedError?.codexErrorInfo, "other");
+});
+
+test("非鉴权失败的 turn.completed 事件不带码、原文不动（PT-041 不误伤）", async () => {
+    const events: Array<{ type: string; payload: unknown }> = [];
+    const child = { stdin: { write: () => true } };
+    const client = Reflect.construct(CodexAppClient, [child, (type: string, payload: unknown) => events.push({ type, payload }), emptyEventHistory]) as CodexAppClient;
+    (client as unknown as TestClient).handleNotification("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "failed", error: { message: "HTTP 500 Internal Server Error" } } });
+    await new Promise((resolve) => setImmediate(resolve));
+    const completed = events.map((item) => item.payload as Record<string, unknown>).find((payload) => payload?.type === "turn.completed");
+    const error = completed?.error as Record<string, unknown> | undefined;
+    assert.equal(error?.code, undefined);
+    assert.equal(error?.message, "HTTP 500 Internal Server Error");
+});
