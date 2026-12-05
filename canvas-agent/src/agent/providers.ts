@@ -114,7 +114,9 @@ async function sendNativeTurn(deps: NativeDeps, turn: TurnRequest, emit: AgentEm
         interruptNativeTurn(conversationId || undefined);
     });
     if (handle.stopRequested) interruptNativeTurn(conversationId || undefined);
-    return runNativeTurn(turn.userText, emit, deps, {
+    // 意图分类的模型通道（AG-1）：真实用户会话默认开启（规则 + 模型分类 + 低置信度确认 + 计划层）；
+    // 宿主显式关掉时尊重宿主。无面板/测试场景直调 runNativeTurn 不带此开关，只走规则通道定工具子集。
+    return runNativeTurn(turn.userText, emit, { ...deps, intentClassification: deps.intentClassification ?? true }, {
         ...(conversationId ? { conversationId } : {}),
         ...(turn.projectId ? { projectId: turn.projectId } : {}),
         ...(turn.skillName ? { skillName: turn.skillName } : {}),

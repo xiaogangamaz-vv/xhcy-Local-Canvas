@@ -5,11 +5,12 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 
 import { buildCanvasToolRequest } from "../canvas/operations.js";
 import { toolDescriptions, toolInputSchemas, toolNames, type ToolName } from "../canvas/schemas.js";
-import { buildCanvasStateSummary } from "../canvas/state-summary.js";
+import { buildCanvasStateSummary, computeCanvasVersion } from "../canvas/state-summary.js";
 import { toolCatalog, toolsForIntent, type AgentIntent } from "../canvas/tool-catalog.js";
 import { findFinalizedTargets } from "../canvas/tools.js";
 import type { CanvasSnapshot } from "../canvas/types.js";
 import { AGENT_PROMPT } from "../config.js";
+import { logger } from "../utils/logger.js";
 import { errorMessage } from "../utils/value.js";
 import { cancelConversationAsks } from "./asks.js";
 import { partitionCompactionExempt } from "./compaction-exemptions.js";
@@ -17,6 +18,8 @@ import { appendCostEntry, GENERATION_TOOL_NAMES } from "./cost-ledger.js";
 import { agentErrorPayload, type AgentErrorCode, type TurnResult, type TurnUsage } from "./host.js";
 import { getDefaultNativeHistoryStore, sanitizeHistoryTail, stripHistoryImages, toModelContextMessages, type NativeContentPart, type NativeHistoryStore, type NativeMessage, type NativeToolCall } from "./native-history.js";
 import { buildProjectMemoryInjection, getDefaultProjectMemoryStore, type ProjectMemoryStore } from "./project-memory.js";
+import { classifyIntentByRules, classifyTurnIntent, INTENT_CONFIRM_OPTIONS, intentFromAskOutcome } from "./intent.js";
+import { advancePlanStep, beginPlanExecution, buildPlanContextText, confirmPlan, createPlan, emitPlanEvents, getDefaultPlanStore, parsePlanDraftReply, planEstimatedPaidCalls, planHistoryMessage, PLAN_GENERATION_SYSTEM_PROMPT, switchPlanToLatest, type AgentPlan, type PlanStore } from "./plans.js";
 import { CANVAS_VIEW_ATTACHMENT_KIND, type AgentEmit } from "./types.js";
 
 /** 原生模式使用的 OpenAI 兼容模型配置；apiKey 只进请求头，不写日志、不落盘。 */
@@ -43,6 +46,16 @@ export type NativeDeps = {
     setTurnContext?: (context: { txnId: string; conversationId?: string } | null) => void;
     /** 读取当前画布快照（HTTP 层接 session.currentCanvasSnapshot）；已定稿强确认门按快照判定目标节点，未接或无画布时门禁跳过。 */
     getCanvasSnapshot?: () => CanvasSnapshot | null;
+    /** 计划存储（AG-1）；默认用配置目录的落盘存储，测试可注入临时目录的实例。 */
+    planStore?: PlanStore;
+    /** 意图分类置信度阈值（AG-1）：模型分类置信度低于此值时不采信、转 ask_user 确认；默认 0.6（INTENT_CONFIDENCE_THRESHOLD）。 */
+    intentThreshold?: number;
+    /**
+     * 意图分类的模型通道开关（AG-1）：开启时每轮入口走「规则 → 模型分类 → 低置信度 ask_user 确认 → 计划」全链；
+     * 未开启时只走确定性规则通道做工具子集裁剪，不发起分类/规划模型调用、不弹确认卡（无面板与测试场景的既有请求形态不变）。
+     * 生产由 providers 的原生 provider 默认开启（真实用户会话才有模型通道与提问通道可用）。
+     */
+    intentClassification?: boolean;
     /** 单轮预算上限覆盖；默认 TURN_BUDGET_CAPS，测试可注入更小值。 */
     budgetCaps?: TurnBudgetCaps;
 };
@@ -143,7 +156,7 @@ let cachedTools: unknown[] | null = null;
 /**
  * 将现有画布工具定义转换为 OpenAI tools 格式（全量构建一次后缓存）。
  * 名单口径：传 allowedNames 时只下发其中的工具（子回合裁剪用）；否则走 toolsForIntent 按意图组装——
- * 意图分类器是 AG-1 的事，当前调用点不传 intent，toolsForIntent 对空意图返回全量，行为与此前一致。
+ * 回合入口（AG-1）把分类出的意图传进来按意图裁剪（operate/ask 不含付费工具）；意图为空（分类不可用）时返回全量，行为与未分类时一致。
  */
 function nativeTools(allowedNames?: ReadonlySet<string>, intent?: AgentIntent | null) {
     cachedTools ??= toolNames.map((name) => {
@@ -336,6 +349,101 @@ function buildUserContent(prompt: string, attachments: NativeAttachment[] | unde
 }
 
 /** 使用用户自己的 OpenAI 兼容模型执行一轮带画布工具的 Agent 任务；返回值是宿主层归一的 TurnResult（事件通道保持不变）。 */
+/** 本轮的意图与计划绑定结果（AG-1）：intent 供工具子集组装；plan/context/note/marker 供上下文组装与回合收尾推进。 */
+type TurnPlanBinding = { intent: AgentIntent | null; plan?: AgentPlan; version: number; context?: string; note?: string; marker?: NativeMessage };
+
+/**
+ * 回合入口的意图分类与计划绑定（AG-1 WP1.1/WP1.2/WP1.3 的入口接线）：
+ * 先分类（规则快速通道 → 模型通道 → 失败/低置信度走 ask_user 点选，仍拿不到就 intent=null 回退全量）；
+ * 已有执行中/已确认计划的会话本轮续跑该计划（不另起新计划）；create 意图且无进行中计划时，
+ * 主模型在计划模式产出 Plan 并落库、发计划事件、请用户在确认卡上点选——点选执行才开始按步执行，
+ * 其余结局（先不执行/取消/超时/提问通道异常）计划只留草稿、本轮注入说明不执行。
+ * 分类结果落服务端日志可审计（logger 的「意图分类」条目）；任何一步失败都不阻塞回合，按无计划继续。
+ */
+async function resolveTurnIntentAndPlan(args: {
+    prompt: string;
+    snapshot: CanvasSnapshot | null;
+    canvasSummary: string | null;
+    conversationId: string;
+    projectId?: string;
+    chat: (messages: NativeMessage[]) => Promise<string>;
+    askUser: (spec: Record<string, unknown>) => Promise<unknown>;
+    planStore: PlanStore;
+    threshold?: number;
+    /** 模型通道是否启用（deps.intentClassification）：未启用时只跑规则通道定工具子集，不分类兜底、不确认、不出计划。 */
+    modelChannel: boolean;
+    emit: AgentEmit;
+}): Promise<TurnPlanBinding> {
+    const { planStore, emit } = args;
+    const classification = args.modelChannel
+        ? await classifyTurnIntent({ prompt: args.prompt, snapshot: args.snapshot, canvasSummary: args.canvasSummary, chat: args.chat, threshold: args.threshold })
+        : (classifyIntentByRules(args.prompt, args.snapshot) ?? { intent: null, targets: [], confidence: 0, source: "fallback" as const, needsConfirmation: false, reason: "分类模型通道未启用，仅规则通道" });
+    logger.info("意图分类", { conversationId: args.conversationId || null, intent: classification.intent, confidence: classification.confidence, source: classification.source, targets: classification.targets, reason: classification.reason });
+    // 面板日志只报有结论的分类；未定/回退是常态路径，不占日志位（审计在上面的 logger 条目里可查）。
+    if (classification.intent) emit("agent_log", { text: `意图识别：${classification.intent}（置信度 ${classification.confidence}，来源 ${classification.source}）` });
+    let intent = classification.intent;
+    if (classification.needsConfirmation) {
+        let picked: AgentIntent | null = null;
+        try {
+            picked = intentFromAskOutcome(await args.askUser({ prompt: "这句话我拿不准你想让我做哪类事，选一下我就照着办：", options: INTENT_CONFIRM_OPTIONS, maxSelections: 1 }));
+        } catch {
+            picked = null;
+        }
+        if (picked) {
+            intent = picked;
+            emit("agent_log", { text: `用户已确认意图：${picked}` });
+        }
+    }
+    if (!args.modelChannel) return { intent, version: 0 };
+    if (!args.conversationId || intent === "ask") return { intent, version: 0 };
+    const active = planStore.latestForConversation(args.conversationId);
+    if (active && (active.status === "executing" || active.status === "confirmed")) {
+        const plan = active.status === "confirmed" ? (beginPlanExecution(planStore, active.id) ?? active) : active;
+        return { intent, plan, version: plan.version, context: buildPlanContextText(plan) };
+    }
+    if (intent !== "create") return { intent, version: 0 };
+    let plan = active?.status === "draft" ? active : undefined;
+    let marker: NativeMessage | undefined;
+    if (!plan) {
+        try {
+            const raw = await args.chat([
+                { role: "system", content: PLAN_GENERATION_SYSTEM_PROMPT },
+                { role: "user", content: `${args.canvasSummary ? `当前画布结构摘要：\n${args.canvasSummary}\n\n` : ""}用户需求：${args.prompt}` },
+            ]);
+            const draft = parsePlanDraftReply(raw);
+            plan = createPlan({ intent: "create", title: draft.title, steps: draft.steps, canvasVersion: computeCanvasVersion(args.snapshot), conversationId: args.conversationId, ...(args.projectId ? { projectId: args.projectId } : {}) });
+            planStore.save(plan);
+            marker = planHistoryMessage(plan);
+            emitPlanEvents(emit, plan);
+            emit("agent_log", { text: `已生成计划「${plan.title}」（${plan.steps.length} 步，预计付费生成 ${planEstimatedPaidCalls(plan)} 次），等待用户确认` });
+        } catch (error) {
+            emit("agent_log", { text: `计划生成未成功（${errorMessage(error)}），本轮不带计划继续` });
+            return { intent, version: 0 };
+        }
+    }
+    let confirmed = false;
+    try {
+        const outcome = (await args.askUser({
+            prompt: `我先列了个计划：${plan.title}（共 ${plan.steps.length} 步${planEstimatedPaidCalls(plan) ? `，预计付费生成 ${planEstimatedPaidCalls(plan)} 次` : ""}）。按这个计划执行吗？`,
+            options: [
+                { id: "execute", label: "按计划执行" },
+                { id: "hold", label: "先不执行" },
+            ],
+            maxSelections: 1,
+        })) as { status?: unknown; selected?: unknown } | null;
+        confirmed = outcome?.status === "answered" && Array.isArray(outcome.selected) && outcome.selected.map(String).includes("execute");
+    } catch {
+        confirmed = false;
+    }
+    if (!confirmed) {
+        return { intent, plan, version: plan.version, marker, note: `系统已生成计划「${plan.title}」（${plan.steps.length} 步），但用户尚未确认执行。本轮不要执行计划中的步骤；简单回应用户，可以介绍计划内容并请用户确认或调整。` };
+    }
+    confirmPlan(planStore, plan.id);
+    const executing = beginPlanExecution(planStore, plan.id) ?? plan;
+    emitPlanEvents(emit, executing);
+    return { intent, plan: executing, version: executing.version, context: buildPlanContextText(executing), marker };
+}
+
 export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: NativeDeps, options: NativeTurnOptions = {}): Promise<TurnResult> {
     if (!prompt.trim()) return { error: "", aborted: false };
     const conversationId = String(options.conversationId || "").trim();
@@ -388,6 +496,26 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         budget.requests += 1;
         if (budget.requests > caps.requests) throw new TurnBudgetError(`本轮模型请求已达上限 ${caps.requests} 次，已停止本轮，避免无限循环消耗额度`);
     };
+    /** AG-1 的辅助模型调用（意图分类/计划生成共用）：无工具、计入本轮请求预算与成本账本，失败由调用方按各自的回退口径处理。 */
+    const auxModelCall = async (callMessages: NativeMessage[]): Promise<string> => {
+        const reply = await requestChatCompletion(deps.modelConfig, callMessages, () => {}, controller.signal, deps.idleTimeoutMs, deps.retryDelaysMs, undefined, countRequestAttempt, undefined, []);
+        cost.modelCalls += 1;
+        if (reply.usage) {
+            cost.hasUsage = true;
+            cost.promptTokens += reply.usage.promptTokens || 0;
+            cost.completionTokens += reply.usage.completionTokens || 0;
+            if (reply.usage.cachedTokens != null) cost.cachedTokens = (cost.cachedTokens ?? 0) + reply.usage.cachedTokens;
+            if (reply.usage.reasoningTokens != null) cost.reasoningTokens = (cost.reasoningTokens ?? 0) + reply.usage.reasoningTokens;
+        }
+        appendCostEntry({ type: "call", ts: new Date().toISOString(), conversationId: ledgerConversationId, txnId, model: deps.modelConfig.model, promptTokens: reply.usage?.promptTokens ?? null, completionTokens: reply.usage?.completionTokens ?? null, toolCalls: 0, generationCalls: 0 }, deps.costLedgerDir);
+        return reply.content;
+    };
+    /** 本轮的意图与计划绑定（AG-1）：在 try 外声明，失败收尾（catch）也要按绑定收尾计划状态。 */
+    let turnIntent: AgentIntent | null = null;
+    let boundPlan: AgentPlan | undefined;
+    let boundPlanVersion = 0;
+    const planStore: PlanStore | null = isSubagent ? null : (deps.planStore ?? getDefaultPlanStore());
+    let settleBoundPlan: (outcome: "done" | "failed") => void = () => {};
     /** 本轮消息数组与轮次起点：回合失败收尾落盘时要引用，故在 try 外捕获（messages 在 try 内构建并原地增长）。 */
     let turnCapture: { messages: NativeMessage[]; turnStart: number } | null = null;
     try {
@@ -443,9 +571,58 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         // 无快照来源或无画布时不注入，行为与此前一致。摘要只是观察快照：执行 ops 时 session 侧会把当时的
         // 状态版本随请求回带并记入审计（版本校验拒绝是 AG-2 的事，本批不做）。
         const canvasSnapshot = deps.getCanvasSnapshot?.() ?? null;
-        if (canvasSnapshot) {
-            const canvasSummary = buildCanvasStateSummary(canvasSnapshot);
-            if (canvasSummary) messages.push({ role: "system", content: `以下是当前画布的结构摘要（每轮刷新；其中的版本号是画布内容指纹，用户手动改动画布后会变）：\n\n${canvasSummary}` });
+        const canvasSummary = canvasSnapshot ? buildCanvasStateSummary(canvasSnapshot) : null;
+        if (canvasSummary) messages.push({ role: "system", content: `以下是当前画布的结构摘要（每轮刷新；其中的版本号是画布内容指纹，用户手动改动画布后会变）：\n\n${canvasSummary}` });
+        // 意图分类与计划绑定（AG-1）：分类决定本轮下发的工具子集；create 意图出计划、经用户确认后按步执行；
+        // 已有执行中计划的会话直接续跑。子回合不分类、不出计划（决策面保持在父回合）。
+        // 分类/计划任一步失败都不阻塞回合：意图为空时工具回退全量，计划缺失时按普通回合继续。
+        if (!isSubagent && planStore) {
+            const binding = await resolveTurnIntentAndPlan({
+                prompt,
+                snapshot: canvasSnapshot,
+                canvasSummary,
+                conversationId,
+                projectId: projectId || undefined,
+                chat: auxModelCall,
+                askUser: (spec) => deps.callTool("ask_user", spec),
+                planStore,
+                threshold: deps.intentThreshold,
+                modelChannel: deps.intentClassification === true,
+                emit,
+            });
+            turnIntent = binding.intent;
+            boundPlan = binding.plan;
+            boundPlanVersion = binding.version;
+            if (binding.marker) history = [...history, binding.marker];
+            if (binding.context) messages.push({ role: "system", content: `以下是当前正在执行的计划（每轮刷新，以计划存储中的最新版本为准）：\n\n${binding.context}` });
+            if (binding.note) messages.push({ role: "system", content: binding.note });
+            settleBoundPlan = (outcome) => {
+                if (!boundPlan || !conversationId) return;
+                try {
+                    let plan = planStore.get(boundPlan.id);
+                    if (!plan || plan.status !== "executing") return;
+                    // 步边界版本切换：回合期间计划被修订出新版时，先切到新版再推进，不硬切正在收尾的这一步。
+                    if (plan.version !== boundPlanVersion) {
+                        const switched = switchPlanToLatest(planStore, plan.id, boundPlanVersion);
+                        if (switched.switched && switched.plan) {
+                            plan = switched.plan;
+                            boundPlanVersion = plan.version;
+                            emitPlanEvents(emit, plan);
+                            emit("agent_log", { text: `计划已更新到 v${plan.version}，按新版本继续执行` });
+                        }
+                    }
+                    const advanced = advancePlanStep(planStore, plan.id, outcome, outcome === "failed" ? "本轮执行未成功收尾" : undefined);
+                    if (advanced) {
+                        boundPlan = advanced;
+                        boundPlanVersion = advanced.version;
+                        emitPlanEvents(emit, advanced);
+                        const current = historyStore.get(conversationId);
+                        historyStore.set(conversationId, stripHistoryImages([...current, planHistoryMessage(advanced)]), { model: deps.modelConfig.model });
+                    }
+                } catch {
+                    /* 计划回写失败不影响回合结论。 */
+                }
+            };
         }
         messages.push(...toModelContextMessages(history));
         const turnStart = messages.length;
@@ -505,7 +682,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             }, countRequestAttempt, (reasoningDelta) => {
                 // 思考增量走与 Codex 同形的 reasoning item 通道（item.updated 带 delta，完成时另发 item.completed 带 summary）。
                 emit("agent_event", { agent: "native", type: "item.updated", item: { type: "reasoning", id: reasoningItemId, delta: reasoningDelta } });
-            }, isSubagent ? nativeTools(SUBAGENT_ALLOWED_TOOLS) : undefined);
+            }, isSubagent ? nativeTools(SUBAGENT_ALLOWED_TOOLS) : nativeTools(undefined, turnIntent));
             const callGenerationCalls = reply.toolCalls.filter((call) => GENERATION_TOOL_NAMES.has(call.function.name)).length;
             cost.modelCalls += 1;
             cost.toolCalls += reply.toolCalls.length;
@@ -533,6 +710,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             if (reply.content) emit("agent_event", { agent: "native", type: "item.completed", item: { type: "agent_message", id: itemId, text: reply.content } });
             if (!reply.toolCalls.length) {
                 if (conversationId) historyStore.set(conversationId, stripHistoryImages([...history, ...messages.slice(turnStart)]), { model: deps.modelConfig.model });
+                settleBoundPlan("done");
                 emit("agent_done", { agent: "native", code: 0 });
                 return buildResult("");
             }
@@ -579,6 +757,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             }
         }
         const maxRoundsMessage = `已达到单轮最大工具调用轮数（${MAX_ROUNDS} 轮），本次任务已停止`;
+        settleBoundPlan("failed");
         emit("agent_error", { message: maxRoundsMessage });
         emit("agent_done", { agent: "native", code: 1 });
         return buildResult(maxRoundsMessage);
@@ -596,6 +775,8 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 /* 落盘失败不掩盖原始错误，照常走下面的报错通道。 */
             }
         }
+        // 计划收尾：非用户停止的失败回合把当前步标失败（计划随之 failed，不再往下走）；用户停止不推进，计划保持执行态等续跑。
+        if (!controller.signal.aborted) settleBoundPlan("failed");
         const aborted = controller.signal.aborted;
         if (aborted) {
             emit("agent_error", agentErrorPayload("已被用户停止", "ABORTED"));

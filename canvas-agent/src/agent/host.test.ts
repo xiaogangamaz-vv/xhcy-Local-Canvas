@@ -38,6 +38,14 @@ function startReasoningUsageServer() {
         req.on("data", (chunk) => (raw += chunk));
         req.on("end", () => {
             res.writeHead(200, { "content-type": "text/event-stream" });
+            // AG-1：原生 provider 默认开启意图分类通道，分类请求先到——回一份不带 usage 的分类结果，
+            // 本服务的 usage 断言只归主请求（分类是系统开销，不混进回合用量口径验证）。
+            const firstMessage = (() => { try { return String((JSON.parse(raw) as { messages?: Array<{ content?: unknown }> }).messages?.[0]?.content ?? ""); } catch { return ""; } })();
+            if (firstMessage.includes("意图分类器")) {
+                res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '{"intent":"ask","targets":[],"confidence":0.9}' } }] })}\n\n`);
+                res.end("data: [DONE]\n\n");
+                return;
+            }
             res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "先想" } }] })}\n\n`);
             res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "再想" } }] })}\n\n`);
             res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "答案" } }] })}\n\n`);
