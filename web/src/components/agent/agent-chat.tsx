@@ -11,6 +11,7 @@ import { useAgentStore, type AgentChatItem, type AgentPendingApproval, type Agen
 import { providerLabel } from "./agent-runtimes";
 import { AgentApprovalCard, AgentAskCard, AgentChatMessage, AgentCommandGroup, AgentPendingToolCard, AgentToolCard, AgentWorkingMessage } from "./agent-chat-message";
 import { AgentEmptyState } from "./agent-empty-state";
+import type { AgentPlanCardActions } from "./plan-card";
 import { agentMessageToChatMessage, currentPlanMessage, isPlanMessage, latestPlanMessage, toolCallDetail, toolName, workingActivity } from "./agent-event-formatters";
 import { AgentScrollToBottom } from "./agent-scroll-to-bottom";
 
@@ -44,6 +45,7 @@ export function AgentChatTimeline({
     onAskCancel,
     onSuggestion,
     nativeTurnActions,
+    planActions,
     onWorkflow,
     onOpenSkills,
 }: {
@@ -62,6 +64,8 @@ export function AgentChatTimeline({
     onAskCancel: (ask: AgentPendingAsk) => void;
     onSuggestion: (prompt: string) => void;
     nativeTurnActions?: AgentNativeTurnActions;
+    /** AG-1 批 2：计划卡的确认/重规划入口（面板传入，卡片修订/重试/历史走服务端直调）。 */
+    planActions?: AgentPlanCardActions;
     onWorkflow?: (id: "ecommerce" | "storyboard") => void;
     onOpenSkills?: () => void;
 }) {
@@ -133,7 +137,7 @@ export function AgentChatTimeline({
                     {idle ? <AgentEmptyState theme={theme} connected={connected} onPick={onSuggestion} onWorkflow={onWorkflow} onOpenSkills={onOpenSkills} /> : null}
                     {timeline.map((entry) => entry.type === "commands"
                         ? <AgentCommandGroupRow key={entry.id} items={entry.items} theme={theme} />
-                        : <AgentChatMessageRow key={entry.item.id} item={entry.item} theme={theme} turnActions={nativeTurnActions} turnIndex={entry.item.role === "user" ? userTurns.index.get(entry.item.id) : undefined} isLastUser={entry.item.id === userTurns.lastUserId} />)}
+                        : <AgentChatMessageRow key={entry.item.id} item={entry.item} theme={theme} turnActions={nativeTurnActions} planActions={planActions} turnIndex={entry.item.role === "user" ? userTurns.index.get(entry.item.id) : undefined} isLastUser={entry.item.id === userTurns.lastUserId} />)}
                     {pendingTool ? (
                         <AgentPendingToolCard
                             summary={summarizeCanvasAgentOps(pendingTool.input?.ops || []) || toolName(pendingTool.name)}
@@ -166,12 +170,12 @@ export function AgentTaskProgress({ theme, busy }: { theme: (typeof canvasThemes
     );
 }
 
-const AgentChatMessageRow = memo(function AgentChatMessageRow({ item, theme, turnActions, turnIndex, isLastUser }: { item: AgentChatItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; turnActions?: AgentNativeTurnActions; turnIndex?: number; isLastUser?: boolean }) {
+const AgentChatMessageRow = memo(function AgentChatMessageRow({ item, theme, turnActions, planActions, turnIndex, isLastUser }: { item: AgentChatItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; turnActions?: AgentNativeTurnActions; planActions?: AgentPlanCardActions; turnIndex?: number; isLastUser?: boolean }) {
     const endpoint = useAgentStore((state) => state.url);
     const token = useAgentStore((state) => state.token);
     return (
         <div className="group" style={item.streamId ? undefined : historyMessageStyle}>
-            <AgentChatMessage item={agentMessageToChatMessage(item, endpoint, token)} theme={theme} />
+            <AgentChatMessage item={agentMessageToChatMessage(item, endpoint, token)} theme={theme} planActions={planActions} />
             {turnActions && turnIndex !== undefined ? <AgentNativeTurnActionRow actions={turnActions} toTurn={turnIndex} isLastUser={Boolean(isLastUser)} theme={theme} /> : null}
             {item.role === "error" && item.resendClientMessageId && turnActions?.onResendError ? <AgentErrorResendRow actions={turnActions} item={item} theme={theme} /> : null}
         </div>

@@ -141,7 +141,7 @@ export type TurnResult = {
  * provider 内部仍可按各自方言 emit，方言在宿主边界由 bot-events.ts 的翻译层收敛，不许越过边界。
  * 事件集在原类型契约（delta/thinking/tool_use/tool_result/session/usage/error）之上补齐面板既有
  * 消费面所需的回合生命周期与长尾项：message（正文定稿）、tool_update（非正文/思考类 item 的增量）、
- * plan（计划更新）、turn_started/turn_completed/done（回合起止与通道收尾）、server_request（Codex
+ * plan（计划更新）、plan_detail（计划详情，AG-1 批 2）、turn_started/turn_completed/done（回合起止与通道收尾）、server_request（Codex
  * 服务端请求的留痕事件）、raw（未识别方言的无损兜底，消费者默认忽略，只进日志）。
  */
 export type BotEvent =
@@ -163,6 +163,11 @@ export type BotEvent =
     | { t: "tool_result"; id: string; is_error: boolean; text?: string; itemType: string; item: Record<string, unknown> }
     /** 计划更新（Codex plan）：plan 是步骤数组原文，explanation 是上游说明。 */
     | { t: "plan"; plan: unknown; explanation?: unknown; status?: string }
+    /**
+     * 计划详情（AG-1 批 2：native plan.detail）：plan 是完整 AgentPlan（id/版本/意图/步骤/付费估计/
+     * 画布版本），面板据此渲染可修订的计划卡；缺字段由面板降级渲染，翻译层不补字段。
+     */
+    | { t: "plan_detail"; plan: unknown }
     /** 用量更新：usage 是线上既有形状（input_tokens/output_tokens/cached_input_tokens…），消费者按字段读取。 */
     | { t: "usage"; usage: Record<string, unknown> }
     /** 会话续接凭据已确定（provider 内部多已自行持有，面板一般不消费，保留给协议完整性）。 */

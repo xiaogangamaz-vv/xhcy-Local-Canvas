@@ -172,6 +172,24 @@ updatedAt: Date.now(),
 };
 }
 
+/**
+* 失败计划重试（AG-1 批 2，计划卡「重试」入口）：只接受 failed 态计划——失败步回到 pending
+* （失败附注清除，避免旧原因留在新一轮里）、其余步状态不动，计划回 executing 并点亮第一步；
+* 非失败态或不存在的计划原样返回，不改状态（调用方据此判 409/404）。
+*/
+export function retryPlan(store: PlanStore, planId: string): AgentPlan | undefined {
+const plan = store.get(planId);
+if (!plan || plan.status !== "failed") return plan;
+const steps = plan.steps.map((step) => {
+if (step.status !== "failed") return step;
+const { note: _staleNote, ...rest } = step;
+return {...rest, status: "pending" as PlanStepStatus};
+});
+const next = ensureRunningStep({...plan, steps, status: "executing" as PlanStatus, updatedAt: Date.now()});
+store.save(next);
+return next;
+}
+
 /** 当前应执行的步：正在跑的优先，其次第一个 pending；全部收尾时返回 null。 */
 export function currentPlanStep(plan: AgentPlan): PlanStep | null {
 return plan.steps.find((step) => step.status === "running")?? plan.steps.find((step) => step.status === "pending")?? null;

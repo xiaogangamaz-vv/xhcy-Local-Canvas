@@ -15,6 +15,7 @@ import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generat
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
 import { messageMetadataStore } from "../agent/message-metadata.js";
 import { getDefaultProjectMemoryStore } from "../agent/project-memory.js";
+import { emitPlanEvents, getDefaultPlanStore, retryPlan, revisePlan, type PlanRevision, type PlanStore } from "../agent/plans.js";
 import { bindNativeProviderDeps, listProviderDescriptors } from "../agent/providers.js";
 import { botEventEnvelope, isLegacyTurnEventType } from "../agent/bot-events.js";
 import { createCanvasMcpHttpHandler } from "./mcp-http.js";
@@ -78,6 +79,74 @@ export function registerProviderTurnRoutes(app: express.Express, emit: (type: st
         void Promise.all(targets.map((handle) => provider.stop(handle))).catch(() => {});
         res.json({ ok: true });
     });
+}
+
+/**
+ * 计划卡路由（AG-1 批 2，web 计划卡的调用面；只动计划存储与事件，不碰代理路由与模型参数）：
+ * GET /agent/native/plans/:id——最新版 + 全部版本摘要（步骤摘要，供历史留痕入口）；
+ * POST /agent/native/plans/:id/revise——按 PlanRevision 出新版（删步/改步/改序），旧版留痕；
+ * POST /agent/native/plans/:id/retry——失败计划重试（失败步回 pending、计划回 executing）。
+ * 修订/重试成功后都经 emit 下发 plan.updated + plan.detail，面板实时刷新；执行中修订的版本切换
+ * 仍由回合入口的步边界切换口径接管（plans.ts 的 switchPlanToLatest），这里不硬切正在跑的步。
+ */
+export function registerPlanRoutes(app: express.Express, emit: (type: string, payload: unknown) => void, store: PlanStore = getDefaultPlanStore()) {
+    app.get("/agent/native/plans/:id", (req, res) => {
+        const plan = store.get(req.params.id);
+        if (!plan) return res.status(404).json({ ok: false, error: "计划不存在" });
+        res.json({ ok: true, plan, versions: planVersionSummaries(store, plan.id) });
+    });
+    app.post("/agent/native/plans/:id/revise", (req, res) => {
+        const plan = store.get(req.params.id);
+        if (!plan) return res.status(404).json({ ok: false, error: "计划不存在" });
+        const revision = parsePlanRevision(req.body?.revision);
+        if (!revision) return res.status(400).json({ ok: false, error: "revision 须包含 removeIndexes、updates 或 move 其中至少一项" });
+        let next;
+        try {
+            next = revisePlan(plan, revision);
+        } catch (error) {
+            return res.status(400).json({ ok: false, error: error instanceof Error ? error.message : "修订失败" });
+        }
+        store.save(next);
+        emitPlanEvents(emit, next);
+        res.json({ ok: true, plan: next });
+    });
+    app.post("/agent/native/plans/:id/retry", (req, res) => {
+        const plan = store.get(req.params.id);
+        if (!plan) return res.status(404).json({ ok: false, error: "计划不存在" });
+        if (plan.status !== "failed") return res.status(409).json({ ok: false, error: "只有失败的计划可以重试" });
+        const next = retryPlan(store, plan.id)!;
+        emitPlanEvents(emit, next);
+        res.json({ ok: true, plan: next });
+    });
+}
+
+function planVersionSummaries(store: PlanStore, planId: string) {
+    return store.versions(planId).map((version) => ({
+        version: version.version,
+        title: version.title,
+        status: version.status,
+        updatedAt: version.updatedAt,
+        steps: version.steps.map((step) => ({ index: step.index, action: step.action, expectedOutput: step.expectedOutput, estimatedPaidCalls: step.estimatedPaidCalls, status: step.status })),
+    }));
+}
+
+function parsePlanRevision(value: unknown): PlanRevision | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    const removeIndexes = Array.isArray(record.removeIndexes) ? record.removeIndexes.map(Number).filter((item) => Number.isInteger(item)) : undefined;
+    const updates = Array.isArray(record.updates)
+        ? record.updates.flatMap((item) => {
+              if (!item || typeof item !== "object") return [];
+              const entry = item as Record<string, unknown>;
+              const index = Number(entry.index);
+              if (!Number.isInteger(index)) return [];
+              return [{ index, ...(typeof entry.action === "string" ? { action: entry.action } : {}), ...(typeof entry.expectedOutput === "string" ? { expectedOutput: entry.expectedOutput } : {}), ...(entry.estimatedPaidCalls !== undefined ? { estimatedPaidCalls: Number(entry.estimatedPaidCalls) } : {}) }];
+          })
+        : undefined;
+    const moveRaw = record.move && typeof record.move === "object" ? (record.move as Record<string, unknown>) : undefined;
+    const move = moveRaw && Number.isInteger(Number(moveRaw.fromIndex)) && Number.isInteger(Number(moveRaw.toIndex)) ? { fromIndex: Number(moveRaw.fromIndex), toIndex: Number(moveRaw.toIndex) } : undefined;
+    if (!removeIndexes?.length && !updates?.length && !move) return null;
+    return { ...(removeIndexes?.length ? { removeIndexes } : {}), ...(updates?.length ? { updates } : {}), ...(move ? { move } : {}) };
 }
 
 /** 启动仅监听本机的 Canvas Agent HTTP 服务。 */
@@ -584,6 +653,8 @@ export function startHttpServer() {
     });
     // 通用 provider 回合路由：qwen 起的新 provider 统一走这一条分发/中断，不再逐个加专属路由。
     registerProviderTurnRoutes(app, emit);
+    // 计划卡路由（AG-1 批 2）：修订/历史/重试，见 registerPlanRoutes。
+    registerPlanRoutes(app, emit);
     app.post("/agent/native/turn", (req, res) => {
         const prompt = String(req.body?.prompt || "");
         const baseUrl = String(req.body?.baseUrl || "").trim();

@@ -20,6 +20,7 @@ planEstimatedPaidCalls,
 planEventSteps,
 planHistoryMessage,
 PlanStore,
+retryPlan,
 revisePlan,
 switchPlanToLatest,
 } from "./plans.js";
@@ -244,4 +245,40 @@ const text = buildPlanContextText(plan);
 assert.match(text, /背心主图套图（v1，状态 executing）/);
 assert.match(text, /本轮聚焦第 1 步：分析产品图卖点/);
 assert.equal(planEstimatedPaidCalls(plan), 2);
+});
+
+test("AG-1 批 2 retryPlan：失败计划的失败步回到 pending 并点亮执行，已完成步保留", () => {
+const store = new PlanStore(tempDir());
+const plan = draftPlan();
+store.save(plan);
+confirmPlan(store, plan.id);
+beginPlanExecution(store, plan.id);
+advancePlanStep(store, plan.id, "done");
+advancePlanStep(store, plan.id, "failed", "本轮执行未成功收尾");
+const failed = store.get(plan.id)!;
+assert.equal(failed.status, "failed");
+assert.equal(failed.steps[0].status, "done");
+assert.equal(failed.steps[1].status, "failed");
+assert.equal(failed.steps[1].note, "本轮执行未成功收尾");
+const retried = retryPlan(store, plan.id)!;
+assert.equal(retried.status, "executing");
+assert.equal(retried.version, failed.version);
+assert.equal(retried.steps[0].status, "done");
+assert.equal(retried.steps[1].status, "running");
+assert.equal(retried.steps[1].note, undefined);
+assert.equal(retried.steps[2].status, "pending");
+assert.equal(store.get(plan.id)?.status, "executing");
+});
+
+test("AG-1 批 2 retryPlan：非失败计划与不存在的计划原样返回、不改状态", () => {
+const store = new PlanStore(tempDir());
+const plan = draftPlan();
+store.save(plan);
+assert.equal(retryPlan(store, plan.id)?.status, "draft");
+assert.equal(store.get(plan.id)?.status, "draft");
+assert.equal(retryPlan(store, "no-such-plan"), undefined);
+const done = draftPlan();
+done.status = "completed";
+store.save(done);
+assert.equal(retryPlan(store, done.id)?.status, "completed");
 });

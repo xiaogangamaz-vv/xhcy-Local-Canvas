@@ -13,6 +13,8 @@ import { askDraftValid, askQuestions, buildAskAnswerBody, createAskDraft, toggle
 import { AgentBotFace } from "./agent-bot-face";
 import { AgentCanvasReferencePreview, canvasReferenceIcon, canvasReferenceKindLabel } from "./agent-canvas-reference-preview";
 import { agentInlineTokenClass, agentInlineTokenIconClass, agentInlineTokenMediaClass, agentReferenceMarker, parseAgentInlineTokens } from "./agent-chat-inline-tokens";
+import { AgentPlanDetailCard, type AgentPlanCardActions } from "./plan-card";
+import { normalizePlanDetail } from "./plan-detail";
 
 const streamdownProps = () => ({
     className: "agent-streamdown",
@@ -104,7 +106,7 @@ export type AgentChatMessageItem = {
     streamId?: string;
 };
 
-export function AgentChatMessage({ item, theme, onRejectTool, onApproveTool }: { item: AgentChatMessageItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onRejectTool?: (id: string) => void; onApproveTool?: (id: string) => void }) {
+export function AgentChatMessage({ item, theme, onRejectTool, onApproveTool, planActions }: { item: AgentChatMessageItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onRejectTool?: (id: string) => void; onApproveTool?: (id: string) => void; planActions?: AgentPlanCardActions }) {
     const { t } = useTranslation();
     const isUser = item.role === "user";
     const isSystem = item.role === "system";
@@ -121,7 +123,7 @@ export function AgentChatMessage({ item, theme, onRejectTool, onApproveTool }: {
     }
     if (item.role === "tool") {
         if (objectField(item.detail, "status") === "pending") return <AgentPendingToolCard summary={item.text} detail={item.detail} theme={theme} onReject={() => onRejectTool?.(item.id)} onApprove={() => onApproveTool?.(item.id)} />;
-        return <AgentToolCard title={item.title || tr("toolCall")} text={item.text} detail={item.detail} theme={theme} />;
+        return <AgentToolCard title={item.title || tr("toolCall")} text={item.text} detail={item.detail} theme={theme} planActions={planActions} />;
     }
     return (
         <div className="flex flex-col">
@@ -321,9 +323,15 @@ function toneColor(tone: AgentStatusTone, theme: (typeof canvasThemes)[keyof typ
     return theme.node.faint;
 }
 
-export function AgentToolCard({ title, text, detail, theme }: { title: string; text: string; detail?: unknown; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+export function AgentToolCard({ title, text, detail, theme, planActions }: { title: string; text: string; detail?: unknown; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; planActions?: AgentPlanCardActions }) {
     const plan = planDetail(detail);
     if (plan) return <AgentPlanCard title={title} plan={plan} theme={theme} />;
+    // AG-1 批 2：plan.detail 的完整计划卡（kind "plan-detail"，归一失败时不渲染空卡）。
+    if (objectField(detail, "kind") === "plan-detail") {
+        const fullPlan = normalizePlanDetail(objectField(detail, "plan"));
+        if (!fullPlan) return null;
+        return <AgentPlanDetailCard plan={fullPlan} theme={theme} actions={planActions} />;
+    }
     const kind = String(objectField(detail, "kind") || "");
     if (kind === "reasoning") return <AgentReasoningSummary text={text} detail={detail} theme={theme} />;
     if (kind === "command") return <AgentCommandGroup items={[{ id: title, text, detail }]} theme={theme} />;

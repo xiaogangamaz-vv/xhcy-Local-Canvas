@@ -59,6 +59,7 @@ import {
     mergeStreamText,
     normalizeHistoryMessages,
     normalizeText,
+    objectField,
     parseEventData,
     promptWithAttachments,
     promptWithCanvasReferences,
@@ -75,6 +76,9 @@ import {
     type BotEventEnvelope,
 } from "./agent-event-formatters";
 import { emptyAgentMessageQueue, enqueueQueuedMessage, markQueuedMessageFailed, planQueueDrain, removeQueuedMessage, takeQueuedMessage, type AgentQueueContext } from "./agent-message-queue";
+import { askQuestions } from "./agent-ask";
+import type { AgentPlanCardActions } from "./plan-card";
+import { isNewerPlan, normalizePlanDetail, planDetailEnvelope, type AgentPlanView } from "./plan-detail";
 import { peekPendingAgentMessage, setPendingAgentMessage, takePendingAgentMessage } from "@/lib/canvas/pending-agent-message";
 import { findProvider, isGenericRuntime, isThreadlessAgent, providerLabel, readProviderConversationId, readProviderModel, writeProviderConversationId, writeProviderModel } from "./agent-runtimes";
 import { AgentHistoryView, AgentNativeHistoryView } from "./agent-history-view";
@@ -695,6 +699,27 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         source.addEventListener("bot_event", (event) => {
             const envelope = parseEventData<BotEventEnvelope>(event);
             if (!envelope) return;
+            // AG-1 批 2：plan.detail 不走 formatters 的还原表（PT-041 错误呈现路径不动），
+            // 在此直接拦截为面板既有消费形状，交给 handleAgentEvent 的 plan.detail 分支渲染计划卡；
+            // 未知事件类型仍由 fromBotEventEnvelope 的默认分支忽略（回归锁在 agent-event-formatters.test.ts）。
+            const planDetail = planDetailEnvelope(envelope as unknown);
+            if (planDetail) {
+                if (!isCurrentConnection()) return;
+                const data: AgentEventPayload = {
+                    agent: planDetail.agent,
+                    ...(planDetail.threadId ? { threadId: planDetail.threadId, thread_id: planDetail.threadId } : {}),
+                    ...(planDetail.turnId ? { turnId: planDetail.turnId, turn_id: planDetail.turnId } : {}),
+                    ...(planDetail.replayed ? { replayed: true } : {}),
+                    type: "plan.detail",
+                    plan: planDetail.plan,
+                };
+                enqueueEvent(() => {
+                    if (!isThreadlessAgent(data.agent) && !isCurrentThreadEvent(data)) return;
+                    if (!registerLiveAgentTurn(data, authoritativeHistoryTurnsRef.current, liveTurnKeysRef.current)) return;
+                    return handleAgentEvent(data);
+                });
+                return;
+            }
             const dispatch = fromBotEventEnvelope(envelope);
             if (dispatch.kind === "ignore") return;
             if (dispatch.kind === "done") {
@@ -2401,6 +2426,17 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             if (plan) upsertActivityMessage(scopeEventChatItem(event, { ...plan, id: "synthetic:plan" }, "synthetic:plan"));
             return;
         }
+        if (event.type === "plan.detail") {
+            const view = normalizePlanDetail(event.plan);
+            if (!view) return;
+            const scoped = scopeEventChatItem(event, { id: "synthetic:plan-detail", role: "tool", text: "" }, "synthetic:plan-detail");
+            const current = useAgentStore.getState().messages.find((message) => message.id === scoped.id);
+            const currentPlan = normalizePlanDetail(objectField(current?.detail, "plan"));
+            // 多计划并存只渲染最新版本（同族按 version 取大者；不同族直接替换）。
+            if (currentPlan && !isNewerPlan(currentPlan, view)) return;
+            upsertActivityMessage({ ...scoped, title: view.title, text: view.title, detail: { kind: "plan-detail", plan: view } });
+            return;
+        }
         if (event.type === "item.completed" && event.item?.type === "error") {
             showAgentError(event.item.message, event, !event.replayed);
             return;
@@ -2484,6 +2520,30 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             return;
         }
         setAgentState({ messages: currentMessages.map((message, itemIndex) => itemIndex === index ? { ...message, text: isDelta ? `${message.text}${text}` : mergeStreamText(message.text, text) } : message) });
+    };
+
+    // AG-1 批 2：计划卡的确认/重规划入口（面板侧动作，卡片本身只负责渲染与修订调用）。
+    // 确认优先作答待确认的计划 ask 卡（native.ts 的 execute/hold 提问）；没有待确认提问时
+    // 发一轮「按计划执行」消息走正常回合入口（服务端据此确认并开始执行）；忙时发不出去则把
+    // 文案放回输入框，由用户手动发送，不静默丢弃。
+    const planActions: AgentPlanCardActions = {
+        onConfirm: (plan: AgentPlanView) => {
+            const pending = useAgentStore.getState().pendingAsks.find((ask) => askQuestions(ask.spec).some((question) => question.options.some((option) => option.id === "execute")));
+            if (pending) {
+                void submitAsk(pending, { selected: ["execute"], otherText: "" });
+                return;
+            }
+            const prompt = `按计划执行「${plan.title}」`;
+            void sendNativePrompt(prompt, prompt, [], []).then((sent) => {
+                if (!sent) setAgentState({ prompt });
+            });
+        },
+        onReplan: (plan: AgentPlanView) => {
+            const prompt = `请重新规划「${plan.title}」（原计划 v${plan.version}，意图 ${plan.intent || "create"}）。请先出一个新计划让我确认，不要直接执行。`;
+            void sendNativePrompt(prompt, prompt, [], []).then((sent) => {
+                if (!sent) setAgentState({ prompt });
+            });
+        },
     };
 
     const connectionStatus = t(connectError ? "agent.status.failed" : connected ? "agent.status.connected" : enabled ? "agent.status.connecting" : "agent.status.disconnected");
@@ -2626,7 +2686,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                             </button>
                         </div>
                     ) : null}
-                    <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} pendingAsks={pendingAsks} askSubmittingId={askSubmittingId} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onAskSubmit={submitAsk} onAskCancel={cancelAsk} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} nativeTurnActions={runtime === "native" && nativeConversationId ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn, onResendError: resendFailedNativeTurn } : undefined} />
+                    <AgentChatTimeline theme={theme} runtime={runtime} pendingTool={pendingTool} pendingApprovals={pendingApprovals} pendingAsks={pendingAsks} askSubmittingId={askSubmittingId} sending={sending} waiting={waiting} onRejectTool={rejectPendingTool} onApproveTool={approvePendingTool} onApprovalDecision={decideApproval} onAskSubmit={submitAsk} onAskCancel={cancelAsk} onSuggestion={(suggested) => setAgentState({ prompt: suggested })} onWorkflow={(id) => { const workflow = AGENT_WORKFLOWS.find((item) => item.id === id); if (workflow) startWorkflow(workflow); }} onOpenSkills={() => setAgentState({ activeTab: "skills" })} planActions={planActions} nativeTurnActions={runtime === "native" && nativeConversationId ? { disabled: sending || waiting || conversationBusy, onRegenerate: regenerateNativeTurn, onEdit: editNativeTurn, onDelete: deleteNativeTurn, onFork: forkNativeTurn, onResendError: resendFailedNativeTurn } : undefined} />
                     <AgentTaskProgress theme={theme} busy={sending || waiting} />
                     {tokenUsage ? <AgentUsageBar usage={tokenUsage} theme={theme} /> : null}
                     <ComposerChipRow

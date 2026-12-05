@@ -66,6 +66,9 @@ export function translateLegacyTurnEvent(type: string, payload: unknown): BotEve
         }
         case "plan.updated":
             return { t: "plan", plan: data.plan, ...(data.explanation !== undefined ? { explanation: data.explanation } : {}), ...(text(data.status) ? { status: text(data.status) } : {}) };
+        case "plan.detail":
+            // AG-1 批 2：完整计划原样下发，面板渲染计划卡；缺 plan 字段时仍翻译、面板侧降级渲染。
+            return { t: "plan_detail", plan: data.plan };
         case "usage.updated":
             return { t: "usage", usage: record(data.usage) };
         case "server.request":

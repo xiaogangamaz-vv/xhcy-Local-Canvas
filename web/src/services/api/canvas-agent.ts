@@ -176,6 +176,30 @@ export function forkNativeConversation(endpoint: string, token: string, id: stri
     return fetchAgentJson<AgentNativeForkResponse>(endpoint, token, `/agent/native/conversations/${encodeURIComponent(id)}/fork`, jsonPost({ toTurn }));
 }
 
+/** AG-1 批 2：计划卡的服务端调用面（与 agent 侧 registerPlanRoutes 同契约）。 */
+export type AgentPlanRevisionInput = {
+    removeIndexes?: number[];
+    updates?: Array<{ index: number; action?: string; expectedOutput?: string; estimatedPaidCalls?: number }>;
+    move?: { fromIndex: number; toIndex: number };
+};
+export type AgentPlanResponse = { ok?: boolean; plan?: Record<string, unknown>; error?: string };
+export type AgentPlanVersionsResponse = { ok?: boolean; plan?: Record<string, unknown>; versions?: Array<Record<string, unknown>>; error?: string };
+
+/** 读取计划最新版与全部版本摘要（历史留痕入口）。 */
+export function fetchAgentPlan(endpoint: string, token: string, id: string) {
+    return fetchAgentJson<AgentPlanVersionsResponse>(endpoint, token, `/agent/native/plans/${encodeURIComponent(id)}`);
+}
+
+/** 修订计划（删步/改步/改序）：服务端出新版并下发 plan.updated + plan.detail，返回新版计划。 */
+export function reviseAgentPlan(endpoint: string, token: string, id: string, revision: AgentPlanRevisionInput) {
+    return fetchAgentJson<AgentPlanResponse>(endpoint, token, `/agent/native/plans/${encodeURIComponent(id)}/revise`, jsonPost({ revision }));
+}
+
+/** 重试失败的计划：失败步回 pending、计划回 executing；非失败计划服务端回 409。 */
+export function retryAgentPlan(endpoint: string, token: string, id: string) {
+    return fetchAgentJson<AgentPlanResponse>(endpoint, token, `/agent/native/plans/${encodeURIComponent(id)}/retry`, jsonPost({}));
+}
+
 export type AgentProjectMemoryEntry = { label: string; content: string; updatedAt: number };
 export type AgentProjectMemoryResponse = { ok?: boolean; projectId?: string; entries?: AgentProjectMemoryEntry[]; degraded?: boolean };
 

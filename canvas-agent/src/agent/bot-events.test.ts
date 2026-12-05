@@ -75,3 +75,25 @@ test("认不出的方言进 raw 兜底不丢弃；信封装入作用域字段", 
     assert.deepEqual(envelope, { v: 1, agent: "claude", threadId: "th-1", turnId: "tu-1", sourceClientId: "web-1", event: { t: "turn_started" } });
     assert.equal(botEventEnvelope("chat_message", { text: "x" }), null);
 });
+
+test("AG-1 批 2：plan.detail 翻译为 plan_detail 事件，完整 Plan 原样下发", () => {
+    const plan = {
+        id: "plan-1", version: 2, intent: "create", title: "背心主图套图",
+        steps: [
+            { index: 1, action: "分析卖点", expectedOutput: "卖点清单", estimatedPaidCalls: 0, status: "done" },
+            { index: 2, action: "生成白底主图", expectedOutput: "主图节点", estimatedPaidCalls: 2, status: "running" },
+        ],
+        status: "executing", canvasVersion: "cv-abc", createdAt: 1, updatedAt: 2,
+    };
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "plan.detail", plan }), { t: "plan_detail", plan });
+    const envelope = botEventEnvelope("agent_event", { agent: "native", thread_id: "th-1", turnId: "tu-1", type: "plan.detail", plan });
+    assert.deepEqual(envelope, { v: 1, agent: "native", threadId: "th-1", turnId: "tu-1", event: { t: "plan_detail", plan } });
+});
+
+test("AG-1 批 2：plan.detail 缺 plan 字段时仍翻译（面板侧降级渲染、不报错）", () => {
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "plan.detail" }), { t: "plan_detail", plan: undefined });
+});
+
+test("AG-1 批 2：未知事件类型仍进 raw 兜底（回归锁）", () => {
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "plan.unknown", plan: {} }), { t: "raw", type: "plan.unknown", payload: { type: "plan.unknown", plan: {} } });
+});
