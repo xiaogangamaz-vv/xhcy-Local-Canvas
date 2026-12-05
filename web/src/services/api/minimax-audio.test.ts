@@ -5,7 +5,7 @@ import axios, { AxiosError } from "axios";
 import { buildMinimaxSpeechBody, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, normalizeMinimaxAudioSpeedValue } from "@/lib/audio-generation";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { defaultConfig, type AiConfig } from "@/stores/use-config-store";
-import { requestAudioGeneration } from "./audio";
+import { fetchMinimaxVoices, parseMinimaxVoiceList, requestAudioGeneration } from "./audio";
 
 // Observe a promise's settlement without expect().rejects (本机 Bun 对 pending promise 的
 // .rejects 会阻塞事件循环)；与 media-proxy-fallback.test.ts 的 track() 同一模式。
@@ -274,5 +274,40 @@ describe("minimax native speech proxy fallback", () => {
         await tracked.done;
         expect(tracked.state.rejected).toBe(true);
         expect(fetchCalls).toHaveLength(0);
+    });
+});
+
+describe("minimax voice list (get_voice)", () => {
+    test("direct get_voice parses the three upstream arrays", async () => {
+        mockDirectSuccess({ system_voice: [{ voice_id: "sys-1", voice_name: "温柔女声" }, { voice_id: "sys-2" }], voice_cloning: [{ voice_id: "clone-1" }], voice_generation: [] });
+        const groups = await fetchMinimaxVoices(minimaxConfig());
+        expect(groups.system).toEqual([
+            { voiceId: "sys-1", label: "温柔女声（sys-1）" },
+            { voiceId: "sys-2", label: "sys-2" },
+        ]);
+        expect(groups.cloning).toEqual([{ voiceId: "clone-1", label: "clone-1" }]);
+        expect(groups.generation).toEqual([]);
+        expect(postCalls[0].url).toContain("/get_voice");
+        expect(postCalls[0].body).toEqual({ voice_type: "all" });
+    });
+
+    test("parseMinimaxVoiceList drops items without a voice id and tolerates non-object payloads", () => {
+        expect(parseMinimaxVoiceList({ system_voice: [{ voice_id: " " }, { voice_id: "ok" }, "junk", null] })).toEqual({
+            system: [{ voiceId: "ok", label: "ok" }],
+            cloning: [],
+            generation: [],
+        });
+        expect(parseMinimaxVoiceList(null)).toEqual({ system: [], cloning: [], generation: [] });
+        expect(parseMinimaxVoiceList("nope")).toEqual({ system: [], cloning: [], generation: [] });
+    });
+
+    test("direct network failure falls back to the agent proxy", async () => {
+        postSpy = spyOn(axios, "post").mockImplementation(async () => {
+            throw new AxiosError("Network Error", "ERR_NETWORK");
+        });
+        mockAgentFetch(() => new Response(JSON.stringify({ ok: true, status: 200, data: { system_voice: [{ voice_id: "sys-9" }] } }), { status: 200, headers: { "content-type": "application/json" } }));
+        const groups = await fetchMinimaxVoices(minimaxConfig());
+        expect(groups.system).toEqual([{ voiceId: "sys-9", label: "sys-9" }]);
+        expect(fetchCalls[0].url).toContain("/agent/audio/get-voice");
     });
 });

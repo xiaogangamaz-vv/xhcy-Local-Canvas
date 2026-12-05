@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioSpeechRequest, parseAudioT2aRequest, parseVideoRequest, proxyAudioSpeech, proxyAudioT2a, proxyVideoRequest } from "./media-proxy.js";
+import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioGetVoiceRequest, parseAudioSpeechRequest, parseAudioT2aRequest, parseVideoRequest, proxyAudioGetVoice, proxyAudioSpeech, proxyAudioT2a, proxyVideoRequest } from "./media-proxy.js";
 
 function captureFetch(response: Response) {
     const seen: { url?: string; method?: string; authorization?: string; contentType?: string; body?: unknown } = {};
@@ -184,6 +184,27 @@ test("proxyAudioT2a keeps upstream error status and body in the envelope instead
     const busy = await proxyAudioT2a(parseAudioT2aRequest({ baseUrl: "https://api.example.com", apiKey: "k", body: { model: "speech-2.8-hd", text: "念" } }), { fetchFn: plain.fetchFn });
     assert.equal(busy.status, 503);
     assert.equal(busy.data, "upstream busy page");
+});
+
+test("proxyAudioGetVoice posts voice_type all to /get_voice and returns the upstream list envelope", async () => {
+    const payload = { system_voice: [{ voice_id: "sys-1" }], voice_cloning: [], voice_generation: [] };
+    const { seen, fetchFn } = captureFetch(new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } }));
+    const result = await proxyAudioGetVoice(parseAudioGetVoiceRequest({ baseUrl: "https://api.example.com", apiKey: "good-key" }), { fetchFn });
+    assert.equal(seen.url, "https://api.example.com/v1/get_voice");
+    assert.equal(seen.method, "POST");
+    assert.equal(seen.authorization, "Bearer good-key");
+    assert.equal(seen.contentType, "application/json");
+    assert.deepEqual(seen.body, { voice_type: "all" });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data, payload);
+});
+
+test("audio get-voice request parsing validates the channel pair like the t2a proxy", () => {
+    const parsed = parseAudioGetVoiceRequest({ baseUrl: "https://example.com", apiKey: "good-key" });
+    assert.equal(parsed.baseUrl, "https://example.com/v1");
+    assert.equal(parsed.apiKey, "good-key");
+    assert.throws(() => parseAudioGetVoiceRequest({ baseUrl: "https://example.com" }), /缺少 API Key/);
+    assert.throws(() => parseAudioGetVoiceRequest({ baseUrl: "ftp://example.com", apiKey: "good-key" }), /http\/https/);
 });
 
 test("media proxy honours the timeout budget: a never-resolving upstream is aborted by the signal", async () => {

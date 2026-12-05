@@ -15,7 +15,7 @@ import { isMinimaxVideoModel, resolveMinimaxVideoResolution } from "./video-plat
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
-type VideoResponse = { id: string; status?: string; error?: { message?: string }; url?: string; result_url?: string; video_url?: string; content?: { video_url?: string; url?: string } | null };
+type VideoResponse = { id?: string; task_id?: string; status?: string; error?: { message?: string }; url?: string; result_url?: string; video_url?: string; content?: { video_url?: string; url?: string } | null };
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
 type RequestOptions = { signal?: AbortSignal };
@@ -265,8 +265,9 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     if (seed !== undefined) body.seed = seed;
     try {
         const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, VIDEO_PATH), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data);
-        if (!created.id) throw new Error(apiText("noVideoTaskId"));
-        return { id: created.id, provider: "openai", model };
+        const taskId = readVideoTaskId(created);
+        if (!taskId) throw new Error(apiText("noVideoTaskId"));
+        return { id: taskId, provider: "openai", model };
     } catch (error) {
         // 直连死在网络层（跨域预检被拒、断网等）且本地 Agent 已连接时，回退 Agent 代理重发一次；
         // 超时不回退——请求可能已送达并计费。代理带回的上游状态与原文按状态码处理，不再二次加工。
@@ -275,8 +276,9 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
             if (proxied) {
                 if (proxied.status < 200 || proxied.status >= 300) throw new Error(readApiErrorMessage(proxied.data) || apiText("videoTaskCreateFailed"));
                 const created = unwrapVideoResponse(proxied.data as ApiVideoResponse);
-                if (!created.id) throw new Error(apiText("noVideoTaskId"));
-                return { id: created.id, provider: "openai", model };
+                const taskId = readVideoTaskId(created);
+                if (!taskId) throw new Error(apiText("noVideoTaskId"));
+                return { id: taskId, provider: "openai", model };
             }
         }
         throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
@@ -510,6 +512,12 @@ function resolveVideoResolutionForCreate(config: AiConfig, model: string) {
 
 function unwrapVideoResponse(payload: ApiVideoResponse) {
     return unwrapEnvelope(payload, apiText("noVideoTask"));
+}
+
+// 平台自有形态的创建响应只给扁平 task_id，没有 id 字段（videoTaskJSON）；Ark 兼容路由才给 id。
+// 两条路都认：id 优先，缺失时读 task_id；都没有才报「没有返回任务 ID」。
+function readVideoTaskId(created: VideoResponse): string | undefined {
+    return created.id || created.task_id || undefined;
 }
 
 function unwrapEnvelope<T>(payload: ApiEnvelope<T>, emptyMessage: string): T {

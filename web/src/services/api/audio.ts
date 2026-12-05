@@ -4,7 +4,7 @@ import i18n from "@/i18n";
 import { audioMimeType, buildMinimaxSpeechBody, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
-import { tryAgentAudioSpeech, tryAgentAudioT2a } from "./agent-media-proxy";
+import { tryAgentAudioGetVoice, tryAgentAudioSpeech, tryAgentAudioT2a } from "./agent-media-proxy";
 import { isNetworkLayerFailure } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
 
@@ -156,6 +156,55 @@ async function audioPluginBlob(result: unknown, format: string): Promise<Blob> {
     const url = source.startsWith("data:") || /^https?:/i.test(source) ? source : `data:${audioMimeType(format)};base64,${source}`;
     const blob = await (await fetch(withLocalProxy(url))).blob();
     return blob.type.startsWith("audio/") ? blob : new Blob([blob], { type: audioMimeType(format) });
+}
+
+export type MinimaxVoice = { voiceId: string; label: string };
+export type MinimaxVoiceGroups = { system: MinimaxVoice[]; cloning: MinimaxVoice[]; generation: MinimaxVoice[] };
+
+/**
+ * 拉取 MiniMax 音色列表：POST {baseUrl}/v1/get_voice {voice_type:"all"}，响应是上游 JSON 原样透传
+ * （system_voice / voice_cloning / voice_generation 三数组，每项至少有 voice_id；平台无默认音色、
+ * 无服务端兜底，不从列表里取 id 就没有合法音色）。直连死在网络层时经 Agent 代理重发一次，
+ * 纪律与原生语音一致：仅网络层失败回退，超时/取消不回退。平台业务错误透原文。
+ */
+export async function fetchMinimaxVoices(config: AiConfig, options?: RequestOptions): Promise<MinimaxVoiceGroups> {
+    const requestConfig = resolveModelRequestConfig(config, config.model || config.audioModel);
+    if (!requestConfig.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
+    if (!requestConfig.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+    let data: unknown;
+    try {
+        const response = await axios.post<unknown>(aiApiUrl(requestConfig, "/get_voice"), { voice_type: "all" }, { headers: aiHeaders(requestConfig), signal: options?.signal });
+        data = response.data;
+    } catch (error) {
+        if (isNetworkLayerFailure(error)) {
+            const proxied = await tryAgentAudioGetVoice({ baseUrl: requestConfig.baseUrl, apiKey: requestConfig.apiKey }, options);
+            if (proxied) {
+                if (proxied.status < 200 || proxied.status >= 300) throw new Error(readApiErrorMessage(proxied.data) || apiText("minimaxVoicesFailed"));
+                return parseMinimaxVoiceList(proxied.data);
+            }
+        }
+        throw new Error(readAxiosError(error, apiText("minimaxVoicesFailed")));
+    }
+    return parseMinimaxVoiceList(data);
+}
+
+/** 解析 get_voice 响应：三数组各取 voice_id（label 优先取 voice_name/name，没有则用 id 本身）；非法形态返回空组，不假造音色。 */
+export function parseMinimaxVoiceList(data: unknown): MinimaxVoiceGroups {
+    const record = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+    const readGroup = (value: unknown): MinimaxVoice[] => {
+        if (!Array.isArray(value)) return [];
+        const voices: MinimaxVoice[] = [];
+        for (const item of value) {
+            if (!item || typeof item !== "object") continue;
+            const entry = item as Record<string, unknown>;
+            const voiceId = typeof entry.voice_id === "string" ? entry.voice_id.trim() : "";
+            if (!voiceId) continue;
+            const name = typeof entry.voice_name === "string" && entry.voice_name.trim() ? entry.voice_name.trim() : typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : "";
+            voices.push({ voiceId, label: name ? `${name}（${voiceId}）` : voiceId });
+        }
+        return voices;
+    };
+    return { system: readGroup(record.system_voice), cloning: readGroup(record.voice_cloning), generation: readGroup(record.voice_generation) };
 }
 
 export async function storeGeneratedAudio(blob: Blob, format = "mp3"): Promise<UploadedFile> {

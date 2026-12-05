@@ -8,7 +8,7 @@ import { interruptClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
 import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval } from "../agent/native.js";
 import { ImageProxyValidationError, parseImageEditRequest, parseImageGenerateRequest, proxyImageEdit, proxyImageGenerate } from "../agent/image-proxy.js";
-import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioSpeechRequest, parseAudioT2aRequest, parseVideoRequest, proxyAudioSpeech, proxyAudioT2a, proxyVideoRequest } from "../agent/media-proxy.js";
+import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioGetVoiceRequest, parseAudioSpeechRequest, parseAudioT2aRequest, parseVideoRequest, proxyAudioGetVoice, proxyAudioSpeech, proxyAudioT2a, proxyVideoRequest } from "../agent/media-proxy.js";
 import { agentErrorPayload, createTurnHandle, getProvider, type TurnHandle } from "../agent/host.js";
 import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
@@ -771,6 +771,18 @@ export function startHttpServer() {
             throw error;
         }
         const result = await proxyAudioT2a(input);
+        res.json({ ok: true, status: result.status, data: result.data });
+    }));
+    /** 音色列表代理：POST /v1/get_voice 拉 MiniMax 音色清单（system_voice / voice_cloning / voice_generation），平台语音渠道浏览器直连同样被跨域预检挡死，改经本地 Agent 代发；回 JSON 信封 { ok, status, data }，上游状态与 body 原样保留，解析归 web 侧；入参校验 400，其余错误走统一兜底。 */
+    app.post("/agent/audio/get-voice", route(async (req, res) => {
+        let input;
+        try {
+            input = parseAudioGetVoiceRequest(req.body);
+        } catch (error) {
+            if (error instanceof MediaProxyValidationError) return res.status(400).json({ ok: false, error: error.message });
+            throw error;
+        }
+        const result = await proxyAudioGetVoice(input);
         res.json({ ok: true, status: result.status, data: result.data });
     }));
     /** 视频代理：视频是任务式接口（建任务/轮询/取内容），Agent 只做带渠道 Key 的通用转发，任务语义归 web 侧。binary=false 回 JSON 信封 { ok, status, data }（上游状态原样保留，含 404）；binary=true 取内容，成功回二进制、上游错误 502 透传原文。 */

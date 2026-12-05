@@ -45,6 +45,24 @@ afterEach(() => {
     postSpy = null;
 });
 
+// Observe a promise's settlement without expect().rejects（本机 Bun 对 pending promise 的
+// .rejects 会阻塞事件循环）；与 media-proxy-fallback.test.ts 的 track() 同一模式。
+function track<T>(promise: Promise<T>) {
+    const state = { settled: false, rejected: false, error: null as Error | null, value: undefined as T | undefined };
+    const done = promise.then(
+        (value) => {
+            state.settled = true;
+            state.value = value;
+        },
+        (error: Error) => {
+            state.settled = true;
+            state.rejected = true;
+            state.error = error;
+        },
+    );
+    return { state, done };
+}
+
 describe("video seed (OpenAI format create body)", () => {
     test("seed set as an integer string is sent as a number", async () => {
         mockPost({ id: "task-1" });
@@ -131,6 +149,22 @@ describe("video MiniMax platform resolution (H3-Lite 480p 400 fix)", () => {
         expect(postCalls).toHaveLength(0);
         expect(String(thrown)).toContain("MiniMax-H3-Lite");
         expect(String(thrown)).toContain("480P");
+    });
+});
+
+describe("video create response task id (platform flat task_id)", () => {
+    test("platform create response with task_id is accepted as the task id", async () => {
+        mockPost({ task_id: "task-9" });
+        const task = await createVideoGenerationTask(videoConfig(), "一只猫", []);
+        expect(task.id).toBe("task-9");
+    });
+
+    test("create response without id or task_id throws instead of returning a task", async () => {
+        mockPost({});
+        const tracked = track(createVideoGenerationTask(videoConfig(), "一只猫", []));
+        await tracked.done;
+        expect(tracked.state.rejected).toBe(true);
+        expect(postCalls).toHaveLength(1);
     });
 });
 

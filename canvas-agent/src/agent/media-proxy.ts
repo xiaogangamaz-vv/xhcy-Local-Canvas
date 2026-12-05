@@ -60,6 +60,13 @@ export interface AudioT2aResult {
     data: unknown;
 }
 
+export interface AudioGetVoiceRequest {
+    baseUrl: string;
+    apiKey: string;
+}
+
+export type AudioGetVoiceResult = AudioT2aResult;
+
 export interface VideoProxyRequest {
     baseUrl: string;
     apiKey: string;
@@ -144,6 +151,13 @@ export function parseAudioT2aRequest(body: unknown): AudioT2aRequest {
     return { baseUrl: normalizeChatBaseUrl(baseUrl), apiKey, body: inner as Record<string, unknown> };
 }
 
+/** 校验音色列表转发入参：只要渠道两件套（与 t2a 同口径）；voice_type 由代理固定发 "all"，不接受调用方指定。baseUrl 同音频代理解析时归一补 /v1，代发时拼 /get_voice。 */
+export function parseAudioGetVoiceRequest(body: unknown): AudioGetVoiceRequest {
+    const record = bodyRecord(body);
+    const { baseUrl, apiKey } = parseChannel(record);
+    return { baseUrl: normalizeChatBaseUrl(baseUrl), apiKey };
+}
+
 /** 校验视频通用转发入参：method 只收 GET/POST/DELETE；path 只准站内相对路径（校验规则见文件头）。baseUrl 只去掉尾部斜杠，不补 /v1——path 由 web 侧给全。 */
 export function parseVideoRequest(body: unknown): VideoProxyRequest {
     const record = bodyRecord(body);
@@ -206,6 +220,31 @@ export async function proxyAudioT2a(input: AudioT2aRequest, options: MediaProxyO
         method: "POST",
         headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify(input.body),
+        signal: AbortSignal.timeout(timeoutMs),
+    });
+    const raw = await response.text().catch(() => "");
+    let data: unknown = raw;
+    try {
+        data = JSON.parse(raw);
+    } catch {
+        // 上游回的不是 JSON（如拦截页/纯文本状态）：原文字符串交回 web 侧判断。
+    }
+    return { status: response.status, data };
+}
+
+/**
+ * 转发一次 MiniMax 音色列表查询：POST {baseUrl}/get_voice，body 固定 {voice_type:"all"}。
+ * 响应是上游 JSON 原样透传（system_voice / voice_cloning / voice_generation 三数组），与 t2a
+ * 同口径回 {status, data} 不抛错——上游错误原文随 data 交回 web 侧透出；data 优先解析为 JSON，
+ * 解析不了回原文字符串。超时沿用音频代理的 120 秒口径。
+ */
+export async function proxyAudioGetVoice(input: AudioGetVoiceRequest, options: MediaProxyOptions = {}): Promise<AudioGetVoiceResult> {
+    const fetchFn = options.fetchFn ?? fetch;
+    const timeoutMs = options.timeoutMs ?? AUDIO_PROXY_TIMEOUT_MS;
+    const response = await fetchFn(`${input.baseUrl}/get_voice`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ voice_type: "all" }),
         signal: AbortSignal.timeout(timeoutMs),
     });
     const raw = await response.text().catch(() => "");
