@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { AxiosError, CanceledError } from "axios";
 
-import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformAspectParams, platformRequestRuns } from "./image-platform-compat";
+import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformRequestRuns } from "./image-platform-compat";
 
 describe("isPlatformImageChannel", () => {
     test("matches the exact host with or without path and scheme variants", () => {
@@ -102,6 +102,109 @@ describe("platform aspect shaping for the nano-banana family", () => {
         const ref = "data:image/png;base64,AAAA";
         const body = buildPlatformGenerationBody({ model: "nano-banana-2", prompt: "p", configSize: "1360x2048", images: [ref] });
         expect(body).toEqual({ model: "nano-banana-2", prompt: "p", n: 1, aspect_ratio: "2:3", image_size: "2K", response_format: "url", image: [ref] });
+    });
+});
+
+describe("platform declared extra params (ImageExtraParams, D3)", () => {
+    test("gpt-image-2 / 2.5 release quality, background and output_format within the standard value sets", () => {
+        for (const model of ["gpt-image-2", "gpt-image-2.5"]) {
+            expect(platformExtraParamFields(model, { quality: "high", background: "transparent", outputFormat: "png" })).toEqual({ quality: "high", background: "transparent", output_format: "png" });
+            const body = buildPlatformGenerationBody({ model, prompt: "p", size: "1024x1024", quality: "low", background: "opaque", outputFormat: "webp" });
+            expect(body).toEqual({ model, prompt: "p", n: 1, size: "1024x1024", response_format: "url", quality: "low", background: "opaque", output_format: "webp" });
+        }
+    });
+
+    test("the four flare/sunburst models additionally accept xhigh / max quality", () => {
+        for (const model of ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]) {
+            expect(platformExtraParamFields(model, { quality: "xhigh" })).toEqual({ quality: "xhigh" });
+            expect(platformExtraParamFields(model, { quality: "max" })).toEqual({ quality: "max" });
+        }
+    });
+
+    test("out-of-range values for declared params throw a readable error naming model and value, before sending", () => {
+        expect(() => platformExtraParamFields("gpt-image-2.5", { quality: "xhigh" })).toThrow("平台 gpt-image-2.5 模型不支持 quality=xhigh，请改用其他取值或模型");
+        expect(() => platformExtraParamFields("gpt-image-2", { quality: "max" })).toThrow(/平台 gpt-image-2 模型不支持 quality=max/);
+        expect(() => buildPlatformGenerationBody({ model: "gpt-image-2.5", prompt: "p", quality: "xhigh" })).toThrow(/不支持 quality=xhigh/);
+        expect(() => platformExtraParamFields("gpt-image-2.5", { background: "blur" })).toThrow(/平台 gpt-image-2.5 模型不支持 background=blur/);
+    });
+
+    test("seedream-v5.5 releases background + output_format only, quality stays unsent, webp is out of range", () => {
+        expect(platformExtraParamFields("seedream-v5.5", { quality: "high", background: "transparent", outputFormat: "jpeg" })).toEqual({ background: "transparent", output_format: "jpeg" });
+        expect(platformExtraParamFields("seedream-v5.5", { outputFormat: "png" })).toEqual({ output_format: "png" });
+        expect(() => platformExtraParamFields("seedream-v5.5", { outputFormat: "webp" })).toThrow("平台 seedream-v5.5 模型不支持 output_format=webp，请改用其他取值或模型");
+    });
+
+    test("undeclared platform models keep the full strip even when values are set", () => {
+        for (const model of ["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-2.5-flash-image", "nano-banana-fast", "gpt-image-2-vip"]) {
+            expect(platformExtraParamFields(model, { quality: "high", background: "transparent", outputFormat: "png" })).toEqual({});
+            const body = buildPlatformGenerationBody({ model, prompt: "p", size: "1024x1024", quality: "high", background: "transparent", outputFormat: "png" });
+            expect(body).not.toHaveProperty("quality");
+            expect(body).not.toHaveProperty("background");
+            expect(body).not.toHaveProperty("output_format");
+        }
+    });
+
+    test("unset values are never filled with defaults", () => {
+        expect(platformExtraParamFields("gpt-image-2.5", {})).toEqual({});
+        expect(buildPlatformGenerationBody({ model: "gpt-image-2.5", prompt: "p", size: "1024x1024" })).not.toHaveProperty("output_format");
+    });
+
+    test("platformDeclaredQualityValues mirrors the declaration table for panel gating", () => {
+        expect(platformDeclaredQualityValues("gpt-image-2")).toEqual(["low", "medium", "high"]);
+        expect(platformDeclaredQualityValues("gpt-image-2.5")).toEqual(["low", "medium", "high"]);
+        expect(platformDeclaredQualityValues("gpt-image-2.6-sunburst")).toEqual(["low", "medium", "high", "xhigh", "max"]);
+        expect(platformDeclaredQualityValues("seedream-v5.5")).toEqual([]);
+        expect(platformDeclaredQualityValues("nano-banana-2")).toEqual([]);
+        expect(platformDeclaredQualityValues("nano-banana-fast")).toEqual([]);
+    });
+});
+
+describe("platform extra param declarations reconciliation fixture （双份必对账）", () => {
+    // 双份必对账：本 fixture 与 canvas-agent/src/agent/image-proxy.test.ts 内的同名 fixture 逐项一致，
+    // 内容以本文件上方声明表（PLATFORM_EXTRA_PARAM_DECLARATIONS）为准抄录；任一侧声明表改动而另一侧
+    // 没跟，对应侧的对账测试即红。agent 侧同一 fixture 验的是代理解析/组装行为，本侧验直连整形行为。
+    const PLATFORM_EXTRA_PARAM_FIXTURE: Record<string, { quality?: string[]; background?: string[]; outputFormats?: string[] }> = {
+        "gpt-image-2": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.5": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.5-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.5-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.6-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.6-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "seedream-v5.5": { background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg"] },
+    };
+    const QUALITY_UNION = ["auto", "low", "medium", "high", "xhigh", "max"];
+    const BACKGROUND_UNION = ["auto", "opaque", "transparent"];
+    const FORMAT_UNION = ["png", "jpeg", "webp"];
+
+    test("every declared value is released and every out-of-domain value follows the fixture", () => {
+        for (const [model, declared] of Object.entries(PLATFORM_EXTRA_PARAM_FIXTURE)) {
+            const fields = [
+                { input: "quality" as const, output: "quality", union: QUALITY_UNION, domain: declared.quality },
+                { input: "background" as const, output: "background", union: BACKGROUND_UNION, domain: declared.background },
+                { input: "outputFormat" as const, output: "output_format", union: FORMAT_UNION, domain: declared.outputFormats },
+            ];
+            for (const field of fields) {
+                for (const value of field.domain || []) {
+                    expect(platformExtraParamFields(model, { [field.input]: value })).toEqual({ [field.output]: value });
+                }
+                for (const value of field.union.filter((item) => !(field.domain || []).includes(item))) {
+                    if (field.domain) {
+                        // 已声明字段的值越界：明确报错点名模型与取值。
+                        expect(() => platformExtraParamFields(model, { [field.input]: value })).toThrow(`平台 ${model} 模型不支持 ${field.output}=${value}，请改用其他取值或模型`);
+                    } else {
+                        // 未声明字段：静默剥离。
+                        expect(platformExtraParamFields(model, { [field.input]: value })).toEqual({});
+                    }
+                }
+            }
+        }
+    });
+
+    test("models outside the fixture keep the full strip", () => {
+        for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gpt-image-2-vip", "unknown-model"]) {
+            expect(PLATFORM_EXTRA_PARAM_FIXTURE[model]).toBeUndefined();
+            expect(platformExtraParamFields(model, { quality: "high", background: "transparent", outputFormat: "png" })).toEqual({});
+        }
     });
 });
 

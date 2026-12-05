@@ -15,6 +15,12 @@ import { errorMessage } from "../utils/value.js";
  *   （multipart 同名）转发上游；平台渠道请求面没有这两个字段，解析时即剥离、组装时再判
  *   一次（双保险），发了会被平台参数门 400 param_not_supported。seed 非整数在解析时
  *   明确报错（ImageProxyValidationError），不静默丢弃。
+ * - quality / background / outputFormat：非平台渠道按 web 直连通用路径同口径转发（JSON 体
+ *   quality / background / output_format，multipart 同名）；平台渠道改按 ImageExtraParams 声明
+ *   表放行（内嵌表与 web 侧声明表逐项一致、双份必对账，见 PLATFORM_EXTRA_PARAM_DECLARATIONS）：
+ *   声明了且值在值域内才转发，未声明剥离，值越界在解析时明确报错（文案与 web 预检一致）。
+ *   平台渠道直连恒被跨域拒、真实流量全走代理，只在直连放行触达不了用户；这三项是平台已声明
+ *   参数，与 seed 那种未声明字段的全剥纪律不同。
  * - apiKey 只进 Authorization 头，不写日志、不进任何错误文案。
  */
 export const IMAGE_PROXY_TIMEOUT_MS = 300_000;
@@ -31,6 +37,51 @@ function isPlatformImageChannel(baseUrl: string): boolean {
     }
 }
 
+/**
+ * 平台 ImageExtraParams 声明表：与 web 侧 image-platform-compat.ts 的 PLATFORM_EXTRA_PARAM_DECLARATIONS
+ * 逐项一致的双份内嵌（双份必对账——两侧测试各内嵌同一份期望 fixture，任一侧改表而另一侧没跟，
+ * 对账测试即红）。只有表中模型声明了对应参数；值域：quality 标准枚举 {auto, low, medium, high}，
+ * ExtendedQuality 的四个 flare/sunburst 另加 {xhigh, max}；background 共享 {auto, opaque, transparent}；
+ * output_format 共享 {png, jpeg, webp}，seedream-v5.5 被 OutputFormats 收窄为 {png, jpeg} 且未声明 quality。
+ */
+const PLATFORM_QUALITY_STANDARD = ["auto", "low", "medium", "high"];
+const PLATFORM_QUALITY_EXTENDED = [...PLATFORM_QUALITY_STANDARD, "xhigh", "max"];
+const PLATFORM_BACKGROUND_VALUES = ["auto", "opaque", "transparent"];
+const PLATFORM_OUTPUT_FORMAT_VALUES = ["png", "jpeg", "webp"];
+
+const PLATFORM_EXTRA_PARAM_DECLARATIONS: Record<string, { quality?: string[]; background?: string[]; outputFormats?: string[] }> = {
+    "gpt-image-2": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.5": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.5-flare": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.5-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.6-flare": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.6-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "seedream-v5.5": { background: PLATFORM_BACKGROUND_VALUES, outputFormats: ["png", "jpeg"] },
+};
+
+/**
+ * 平台渠道单个额外参数的按表裁决：未传值或参数未对该模型声明 → 剥离（返回 undefined）；
+ * 已声明但取值不在值域内 → 抛 ImageProxyValidationError，文案与 web 直连预检
+ * （platformExtraParamFields）逐字一致，点名模型与字段取值；已声明且在域内 → 原样保留。
+ */
+function platformExtraParamValue(model: string, field: "quality" | "background" | "output_format", value: string | undefined, allowed: string[] | undefined): string | undefined {
+    if (!value) return undefined;
+    if (!allowed) return undefined;
+    if (!allowed.includes(value)) throw new ImageProxyValidationError(`平台 ${model} 模型不支持 ${field}=${value}，请改用其他取值或模型`);
+    return value;
+}
+
+/** 平台渠道三项额外参数的按表裁决（解析与组装共用）：模型不在声明表里 → 三项全剥。 */
+function platformReleasedExtraParams(model: string, input: { quality?: string; background?: string; outputFormat?: string }): { quality?: string; background?: string; outputFormat?: string } {
+    const declared = PLATFORM_EXTRA_PARAM_DECLARATIONS[model];
+    if (!declared) return {};
+    return {
+        quality: platformExtraParamValue(model, "quality", input.quality, declared.quality),
+        background: platformExtraParamValue(model, "background", input.background, declared.background),
+        outputFormat: platformExtraParamValue(model, "output_format", input.outputFormat, declared.outputFormats),
+    };
+}
+
 export class ImageProxyValidationError extends Error {}
 
 export interface ImageGenerateRequest {
@@ -43,6 +94,9 @@ export interface ImageGenerateRequest {
     imageSize?: string;
     seed?: number;
     negativePrompt?: string;
+    quality?: string;
+    background?: string;
+    outputFormat?: string;
     n: number;
     clientOperationId?: string;
 }
@@ -57,6 +111,9 @@ export interface ImageEditRequest {
     imageSize?: string;
     seed?: number;
     negativePrompt?: string;
+    quality?: string;
+    background?: string;
+    outputFormat?: string;
     images: string[];
     clientOperationId?: string;
 }
@@ -102,9 +159,22 @@ function parseCommon(record: Record<string, unknown>) {
         seed = parsedSeed;
     }
     const negativePrompt = typeof record.negativePrompt === "string" && record.negativePrompt.trim() ? record.negativePrompt.trim() : undefined;
+    const quality = typeof record.quality === "string" && record.quality.trim() ? record.quality.trim() : undefined;
+    const background = typeof record.background === "string" && record.background.trim() ? record.background.trim() : undefined;
+    const outputFormat = typeof record.outputFormat === "string" && record.outputFormat.trim() ? record.outputFormat.trim() : undefined;
     // 平台请求面没有 seed / negative_prompt 字段：平台渠道在解析处即剥离（组装处再判一次），避免被参数门 400。
+    // quality / background / outputFormat 对平台渠道改按声明表裁决：声明了且值在域内保留、未声明剥离、
+    // 值越界明确报错——平台渠道真实流量全走代理，代理不放行等于放行触达不了用户。
     const platform = isPlatformImageChannel(baseUrl);
-    return { baseUrl, apiKey, model, prompt, size, aspectRatio, imageSize, clientOperationId, seed: platform ? undefined : seed, negativePrompt: platform ? undefined : negativePrompt };
+    const released = platform ? platformReleasedExtraParams(model, { quality, background, outputFormat }) : undefined;
+    return {
+        baseUrl, apiKey, model, prompt, size, aspectRatio, imageSize, clientOperationId,
+        seed: platform ? undefined : seed,
+        negativePrompt: platform ? undefined : negativePrompt,
+        quality: platform ? released?.quality : quality,
+        background: platform ? released?.background : background,
+        outputFormat: platform ? released?.outputFormat : outputFormat,
+    };
 }
 
 export function parseImageGenerateRequest(body: unknown): ImageGenerateRequest {
@@ -162,6 +232,21 @@ function seedNegativeFields(input: { baseUrl: string; seed?: number; negativePro
     return {
         ...(input.seed !== undefined ? { seed: input.seed } : {}),
         ...(input.negativePrompt ? { negative_prompt: input.negativePrompt } : {}),
+    };
+}
+
+/**
+ * 组装上游 JSON 体的 quality / background / output_format 字段：与 web 直连同一矩阵——
+ * 非平台渠道按通用路径口径、填了才带；平台渠道按声明表裁决（parseCommon 已裁过，这里对未经
+ * 解析直组装的入参再判一次作双保险：未声明剥离、已声明且在域内才带、值越界明确报错）；
+ * outputFormat 是代理契约的 camelCase，转发上游时换成 output_format。
+ */
+function extraParamFields(input: { baseUrl: string; model: string; quality?: string; background?: string; outputFormat?: string }): Record<string, unknown> {
+    const source = isPlatformImageChannel(input.baseUrl) ? platformReleasedExtraParams(input.model, input) : input;
+    return {
+        ...(source.quality ? { quality: source.quality } : {}),
+        ...(source.background ? { background: source.background } : {}),
+        ...(source.outputFormat ? { output_format: source.outputFormat } : {}),
     };
 }
 
@@ -237,7 +322,7 @@ export async function proxyImageGenerate(input: ImageGenerateRequest, options: I
         {
             method: "POST",
             headers: upstreamHeaders(input.apiKey, input.clientOperationId, "application/json"),
-            body: JSON.stringify({ model: input.model, prompt: input.prompt, n: input.n, ...sizeFields(input), ...seedNegativeFields(input), response_format: "url" }),
+            body: JSON.stringify({ model: input.model, prompt: input.prompt, n: input.n, ...sizeFields(input), ...seedNegativeFields(input), ...extraParamFields(input), response_format: "url" }),
         },
         fetchFn,
         timeoutMs,
@@ -251,7 +336,8 @@ export async function proxyImageGenerate(input: ImageGenerateRequest, options: I
  *   改发 POST {baseUrl}/v1/images/generations（JSON），参考图放 image 字段（data URL 数组，与 web 直连版同口径）；
  *   入参 images 在 parseImageEditRequest 已逐张校验为图片 dataUrl，这里原样转发。
  * - 其余渠道：POST {baseUrl}/v1/images/edits，multipart 形状与 web 直连版 requestEdit 同形——
- *   文本字段 model/prompt/n/size（seed / negative_prompt 填了才带，与直连同口径），文件部件名单图 "image"、多图 "image[]"，文件名 reference-N.<扩展名>；
+ *   文本字段 model/prompt/n + 尺寸字段（与 generate 同一 sizeFields 组装：像素 size 或 aspect 形式），
+ *   seed / negative_prompt / quality / background / output_format 填了才带（与直连同口径），文件部件名单图 "image"、多图 "image[]"，文件名 reference-N.<扩展名>；
  *   唯一差别是 response_format 按代理契约固定 "url"（直连版的 b64_json 会被平台参数门拒绝）。
  */
 export async function proxyImageEdit(input: ImageEditRequest, options: ImageProxyOptions = {}): Promise<string[]> {
@@ -263,7 +349,7 @@ export async function proxyImageEdit(input: ImageEditRequest, options: ImageProx
             {
                 method: "POST",
                 headers: upstreamHeaders(input.apiKey, input.clientOperationId, "application/json"),
-                body: JSON.stringify({ model: input.model, prompt: input.prompt, n: 1, ...sizeFields(input), ...seedNegativeFields(input), response_format: "url", image: input.images }),
+                body: JSON.stringify({ model: input.model, prompt: input.prompt, n: 1, ...sizeFields(input), ...seedNegativeFields(input), ...extraParamFields(input), response_format: "url", image: input.images }),
             },
             fetchFn,
             timeoutMs,
@@ -275,9 +361,14 @@ export async function proxyImageEdit(input: ImageEditRequest, options: ImageProx
     formData.set("prompt", input.prompt);
     formData.set("n", "1");
     formData.set("response_format", "url");
-    if (input.size) formData.set("size", input.size);
+    // 尺寸与 generate 路径同一组装（sizeFields）：带 aspect 形式时发 aspect_ratio / image_size、不发像素 size，
+    // 此前 multipart 分支只发 size，web 回退请求体里的 aspect 字段在这里被丢掉（D8）。
+    for (const [field, value] of Object.entries(sizeFields(input))) formData.set(field, value);
     if (input.seed !== undefined) formData.set("seed", String(input.seed));
     if (input.negativePrompt) formData.set("negative_prompt", input.negativePrompt);
+    if (input.quality) formData.set("quality", input.quality);
+    if (input.background) formData.set("background", input.background);
+    if (input.outputFormat) formData.set("output_format", input.outputFormat);
     const files = input.images.map((dataUrl, index) => ({ ...decodeReferenceImage(dataUrl, index), index }));
     const imageField = files.length > 1 ? "image[]" : "image";
     for (const file of files) {

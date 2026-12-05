@@ -5,8 +5,9 @@ import { imageSizePresets, parseAspectRatio, parsePixelSize } from "@/lib/media-
 /**
  * 平台自有渠道（ai.xhcyai.org）的生图兼容规则，与通用 OpenAI 渠道分开维护：
  * - 该平台拒绝一切跨域预检，浏览器直连必然网络层失败，只能回退本地 Agent 代理；
- * - 该平台对在售生图模型收紧参数登记：只接受 response_format="url"，未登记的
- *   参数（output_format / quality / background）会在计费前被 400 拒绝，n 只登记了 1；
+ * - 该平台对在售生图模型收紧参数登记：只接受 response_format="url"，n 只登记了 1；
+ *   quality / background / output_format 按模型逐个声明（ImageExtraParams 声明表，见
+ *   platformExtraParamFields），声明了的按值域放行、没声明的发送即被参数门 400 拒绝；
  * - 该平台的 /images/edits 有硬闸门：除 gpt-image-2.6-flare / gpt-image-2.6-sunburst 外，
  *   一切模型调用 edits 无条件 501，所以带参考图也统一走 /images/generations + image 字段，
  *   由平台服务端翻译成上游协议（2.6 两模型在 generations 带参考图时平台会内部改道 edits）。
@@ -109,10 +110,70 @@ export function platformAspectParams(model: string, rawSize?: string): { aspectR
     return { ...(ratio ? { aspectRatio: ratio } : {}), ...(tier ? { imageSize: tier } : {}) };
 }
 
-export type PlatformGenerationBodyInput = { model: string; prompt: string; size?: string; configSize?: string; images?: string[] };
+/**
+ * 平台 ImageExtraParams 声明表（relay/billing/ratio/image.go 的 ImageExtraParams map，2026-12-05 逐行核对）：
+ * 只有表中模型声明了对应参数；声明外发送即 400 param_not_supported（四个 Gemini 原生 banana 模型的
+ * quality 是唯一例外——平台静默清零，但画布不发为净）。值域：quality 标准枚举 {auto, low, medium, high}，
+ * ExtendedQuality 的四个 flare/sunburst 另加 {xhigh, max}（下放到标准枚举模型会吃 param_value_not_supported）；
+ * background 共享 {auto, opaque, transparent}；output_format 共享 {png, jpeg, webp}，seedream-v5.5 被
+ * OutputFormats 收窄为 {png, jpeg} 且未声明 quality（只放行 background / output_format）。
+ * 运营 overlay 可为个别 id 补声明（代码查不到生产配置），本表是代码侧完整口径。
+ */
+const PLATFORM_QUALITY_STANDARD = ["auto", "low", "medium", "high"];
+const PLATFORM_QUALITY_EXTENDED = [...PLATFORM_QUALITY_STANDARD, "xhigh", "max"];
+const PLATFORM_BACKGROUND_VALUES = ["auto", "opaque", "transparent"];
+const PLATFORM_OUTPUT_FORMAT_VALUES = ["png", "jpeg", "webp"];
+
+const PLATFORM_EXTRA_PARAM_DECLARATIONS: Record<string, { quality?: string[]; background?: string[]; outputFormats?: string[] }> = {
+    "gpt-image-2": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.5": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.5-flare": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.5-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.6-flare": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.6-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "seedream-v5.5": { background: PLATFORM_BACKGROUND_VALUES, outputFormats: ["png", "jpeg"] },
+};
+
+export type PlatformExtraParamInput = { quality?: string; background?: string; outputFormat?: string };
 
 /**
- * 平台渠道的生图请求体：只发已登记参数，n 恒 1（多张由调用方拆成多次顺序请求），response_format 只要 url。
+ * 平台渠道按声明放行的 quality / background / output_format 字段：
+ * - 模型不在声明表里（banana 家族、nano-banana-fast 等）：三项全剥，返回空对象，与此前口径一致；
+ * - 参数未对此模型声明（如 seedream-v5.5 的 quality）：不发，静默剥离；
+ * - 参数已声明但取值不在值域内：抛明确错误点名模型与字段取值——不静默改值、不硬发等平台 400，
+ *   与比例越界预检（platformAspectParams）同一口径。
+ */
+export function platformExtraParamFields(model: string, input: PlatformExtraParamInput): Record<string, string> {
+    const declared = PLATFORM_EXTRA_PARAM_DECLARATIONS[model];
+    if (!declared) return {};
+    const fields: Record<string, string> = {};
+    const apply = (field: "quality" | "background" | "output_format", value: string | undefined, allowed: string[] | undefined) => {
+        if (!value) return;
+        if (!allowed) return;
+        if (!allowed.includes(value)) throw new Error(`平台 ${model} 模型不支持 ${field}=${value}，请改用其他取值或模型`);
+        fields[field] = value;
+    };
+    apply("quality", input.quality, declared.quality);
+    apply("background", input.background, declared.background);
+    apply("output_format", input.outputFormat, declared.outputFormats);
+    return fields;
+}
+
+/** 面板门控用：该模型在平台声明的 quality 值域（不含 auto——画布的 auto 是「不设置」语义、从不下发）；未声明 quality 返回空数组。 */
+export function platformDeclaredQualityValues(model: string): string[] {
+    return (PLATFORM_EXTRA_PARAM_DECLARATIONS[model]?.quality || []).filter((value) => value !== "auto");
+}
+
+/** 工具门控用：该模型是否在平台声明了 background（声明了，background=transparent 才会被整形层真正转发、可期待透明底）。 */
+export function platformDeclaresBackground(model: string): boolean {
+    return Boolean(PLATFORM_EXTRA_PARAM_DECLARATIONS[model]?.background);
+}
+
+export type PlatformGenerationBodyInput = { model: string; prompt: string; size?: string; configSize?: string; images?: string[] } & PlatformExtraParamInput;
+
+/**
+ * 平台渠道的生图请求体：只发已登记参数，n 恒 1（多张由调用方拆成多次顺序请求），response_format 只要 url；
+ * quality / background / output_format 由 platformExtraParamFields 按模型声明放行（未传即不发）。
  * 尺寸分家族：aspect 家族模型按 platformAspectParams 发 aspect_ratio / image_size、不发像素 size
  * （推导来源优先用 configSize 原值——它还保留着比例串与档位信息；缺省时退回已解析的 size 像素串）；
  * 其余模型像素 size 透传，与此前一致。
@@ -133,6 +194,7 @@ export function buildPlatformGenerationBody(input: PlatformGenerationBodyInput) 
               ? { size: input.size }
               : {}),
         response_format: "url",
+        ...platformExtraParamFields(input.model, input),
         ...(input.images?.length ? { image: input.images } : {}),
     };
 }

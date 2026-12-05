@@ -316,6 +316,180 @@ test("proxyImageEdit carries seed + negative_prompt as multipart fields for non-
     }
 });
 
+test("quality / background / outputFormat parsing follows the same matrix: carried for generic channels, declaration-gated for the platform", () => {
+    const parsed = parseImageGenerateRequest({ baseUrl: "https://api.example.com/v1", apiKey: "good-key", model: "m", prompt: "p", quality: " high ", background: "transparent", outputFormat: "png" });
+    assert.equal(parsed.quality, "high");
+    assert.equal(parsed.background, "transparent");
+    assert.equal(parsed.outputFormat, "png");
+    const parsedEdit = parseImageEditRequest({ baseUrl: "https://api.example.com/v1", apiKey: "good-key", model: "m", prompt: "p", quality: "low", outputFormat: "jpeg", images: [PNG_DATA_URL] });
+    assert.equal(parsedEdit.quality, "low");
+    assert.equal(parsedEdit.outputFormat, "jpeg");
+    // 平台渠道未登记模型（如 "m"）：解析即剥离，与声明表外模型同一口径。
+    const platformParsed = parseImageGenerateRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "m", prompt: "p", quality: "high", background: "transparent", outputFormat: "png" });
+    assert.equal(platformParsed.quality, undefined);
+    assert.equal(platformParsed.background, undefined);
+    assert.equal(platformParsed.outputFormat, undefined);
+    const platformEdit = parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "m", prompt: "p", quality: "high", outputFormat: "png", images: [PNG_DATA_URL] });
+    assert.equal(platformEdit.quality, undefined);
+    assert.equal(platformEdit.outputFormat, undefined);
+});
+
+test("platform parsing releases declared params within their value sets, strips undeclared ones and rejects out-of-domain values", () => {
+    // 声明了且在域内：保留（平台真实流量全走代理，代理不放行等于放行触达不了用户）。
+    const released = parseImageGenerateRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "gpt-image-2.5", prompt: "p", quality: "high", background: "transparent", outputFormat: "webp" });
+    assert.equal(released.quality, "high");
+    assert.equal(released.background, "transparent");
+    assert.equal(released.outputFormat, "webp");
+    const releasedEdit = parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "gpt-image-2.6-flare", prompt: "p", quality: "xhigh", images: [PNG_DATA_URL] });
+    assert.equal(releasedEdit.quality, "xhigh");
+    // seedream-v5.5 的半放行：quality 未声明 → 剥离；background / output_format 已声明 → 保留。
+    const seedream = parseImageGenerateRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "seedream-v5.5", prompt: "p", quality: "high", background: "transparent", outputFormat: "jpeg" });
+    assert.equal(seedream.quality, undefined);
+    assert.equal(seedream.background, "transparent");
+    assert.equal(seedream.outputFormat, "jpeg");
+    // 已声明但值越界：明确报错，文案点名模型与字段取值，与 web 预检逐字一致（路由回 400）。
+    assert.throws(
+        () => parseImageGenerateRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "gpt-image-2.5", prompt: "p", quality: "xhigh" }),
+        (error: unknown) => error instanceof ImageProxyValidationError && error.message === "平台 gpt-image-2.5 模型不支持 quality=xhigh，请改用其他取值或模型",
+    );
+    assert.throws(
+        () => parseImageGenerateRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "seedream-v5.5", prompt: "p", outputFormat: "webp" }),
+        /平台 seedream-v5\.5 模型不支持 output_format=webp/,
+    );
+    assert.throws(
+        () => parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", model: "gpt-image-2", prompt: "p", background: "blur", images: [PNG_DATA_URL] }),
+        /平台 gpt-image-2 模型不支持 background=blur/,
+    );
+});
+
+test("proxyImageGenerate forwards quality + background + output_format to the upstream for generic channels", async () => {
+    let seenBody: Record<string, unknown> = {};
+    const upstream = await startUpstream(async (req, res) => {
+        seenBody = JSON.parse((await readBody(req)).toString("utf8")) as Record<string, unknown>;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ b64_json: Buffer.from("ok").toString("base64") }] }));
+    });
+    try {
+        await proxyImageGenerate(parseImageGenerateRequest({ baseUrl: upstream.baseUrl, apiKey: "good-key", model: "m", prompt: "p", quality: "high", background: "transparent", outputFormat: "png" }));
+        assert.equal(seenBody.quality, "high");
+        assert.equal(seenBody.background, "transparent");
+        assert.equal(seenBody.output_format, "png");
+    } finally {
+        upstream.close();
+    }
+});
+
+test("proxyImageGenerate assembly applies the declaration table to hand-assembled platform input too", async () => {
+    // 已声明且在域内（gpt-image-2.5）：手工组装入参同样按表放行。
+    const declared = captureFetch();
+    await proxyImageGenerate({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "gpt-image-2.5", prompt: "海报", n: 1, quality: "high", background: "transparent", outputFormat: "png" }, { fetchFn: declared.fetchFn });
+    assert.equal(declared.seen.body?.quality, "high");
+    assert.equal(declared.seen.body?.background, "transparent");
+    assert.equal(declared.seen.body?.output_format, "png");
+    // 未声明模型（nano-banana-2）：三项全剥。
+    const undeclared = captureFetch();
+    await proxyImageGenerate({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "nano-banana-2", prompt: "一只猫", n: 1, quality: "high", background: "transparent", outputFormat: "png" }, { fetchFn: undeclared.fetchFn });
+    assert.ok(undeclared.seen.body);
+    assert.equal("quality" in undeclared.seen.body, false);
+    assert.equal("background" in undeclared.seen.body, false);
+    assert.equal("output_format" in undeclared.seen.body, false);
+    // 已声明但值越界：组装处再判一次，明确报错且不发请求。
+    const outOfDomain = captureFetch();
+    await assert.rejects(
+        () => proxyImageGenerate({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "gpt-image-2.5", prompt: "海报", n: 1, quality: "xhigh" }, { fetchFn: outOfDomain.fetchFn }),
+        /平台 gpt-image-2\.5 模型不支持 quality=xhigh，请改用其他取值或模型/,
+    );
+    assert.equal(outOfDomain.seen.body, undefined);
+});
+
+test("proxyImageEdit carries aspect fields and the extra params as multipart fields for non-platform channels (D8)", async () => {
+    let raw = "";
+    const upstream = await startUpstream(async (req, res) => {
+        raw = (await readBody(req)).toString("utf8");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ b64_json: Buffer.from("ok").toString("base64") }] }));
+    });
+    try {
+        await proxyImageEdit(parseImageEditRequest({ baseUrl: upstream.baseUrl, apiKey: "good-key", model: "m", prompt: "p", size: "1360x2048", aspectRatio: "2:3", imageSize: "2K", quality: "high", background: "transparent", outputFormat: "png", images: [PNG_DATA_URL] }));
+        // 与 generate 路径同一组装：aspect 形式在场时只发 aspect_ratio / image_size，像素 size 不再出现。
+        assert.match(raw, /name="aspect_ratio"\r\n\r\n2:3/);
+        assert.match(raw, /name="image_size"\r\n\r\n2K/);
+        assert.doesNotMatch(raw, /name="size"\r\n/);
+        assert.match(raw, /name="quality"\r\n\r\nhigh/);
+        assert.match(raw, /name="background"\r\n\r\ntransparent/);
+        assert.match(raw, /name="output_format"\r\n\r\npng/);
+    } finally {
+        upstream.close();
+    }
+});
+
+test("proxyImageEdit platform reroute releases declared params and omits them for undeclared models", async () => {
+    const declared = captureFetch();
+    await proxyImageEdit(parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "gpt-image-2.5", prompt: "改图", quality: "high", background: "transparent", outputFormat: "png", images: [PNG_DATA_URL] }), { fetchFn: declared.fetchFn });
+    assert.equal(declared.seen.url, "https://ai.xhcyai.org/v1/images/generations");
+    assert.equal(declared.seen.body?.quality, "high");
+    assert.equal(declared.seen.body?.background, "transparent");
+    assert.equal(declared.seen.body?.output_format, "png");
+    const undeclared = captureFetch();
+    await proxyImageEdit(parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "nano-banana-2", prompt: "改图", quality: "high", background: "transparent", outputFormat: "png", images: [PNG_DATA_URL] }), { fetchFn: undeclared.fetchFn });
+    assert.equal(undeclared.seen.url, "https://ai.xhcyai.org/v1/images/generations");
+    assert.ok(undeclared.seen.body);
+    assert.equal("quality" in undeclared.seen.body, false);
+    assert.equal("background" in undeclared.seen.body, false);
+    assert.equal("output_format" in undeclared.seen.body, false);
+});
+
+test("platform extra param declarations reconciliation fixture （双份必对账）", () => {
+    // 双份必对账：本 fixture 与 web/src/services/api/image-platform-compat.test.ts 内的同名 fixture 逐项
+    // 一致，内容以 web 侧声明表（PLATFORM_EXTRA_PARAM_DECLARATIONS）为准抄录；任一侧声明表改动而另一侧
+    // 没跟，对应侧的对账测试即红。web 侧同一 fixture 验的是直连整形行为，本侧验代理解析行为。
+    const PLATFORM_EXTRA_PARAM_FIXTURE: Record<string, { quality?: string[]; background?: string[]; outputFormats?: string[] }> = {
+        "gpt-image-2": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.5": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.5-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.5-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.6-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.6-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "seedream-v5.5": { background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg"] },
+    };
+    const QUALITY_UNION = ["auto", "low", "medium", "high", "xhigh", "max"];
+    const BACKGROUND_UNION = ["auto", "opaque", "transparent"];
+    const FORMAT_UNION = ["png", "jpeg", "webp"];
+    const base = { baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k", prompt: "p" };
+    for (const [model, declared] of Object.entries(PLATFORM_EXTRA_PARAM_FIXTURE)) {
+        const fields = [
+            { key: "quality" as const, errorField: "quality", union: QUALITY_UNION, domain: declared.quality },
+            { key: "background" as const, errorField: "background", union: BACKGROUND_UNION, domain: declared.background },
+            { key: "outputFormat" as const, errorField: "output_format", union: FORMAT_UNION, domain: declared.outputFormats },
+        ];
+        for (const field of fields) {
+            for (const value of field.domain || []) {
+                const parsed = parseImageGenerateRequest({ ...base, model, [field.key]: value });
+                assert.equal(parsed[field.key], value, `${model} ${field.key}=${value} 应放行`);
+            }
+            for (const value of field.union.filter((item) => !(field.domain || []).includes(item))) {
+                if (field.domain) {
+                    assert.throws(
+                        () => parseImageGenerateRequest({ ...base, model, [field.key]: value }),
+                        new RegExp(`平台 ${model.replace(/\./g, "\\.")} 模型不支持 ${field.errorField}=${value}`),
+                        `${model} ${field.key}=${value} 应报错`,
+                    );
+                } else {
+                    const parsed = parseImageGenerateRequest({ ...base, model, [field.key]: value });
+                    assert.equal(parsed[field.key], undefined, `${model} ${field.key}=${value} 应剥离`);
+                }
+            }
+        }
+    }
+    for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gpt-image-2-vip", "unknown-model"]) {
+        assert.equal(PLATFORM_EXTRA_PARAM_FIXTURE[model], undefined);
+        const parsed = parseImageGenerateRequest({ ...base, model, quality: "high", background: "transparent", outputFormat: "png" });
+        assert.equal(parsed.quality, undefined);
+        assert.equal(parsed.background, undefined);
+        assert.equal(parsed.outputFormat, undefined);
+    }
+});
+
 test("proxyImageEdit platform reroute omits seed / negative_prompt from the generations body", async () => {
     const { seen, fetchFn } = captureFetch();
     await proxyImageEdit(parseImageEditRequest({ baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", model: "nano-banana-2", prompt: "换背景", seed: 42, negativePrompt: "模糊", images: [PNG_DATA_URL] }), { fetchFn });

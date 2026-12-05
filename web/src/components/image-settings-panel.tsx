@@ -5,7 +5,8 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, readMediaDimensions } from "@/lib/media-size";
-import type { AiConfig } from "@/stores/use-config-store";
+import { isPlatformImageChannel, platformDeclaredQualityValues } from "@/services/api/image-platform-compat";
+import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
     { value: "auto", labelKey: "auto" },
@@ -35,6 +36,12 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const { t } = useTranslation();
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
     const quality = config.quality || "auto";
+    // 平台渠道下 quality 按当前模型的平台声明值域呈现：只有声明了扩展值域的模型才出现
+    // xhigh / max；未声明 quality 的平台模型只剩 auto（不设置）——选了也不会下发，不摆假控件。
+    // 非平台渠道维持全部选项不变。
+    const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
+    const platformQualityValues = isPlatformImageChannel(requestConfig.baseUrl) ? platformDeclaredQualityValues(requestConfig.model) : undefined;
+    const visibleQualityOptions = platformQualityValues ? qualityOptions.filter((item) => item.value === "auto" || platformQualityValues.includes(item.value)) : qualityOptions;
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
     const transparentBackground = config.background === "transparent";
@@ -66,7 +73,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.quality")}</SettingTitle>
                     <div className="grid grid-cols-3 gap-2.5">
-                        {qualityOptions.map((item) => (
+                        {visibleQualityOptions.map((item) => (
                             <OptionPill key={item.value} selected={quality === item.value} theme={theme} onClick={() => onConfigChange("quality", item.value)}>
                                 {t(`settingsPanels.common.${item.labelKey}`)}
                             </OptionPill>

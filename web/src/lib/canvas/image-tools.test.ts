@@ -38,9 +38,23 @@ describe("toImageToolReference", () => {
 });
 
 describe("resolveRemoveBackgroundRoute", () => {
-    test("platform channel strips background -> prompt-only white background", () => {
+    test("platform channel without a model keeps the conservative white-background route", () => {
         const route = resolveRemoveBackgroundRoute({ baseUrl: "https://ai.xhcyai.org/v1", apiFormat: "openai-compat" });
         expect(route).toEqual({ mode: "prompt-only", transparentParamForwarded: false, reason: "platform-channel" });
+    });
+
+    test("platform models that declare background forward transparent (batch-2 declaration release)", () => {
+        for (const model of ["gpt-image-2", "gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "seedream-v5.5"]) {
+            const route = resolveRemoveBackgroundRoute({ baseUrl: "https://ai.xhcyai.org/v1", apiFormat: "openai-compat", model });
+            expect(route).toEqual({ mode: "native-transparent", transparentParamForwarded: true, reason: "platform-channel" });
+        }
+    });
+
+    test("platform models without a background declaration stay prompt-only", () => {
+        for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gemini-2.5-flash-image"]) {
+            const route = resolveRemoveBackgroundRoute({ baseUrl: "https://ai.xhcyai.org/v1", apiFormat: "openai-compat", model });
+            expect(route).toEqual({ mode: "prompt-only", transparentParamForwarded: false, reason: "platform-channel" });
+        }
     });
 
     test("platform subdomains do not count as the platform channel", () => {
@@ -86,6 +100,20 @@ describe("buildRemoveBackgroundRequest", () => {
         expect(request.prompt).toContain("不是透明图");
         // 覆盖照常声明，是否生效由 image.ts 的整形规则决定，本层不绕过。
         expect(request.configOverrides.background).toBe("transparent");
+    });
+
+    test("platform channel with a background-declaring model asks for real transparency", () => {
+        const request = buildRemoveBackgroundRequest(source, { baseUrl: "https://ai.xhcyai.org/v1", model: "gpt-image-2.5" });
+        expect(request.route).toEqual({ mode: "native-transparent", transparentParamForwarded: true, reason: "platform-channel" });
+        expect(request.prompt).toContain("完全透明");
+        expect(request.prompt).not.toContain("纯白色");
+        expect(request.configOverrides.background).toBe("transparent");
+    });
+
+    test("platform channel with an undeclared model still asks for a white background", () => {
+        const request = buildRemoveBackgroundRequest(source, { baseUrl: "https://ai.xhcyai.org/v1", model: "nano-banana-2" });
+        expect(request.route.mode).toBe("prompt-only");
+        expect(request.prompt).toContain("不是透明图");
     });
 
     test("extra prompt is appended", () => {

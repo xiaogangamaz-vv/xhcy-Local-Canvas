@@ -3,7 +3,7 @@ import { nanoid } from "nanoid";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { readImageMeta } from "@/lib/image-utils";
 import { requestEdit } from "@/services/api/image";
-import { isPlatformImageChannel } from "@/services/api/image-platform-compat";
+import { isPlatformImageChannel, platformDeclaresBackground } from "@/services/api/image-platform-compat";
 import { resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 
@@ -13,8 +13,9 @@ import type { ReferenceImage } from "@/types/image";
  *
  * 能力边界（先说清，免得 UI 层误导用户）：
  * - 去背景：只有「普通 OpenAI 兼容渠道 + 模型认 background=transparent」与「插件脚本渠道」能出真透明；
- *   平台渠道（ai.xhcyai.org）的参数整形会剥掉 background，Gemini 渠道根本不发这个参数，
- *   这两类渠道只能退化为提示词白底图，不是透明图（见 resolveRemoveBackgroundRoute）。
+ *   平台渠道（ai.xhcyai.org）按模型声明放行 background——声明了 background 的模型同样能出真透明，
+ *   未声明的模型参数整形会剥掉 background；Gemini 渠道根本不发这个参数。后两类只能退化为提示词
+ *   白底图，不是透明图（见 resolveRemoveBackgroundRoute）。
  * - 擦除：requestEdit 没有 alpha 蒙版参数，平台登记参数里也没有 mask；本仓库既有约定是
  *   「标注图」——原图 + 蓝色半透明涂抹的合成图作为第二张参考图（见画布的局部编辑流程），
  *   擦除沿用这一约定。它不是真蒙版：模型靠颜色标注推断区域，精度取决于模型。
@@ -62,10 +63,10 @@ export async function runImageToolEdit(config: AiConfig, request: ImageToolEditR
 }
 
 /** 与 image.ts 内部同口径解析当前生图模型实际命中的渠道（路由判定与真实请求保持一致）。 */
-export function resolveImageToolChannel(config: AiConfig): { baseUrl: string; apiFormat: string; hasScript: boolean } {
+export function resolveImageToolChannel(config: AiConfig): { baseUrl: string; apiFormat: string; hasScript: boolean; model: string } {
     const model = config.model || config.imageModel;
     const resolved = resolveModelRequestConfig(config, model);
-    return { baseUrl: resolved.baseUrl, apiFormat: resolved.apiFormat, hasScript: Boolean(resolveModelScript(config, model)) };
+    return { baseUrl: resolved.baseUrl, apiFormat: resolved.apiFormat, hasScript: Boolean(resolveModelScript(config, model)), model };
 }
 
 // ---------------------------------------------------------------------------
@@ -83,14 +84,20 @@ export type RemoveBackgroundRoute = {
 /**
  * 判定去背景在当前渠道下的真实路径（与 requestEdit 的分支顺序一致：脚本 → Gemini → 平台整形 / 通用表单）：
  * - 插件脚本：background 随 params 传给脚本，能否出透明图取决于脚本实现；
- * - 平台渠道：平台整形（buildPlatformGenerationBody）不含 background，未登记参数发出去会被平台 400，先在整形层就剥掉；
+ * - 平台渠道：按模型声明分流——声明了 background 的模型（声明表内，见 platformDeclaresBackground），
+ *   平台整形（buildPlatformGenerationBody）与代理回退都会放行 background=transparent，可期待真透明；
+ *   未声明的模型整形层剥掉 background（未登记参数发出去会被平台 400），只能白底。未传 model 时
+ *   按未声明处理（保守口径，不谎报透明）；
  * - Gemini 渠道：requestGeminiImages 不发送 background；
  * - 其余 OpenAI 兼容渠道：requestEdit 会把 background=transparent 写进 /images/edits 表单，
  *   是否被模型兑现（gpt-image 系列支持）取决于模型本身，不支持的模型可能忽略或报错，错误原文透传。
  */
-export function resolveRemoveBackgroundRoute(channel: { baseUrl: string; apiFormat?: string; hasScript?: boolean }): RemoveBackgroundRoute {
+export function resolveRemoveBackgroundRoute(channel: { baseUrl: string; apiFormat?: string; hasScript?: boolean; model?: string }): RemoveBackgroundRoute {
     if (channel.hasScript) return { mode: "native-transparent", transparentParamForwarded: true, reason: "plugin-script" };
-    if (isPlatformImageChannel(channel.baseUrl)) return { mode: "prompt-only", transparentParamForwarded: false, reason: "platform-channel" };
+    if (isPlatformImageChannel(channel.baseUrl)) {
+        if (channel.model && platformDeclaresBackground(channel.model)) return { mode: "native-transparent", transparentParamForwarded: true, reason: "platform-channel" };
+        return { mode: "prompt-only", transparentParamForwarded: false, reason: "platform-channel" };
+    }
     if (channel.apiFormat === "gemini") return { mode: "prompt-only", transparentParamForwarded: false, reason: "gemini-channel" };
     return { mode: "native-transparent", transparentParamForwarded: true, reason: "openai-channel" };
 }
@@ -106,7 +113,7 @@ export function buildRemoveBackgroundPrompt(mode: RemoveBackgroundRoute["mode"],
 
 export function buildRemoveBackgroundRequest(
     source: ImageToolSource,
-    channel: { baseUrl: string; apiFormat?: string; hasScript?: boolean },
+    channel: { baseUrl: string; apiFormat?: string; hasScript?: boolean; model?: string },
     options?: { extraPrompt?: string; size?: string },
 ): ImageToolEditRequest & { route: RemoveBackgroundRoute } {
     const route = resolveRemoveBackgroundRoute(channel);

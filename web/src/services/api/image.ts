@@ -4,7 +4,7 @@ import i18n from "@/i18n";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { AgentApiError, fetchAgentJson } from "./canvas-agent";
-import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformAspectParams, platformRequestRuns } from "./image-platform-compat";
+import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformAspectParams, platformExtraParamFields, platformRequestRuns } from "./image-platform-compat";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
@@ -427,6 +427,27 @@ function proxySizeFields(platform: boolean, model: string, configSize: string, r
 function proxySeedNegativeFields(platform: boolean, seed?: number, negativePrompt?: string): Record<string, unknown> {
     if (platform) return {};
     return { ...(seed !== undefined ? { seed } : {}), ...(negativePrompt ? { negativePrompt } : {}) };
+}
+
+/**
+ * 代理回退请求体的 quality / background / outputFormat 字段：与直连同一矩阵——
+ * 平台渠道按声明表放行（platformExtraParamFields，与直连成形 buildPlatformGenerationBody 同一
+ * 结果：声明了且值在域内才带、未声明剥离；值越界在直连整形时已抛错、根本走不到回退）。
+ * 平台渠道直连恒被跨域拒、真实流量全走代理，只在直连放行等于放行触达不了用户；这三项是平台
+ * 已声明参数，与 seed 那种未声明字段的全剥纪律不同。Agent 侧对平台 host 另按同一声明表解析
+ * 与组装（双份内嵌表，两侧对账测试兜底）。其余渠道按直连通用路径同口径带：quality /
+ * background 已设置才带，outputFormat 恒为直连固定下发的 IMAGE_OUTPUT_FORMAT。
+ */
+function proxyExtraParamFields(platform: boolean, model: string, quality?: string, background?: string): Record<string, unknown> {
+    if (platform) {
+        const released = platformExtraParamFields(model, { quality, background, outputFormat: IMAGE_OUTPUT_FORMAT });
+        return {
+            ...(released.quality ? { quality: released.quality } : {}),
+            ...(released.background ? { background: released.background } : {}),
+            ...(released.output_format ? { outputFormat: released.output_format } : {}),
+        };
+    }
+    return { ...(quality ? { quality } : {}), ...(background ? { background } : {}), outputFormat: IMAGE_OUTPUT_FORMAT };
 }
 
 /**
@@ -948,7 +969,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             for (let run = 0; run < runs; run++) {
                 const response = await axios.post<ImageApiResponse>(
                     aiApiUrl(requestConfig, "/images/generations"),
-                    buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, prompt), size: requestSize, configSize: config.size }),
+                    buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, prompt), size: requestSize, configSize: config.size, quality, background, outputFormat: IMAGE_OUTPUT_FORMAT }),
                     {
                         headers: { ...aiHeaders(requestConfig, "application/json"), ...(options?.clientOperationId ? { "Idempotency-Key": runs > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) },
                         signal: options?.signal,
@@ -995,6 +1016,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                     prompt: withSystemPrompt(requestConfig, prompt),
                     ...proxySizeFields(platform, requestConfig.model, config.size, requestSize),
                     ...proxySeedNegativeFields(platform, seed, negativePrompt),
+                    ...proxyExtraParamFields(platform, requestConfig.model, quality, background),
                     n,
                     responseFormat: "url",
                     ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
@@ -1052,7 +1074,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         if (platform) {
             // 平台渠道：/images/edits 除 gpt-image-2.6 两模型外无条件 501，带参考图改走 generations + image 字段（JSON），
             // 与生图同口径整形 + n 拆分（见 requestGeneration 的说明）。参考图照原样放进 image 数组，不在此丢弃或转换。
-            const body = buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), size: requestSize, configSize: config.size, images: referenceDataUrls });
+            const body = buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), size: requestSize, configSize: config.size, images: referenceDataUrls, quality, background, outputFormat: IMAGE_OUTPUT_FORMAT });
             const images: Array<{ id: string; dataUrl: string }> = [];
             const runs = platformRequestRuns(n);
             for (let run = 0; run < runs; run++) {
@@ -1108,6 +1130,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                     prompt: withSystemPrompt(requestConfig, requestPrompt),
                     ...proxySizeFields(platform, requestConfig.model, config.size, requestSize),
                     ...proxySeedNegativeFields(platform, seed, negativePrompt),
+                    ...proxyExtraParamFields(platform, requestConfig.model, quality, background),
                     images: referenceDataUrls,
                     ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
                 },

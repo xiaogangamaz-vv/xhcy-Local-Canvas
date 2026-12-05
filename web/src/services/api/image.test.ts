@@ -293,6 +293,234 @@ describe("agent proxy fallback carries the seed / negative prompt matrix", () =>
     });
 });
 
+describe("platform declared extra params on the direct path (D3 release)", () => {
+    const platformModelConfig = (model: string, patch: Partial<AiConfig> = {}): AiConfig =>
+        platformConfig({
+            model,
+            imageModel: model,
+            channels: [
+                {
+                    id: "platform",
+                    name: "平台",
+                    baseUrl: "https://ai.xhcyai.org/v1",
+                    apiKey: "sk-test",
+                    apiFormat: "openai",
+                    models: [{ name: model, capability: "image" }],
+                },
+            ],
+            ...patch,
+        });
+
+    // Observe a promise's settlement without expect().rejects (本机 Bun 对 pending promise 的
+    // .rejects 会阻塞事件循环)；与 media-proxy-fallback.test.ts 的 track() 同一模式。
+    function track<T>(promise: Promise<T>) {
+        const state = { settled: false, rejected: false, error: null as Error | null, value: undefined as T | undefined };
+        const done = promise.then(
+            (value) => {
+                state.settled = true;
+                state.value = value;
+            },
+            (error: Error) => {
+                state.settled = true;
+                state.rejected = true;
+                state.error = error;
+            },
+        );
+        return { state, done };
+    }
+
+    test("gpt-image-2.5 generation releases quality / background / output_format within the declared sets", async () => {
+        mockAxiosPost();
+        await requestGeneration(platformModelConfig("gpt-image-2.5", { quality: "high", background: "transparent" }), "海报");
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body.quality).toBe("high");
+        expect(body.background).toBe("transparent");
+        expect(body.output_format).toBe("png");
+    });
+
+    test("extended-value models accept xhigh / max on the platform path", async () => {
+        mockAxiosPost();
+        await requestGeneration(platformModelConfig("gpt-image-2.6-flare", { quality: "max" }), "海报");
+        expect((calls[0].body as Record<string, unknown>).quality).toBe("max");
+    });
+
+    test("an out-of-range quality is rejected with a readable error before any request is sent", async () => {
+        mockAxiosPost();
+        const { state, done } = track(requestGeneration(platformModelConfig("gpt-image-2.5", { quality: "xhigh" }), "海报"));
+        await done;
+        expect(state.rejected).toBe(true);
+        expect(state.error?.message).toMatch(/平台 gpt-image-2\.5 模型不支持 quality=xhigh/);
+        expect(calls).toHaveLength(0);
+    });
+
+    test("platform edits carry the released params alongside the reference image", async () => {
+        mockAxiosPost();
+        await requestEdit(platformModelConfig("gpt-image-2.5", { quality: "high" }), "改图", [reference]);
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body.image).toEqual([REF_DATA_URL]);
+        expect(body.quality).toBe("high");
+        expect(body.output_format).toBe("png");
+    });
+
+    test("seedream-v5.5 keeps quality unsent while output_format is released", async () => {
+        mockAxiosPost();
+        await requestGeneration(platformModelConfig("seedream-v5.5", { quality: "high" }), "海报");
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body).not.toHaveProperty("quality");
+        expect(body.output_format).toBe("png");
+    });
+
+    test("undeclared platform models keep the full strip on generation and edit", async () => {
+        mockAxiosPost();
+        await requestGeneration(platformConfig({ quality: "high", background: "transparent" }), "一只猫");
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body).not.toHaveProperty("quality");
+        expect(body).not.toHaveProperty("background");
+        expect(body).not.toHaveProperty("output_format");
+        await requestEdit(platformConfig({ quality: "high", background: "transparent" }), "改图", [reference]);
+        const editBody = calls[1].body as Record<string, unknown>;
+        expect(editBody).not.toHaveProperty("quality");
+        expect(editBody).not.toHaveProperty("background");
+        expect(editBody).not.toHaveProperty("output_format");
+    });
+});
+
+describe("agent proxy fallback carries the extra params matrix", () => {
+    const genericConfig = (patch: Partial<AiConfig> = {}): AiConfig =>
+        platformConfig({
+            channels: [
+                {
+                    id: "generic",
+                    name: "通用",
+                    baseUrl: "https://api.example.com/v1",
+                    apiKey: "sk-test",
+                    apiFormat: "openai",
+                    models: [{ name: "nano-banana-2", capability: "image" }],
+                },
+            ],
+            ...patch,
+        });
+
+    function mockNetworkFailureProxy() {
+        calls = [];
+        postSpy = spyOn(axios, "post").mockImplementation(async (url: string, body: unknown, config?: { headers?: Record<string, string> }) => {
+            calls.push({ url, body, headers: config?.headers || {} });
+            throw new AxiosError("Network Error", "ERR_NETWORK");
+        });
+        const proxyBodies: Record<string, unknown>[] = [];
+        fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+            proxyBodies.push(JSON.parse(String(init?.body ?? "")) as Record<string, unknown>);
+            return new Response(JSON.stringify({ ok: true, images: [REF_DATA_URL] }), { status: 200, headers: { "content-type": "application/json" } });
+        });
+        useAgentStore.setState({ url: "http://127.0.0.1:17371", token: "test-token" });
+        return proxyBodies;
+    }
+
+    test("generation resend carries quality + background + outputFormat for an OpenAI-compatible channel", async () => {
+        const proxyBodies = mockNetworkFailureProxy();
+        const images = await requestGeneration(genericConfig({ quality: "high", background: "transparent" }), "一只猫");
+        expect(images).toHaveLength(1);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0].quality).toBe("high");
+        expect(proxyBodies[0].background).toBe("transparent");
+        expect(proxyBodies[0].outputFormat).toBe("png");
+    });
+
+    test("generation resend omits all three fields for an undeclared platform model (nano-banana-2)", async () => {
+        const proxyBodies = mockNetworkFailureProxy();
+        const images = await requestGeneration(platformConfig({ quality: "high", background: "transparent" }), "一只猫");
+        expect(images).toHaveLength(1);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0]).not.toHaveProperty("quality");
+        expect(proxyBodies[0]).not.toHaveProperty("background");
+        expect(proxyBodies[0]).not.toHaveProperty("outputFormat");
+    });
+
+    test("generation resend releases the declared fields for a declared platform model (gpt-image-2.5)", async () => {
+        // 平台直连恒被跨域拒、真实流量全走代理：代理回退必须带与直连成形同一结果的放行字段，
+        // 否则声明放行触达不了用户。platformModelConfig 在本文件前面的 describe 里定义，这里按同形内联。
+        const proxyBodies = mockNetworkFailureProxy();
+        const config = platformConfig({
+            model: "gpt-image-2.5",
+            imageModel: "gpt-image-2.5",
+            quality: "high",
+            background: "transparent",
+            channels: [
+                {
+                    id: "platform",
+                    name: "平台",
+                    baseUrl: "https://ai.xhcyai.org/v1",
+                    apiKey: "sk" + "-test",
+                    apiFormat: "openai",
+                    models: [{ name: "gpt-image-2.5", capability: "image" }],
+                },
+            ],
+        });
+        const images = await requestGeneration(config, "海报");
+        expect(images).toHaveLength(1);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0].quality).toBe("high");
+        expect(proxyBodies[0].background).toBe("transparent");
+        expect(proxyBodies[0].outputFormat).toBe("png");
+    });
+
+    test("edit resend releases the declared fields for a declared platform model and strips undeclared quality for seedream-v5.5", async () => {
+        const proxyBodies = mockNetworkFailureProxy();
+        const declared = platformConfig({
+            model: "gpt-image-2.5",
+            imageModel: "gpt-image-2.5",
+            quality: "high",
+            background: "transparent",
+            channels: [
+                {
+                    id: "platform",
+                    name: "平台",
+                    baseUrl: "https://ai.xhcyai.org/v1",
+                    apiKey: "sk" + "-test",
+                    apiFormat: "openai",
+                    models: [{ name: "gpt-image-2.5", capability: "image" }],
+                },
+            ],
+        });
+        await requestEdit(declared, "改图", [reference]);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0].quality).toBe("high");
+        expect(proxyBodies[0].background).toBe("transparent");
+        expect(proxyBodies[0].outputFormat).toBe("png");
+        const seedream = platformConfig({
+            model: "seedream-v5.5",
+            imageModel: "seedream-v5.5",
+            quality: "high",
+            background: "transparent",
+            channels: [
+                {
+                    id: "platform",
+                    name: "平台",
+                    baseUrl: "https://ai.xhcyai.org/v1",
+                    apiKey: "sk" + "-test",
+                    apiFormat: "openai",
+                    models: [{ name: "seedream-v5.5", capability: "image" }],
+                },
+            ],
+        });
+        await requestEdit(seedream, "改图", [reference]);
+        expect(proxyBodies).toHaveLength(2);
+        expect(proxyBodies[1]).not.toHaveProperty("quality");
+        expect(proxyBodies[1].background).toBe("transparent");
+        expect(proxyBodies[1].outputFormat).toBe("png");
+    });
+
+    test("edit resend carries the three fields for an OpenAI-compatible channel", async () => {
+        const proxyBodies = mockNetworkFailureProxy();
+        const images = await requestEdit(genericConfig({ quality: "medium", background: "transparent" }), "改图", [reference]);
+        expect(images).toHaveLength(1);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0].quality).toBe("medium");
+        expect(proxyBodies[0].background).toBe("transparent");
+        expect(proxyBodies[0].outputFormat).toBe("png");
+    });
+});
+
 describe("per-image derived Idempotency-Key (canvas multi-image dispatch contract)", () => {
     // 画布多图生成在 dispatch 层逐张派生 `${任务键}:${序号}` 后以 count=1 逐张调用本模块。
     // 本模块的义务：把调用方给的键原样带上每次 POST——同任务各张键互不相同、只共享任务前缀，
