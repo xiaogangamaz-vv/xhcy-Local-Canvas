@@ -158,12 +158,13 @@ export function startHttpServer() {
     saveConfig(config);
 
     const initialWorkspace = ensureSiteWorkspace(config);
-    const session = new CanvasSession(initialWorkspace.activeThreadId || "");
+    const session = new CanvasSession(initialWorkspace.activeThreadId || "", undefined, undefined, { guardEnabled: config.canvasGuard !== false });
     const skillStore = new SkillStore(initialWorkspace.workspacePath);
     // 内置 Agent 的会话级依赖在启动时绑给 native provider；逐轮变化的模型配置随请求经 TurnRequest.modelConfig 传入。
     bindNativeProviderDeps({
         callTool: (name, input) => session.callTool(name, input),
         setTurnContext: (context) => session.setTurnContext(context),
+        setTurnBaseVersion: (version) => session.setTurnBaseVersion(version),
         getCanvasSnapshot: () => session.currentCanvasSnapshot(),
         workspacePath: initialWorkspace.workspacePath,
     });

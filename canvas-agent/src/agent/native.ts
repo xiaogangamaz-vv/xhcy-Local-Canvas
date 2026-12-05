@@ -4,6 +4,7 @@ import path from "node:path";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
 import { buildCanvasToolRequest } from "../canvas/operations.js";
+import { isCanvasGuardError } from "../canvas/ops-guard.js";
 import { toolDescriptions, toolInputSchemas, toolNames, type ToolName } from "../canvas/schemas.js";
 import { buildCanvasStateSummary, computeCanvasVersion } from "../canvas/state-summary.js";
 import { toolCatalog, toolsForIntent, type AgentIntent } from "../canvas/tool-catalog.js";
@@ -44,6 +45,8 @@ export type NativeDeps = {
     skipGenerationApproval?: boolean;
     /** 回合上下文登记（HTTP 层把 session.setTurnContext 接进来）：回合入口登记 txnId 与会话、结束清除，操作审计靠它打归属。 */
     setTurnContext?: (context: { txnId: string; conversationId?: string } | null) => void;
+    /** 回合基线版本登记（AG-2，HTTP 层接 session.setTurnBaseVersion）：L0 摘要注入处登记模型做计划时看到的版本，供 ops 执行时比对；回合结束清除。 */
+    setTurnBaseVersion?: (version: string | null) => void;
     /** 读取当前画布快照（HTTP 层接 session.currentCanvasSnapshot）；已定稿强确认门按快照判定目标节点，未接或无画布时门禁跳过。 */
     getCanvasSnapshot?: () => CanvasSnapshot | null;
     /** 计划存储（AG-1）；默认用配置目录的落盘存储，测试可注入临时目录的实例。 */
@@ -573,6 +576,9 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         const canvasSnapshot = deps.getCanvasSnapshot?.() ?? null;
         const canvasSummary = canvasSnapshot ? buildCanvasStateSummary(canvasSnapshot) : null;
         if (canvasSummary) messages.push({ role: "system", content: `以下是当前画布的结构摘要（每轮刷新；其中的版本号是画布内容指纹，用户手动改动画布后会变）：\n\n${canvasSummary}` });
+        // AG-2 回合基线登记：把模型本轮看到的版本记给 session，ops 执行时拿它与当前快照比对；
+        // 无快照时不登记（守卫无基线放行，与此前行为一致）。
+        deps.setTurnBaseVersion?.(computeCanvasVersion(canvasSnapshot));
         // 意图分类与计划绑定（AG-1）：分类决定本轮下发的工具子集；create 意图出计划、经用户确认后按步执行；
         // 已有执行中计划的会话直接续跑。子回合不分类、不出计划（决策面保持在父回合）。
         // 分类/计划任一步失败都不阻塞回合：意图为空时工具回退全量，计划缺失时按普通回合继续。
@@ -1172,6 +1178,11 @@ async function runNativeToolCall(call: NativeToolCall, emit: AgentEmit, deps: Na
         return { content: typeof result === "string" ? result : JSON.stringify(result ?? null), fingerprint, ...(resultImages.length ? { images: resultImages } : {}) };
     } catch (error) {
         const message = errorMessage(error);
+        // AG-2 最小事件透传：版本过期拒绝时记一条 agent_log（带计划时版本与当前版本），让面板与计划层可观测；
+        // 计划状态机不动口径——本轮失败收尾仍按既有 settleBoundPlan 标记失败步，模型按工具结果里的重规划指引下一轮重出计划。
+        if (isCanvasGuardError(error) && error.code === "CANVAS_VERSION_STALE") {
+            emit("agent_log", { text: `画布版本已过期（计划基于 ${String(error.details.expectedVersion || "?")}，当前 ${String(error.details.currentVersion || "?")}），本批操作已拒绝、未写入节点；将基于最新画布状态重新规划。` });
+        }
         emit("agent_event", { agent: "native", type: "item.completed", item: { type: "mcp_tool_call", id: call.id, tool: name, arguments: input, error: { message } } });
         return { content: `工具调用失败：${message}`, error: message, fingerprint };
     }

@@ -15,13 +15,14 @@ export type SiteWorkspaceConfig = { workspacePath: string; activeThreadId?: stri
 /** Hermes 运行时可选配置：sshHost 非空时走 SSH 远程模式（经 ssh 在远程机跑 hermes，并用 -R 反向隧道带回本机端点）；sshUser 在 sshHost 未含 user@ 时拼到前面；profile 为远程/本地共用的 Hermes profile 名。三项都缺省即本地模式。 */
 export type HermesConfig = { sshHost?: string; sshUser?: string; profile?: string };
 /** externalGeneration：是否允许外部 MCP 客户端（external 档位）调用生成类工具；缺省 false，第一方通道不受影响。 */
-export type CanvasAgentConfig = { url: string; token: string; origins?: string[]; workspace?: SiteWorkspaceConfig; externalGeneration?: boolean; hermes?: HermesConfig };
+/** canvasGuard：AG-2 画布一致性守卫开关；缺省开启，只有显式 false 才关闭（测试与紧急通道用）。 */
+export type CanvasAgentConfig = { url: string; token: string; origins?: string[]; workspace?: SiteWorkspaceConfig; externalGeneration?: boolean; hermes?: HermesConfig; canvasGuard?: boolean };
 
 /** 读取本地 Canvas Agent 配置，不存在时生成默认配置。externalGeneration 归一为布尔：只有显式 true 才开启。 */
 export function loadConfig(create = false): CanvasAgentConfig {
     try {
         const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")) as CanvasAgentConfig;
-        return { ...parsed, externalGeneration: parsed.externalGeneration === true };
+        return { ...parsed, externalGeneration: parsed.externalGeneration === true, canvasGuard: parsed.canvasGuard !== false };
     } catch {
         const config: CanvasAgentConfig = { url: `http://127.0.0.1:${Number(process.env.PORT) || DEFAULT_PORT}`, token: crypto.randomBytes(18).toString("hex"), externalGeneration: false };
         if (create) saveConfig(config);

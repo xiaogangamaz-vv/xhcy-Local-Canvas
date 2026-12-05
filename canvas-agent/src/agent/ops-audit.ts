@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { CONFIG_DIR } from "../config.js";
 import { logger } from "../utils/logger.js";
+import type { GuardDecision } from "../canvas/ops-guard.js";
 
 /**
  * 操作审计一行：一次真正转发到画布网页执行的工具调用。
@@ -20,6 +21,15 @@ export type OpsAuditEntry = {
     deletedNodeIds: string[];
     /** 执行当时的画布状态版本（AG-3 WP3.1）：与 L0 摘要带给模型的版本同源同算法，可事后对账「这批 ops 是基于哪一版画布下的」；无画布快照时不写此字段。版本校验拒绝是 AG-2 的事，本批只记录不拦截。 */
     canvasVersion?: string;
+    /** AG-2 守卫裁决：allowed（放行执行）/ denied（版本过期或锁定拒绝，未执行）/ skipped（编辑中节点避让，部分执行）/ rolled_back（失败后已回滚）/ rollback_failed（回滚未完成）/ guard_disabled（守卫关闭放行）。无裁决的旧条目不写此字段。 */
+    decision?: GuardDecision;
+    /** 裁决原因（version_stale / node_locked / editing / receipt_failed / readback_mismatch / forward_failed / guard_disabled）。 */
+    reason?: string;
+    /** 版本过期拒绝时：计划基于的版本（expectedVersion）与执行时快照版本（currentVersion）。 */
+    expectedVersion?: string;
+    currentVersion?: string;
+    /** 裁决涉及的节点 id（锁定/避让/回滚的节点）。 */
+    nodeIds?: string[];
 };
 
 const AUDIT_FILE_NAME = "ops-audit.jsonl";
