@@ -5,7 +5,7 @@ import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 
-export type ApiCallFormat = "openai" | "gemini" | "openai-compat";
+export type ApiCallFormat = "openai" | "gemini" | "openai-compat" | "minimax";
 export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ReasoningEffort = "auto" | "low" | "medium" | "high" | "xhigh";
 
@@ -491,6 +491,7 @@ export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
 function normalizeApiFormat(apiFormat: unknown): ApiCallFormat {
     if (apiFormat === "gemini") return "gemini";
     if (apiFormat === "openai-compat") return "openai-compat";
+    if (apiFormat === "minimax") return "minimax";
     return "openai";
 }
 

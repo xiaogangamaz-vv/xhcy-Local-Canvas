@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioSpeechRequest, parseVideoRequest, proxyAudioSpeech, proxyVideoRequest } from "./media-proxy.js";
+import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioSpeechRequest, parseAudioT2aRequest, parseVideoRequest, proxyAudioSpeech, proxyAudioT2a, proxyVideoRequest } from "./media-proxy.js";
 
 function captureFetch(response: Response) {
     const seen: { url?: string; method?: string; authorization?: string; contentType?: string; body?: unknown } = {};
@@ -146,6 +146,46 @@ test("proxyVideoRequest returns content bytes in binary mode and throws upstream
     );
 });
 
+test("audio t2a request parsing requires a JSON object body and normalizes the base url like the speech proxy", () => {
+    const nativeBody = { model: "speech-2.8-hd", text: "小星星眨眼睛", stream: false, voice_setting: { voice_id: "voice-x", speed: 1 }, audio_setting: { format: "mp3" } };
+    const parsed = parseAudioT2aRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: nativeBody });
+    assert.equal(parsed.baseUrl, "https://example.com/v1");
+    assert.equal(parsed.apiKey, "good-key");
+    assert.deepEqual(parsed.body, nativeBody);
+    assert.throws(() => parseAudioT2aRequest({ baseUrl: "https://example.com", apiKey: "good-key" }), /缺少合成请求体/);
+    assert.throws(() => parseAudioT2aRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: "text" }), /缺少合成请求体/);
+    assert.throws(() => parseAudioT2aRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: [1, 2] }), /缺少合成请求体/);
+    assert.throws(() => parseAudioT2aRequest({ baseUrl: "https://example.com", apiKey: "含中文的key", body: nativeBody }), /API Key 格式不对/);
+    assert.throws(() => parseAudioT2aRequest({ baseUrl: "ftp://example.com", apiKey: "good-key", body: nativeBody }), /http\/https/);
+});
+
+test("proxyAudioT2a posts the native body as-is to /t2a_v2 and returns the parsed JSON envelope", async () => {
+    const nativeBody = { model: "speech-2.8-hd", text: "念", stream: false, voice_setting: { voice_id: "voice-x", speed: 0.5 }, audio_setting: { format: "wav" } };
+    const payload = { data: { audio: "abcd" }, extra_info: { usage_characters: 2 }, base_resp: { status_code: 0, status_msg: "success" } };
+    const { seen, fetchFn } = captureFetch(new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } }));
+    const result = await proxyAudioT2a(parseAudioT2aRequest({ baseUrl: "https://api.example.com", apiKey: "good-key", body: nativeBody }), { fetchFn });
+    assert.equal(seen.url, "https://api.example.com/v1/t2a_v2");
+    assert.equal(seen.method, "POST");
+    assert.equal(seen.authorization, "Bearer good-key");
+    assert.equal(seen.contentType, "application/json");
+    assert.deepEqual(seen.body, nativeBody);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data, payload);
+});
+
+test("proxyAudioT2a keeps upstream error status and body in the envelope instead of throwing", async () => {
+    const errorPayload = { error: { message: "a voice id is required", type: "one_api_error", code: "invalid_request" } };
+    const { fetchFn } = captureFetch(new Response(JSON.stringify(errorPayload), { status: 400, headers: { "content-type": "application/json" } }));
+    const result = await proxyAudioT2a(parseAudioT2aRequest({ baseUrl: "https://api.example.com", apiKey: "k", body: { model: "speech-2.8-hd", text: "念" } }), { fetchFn });
+    assert.equal(result.status, 400);
+    assert.deepEqual(result.data, errorPayload);
+
+    const plain = captureFetch(new Response("upstream busy page", { status: 503, headers: { "content-type": "text/plain" } }));
+    const busy = await proxyAudioT2a(parseAudioT2aRequest({ baseUrl: "https://api.example.com", apiKey: "k", body: { model: "speech-2.8-hd", text: "念" } }), { fetchFn: plain.fetchFn });
+    assert.equal(busy.status, 503);
+    assert.equal(busy.data, "upstream busy page");
+});
+
 test("media proxy honours the timeout budget: a never-resolving upstream is aborted by the signal", async () => {
     const hangingFetch = ((_url: string | URL, init?: RequestInit) =>
         new Promise((_resolve, reject) => {
@@ -157,6 +197,10 @@ test("media proxy honours the timeout budget: a never-resolving upstream is abor
     );
     await assert.rejects(
         () => proxyVideoRequest(parseVideoRequest({ baseUrl: "https://api.example.com/v1", apiKey: "k", method: "GET", path: "/videos/task-1/content", binary: true }), { fetchFn: hangingFetch, timeoutMs: 30 }),
+        (error: unknown) => error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"),
+    );
+    await assert.rejects(
+        () => proxyAudioT2a(parseAudioT2aRequest({ baseUrl: "https://api.example.com", apiKey: "k", body: { model: "speech-2.8-hd", text: "念" } }), { fetchFn: hangingFetch, timeoutMs: 30 }),
         (error: unknown) => error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"),
     );
 });

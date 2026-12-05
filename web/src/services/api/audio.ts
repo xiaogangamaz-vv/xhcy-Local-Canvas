@@ -1,10 +1,10 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
-import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
+import { audioMimeType, buildMinimaxSpeechBody, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
-import { tryAgentAudioSpeech } from "./agent-media-proxy";
+import { tryAgentAudioSpeech, tryAgentAudioT2a } from "./agent-media-proxy";
 import { isNetworkLayerFailure } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
 
@@ -46,6 +46,13 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
         }
     }
     assertAudioConfig(requestConfig, model);
+    // 显形护栏：平台对 speech-2.8-hd / speech-2.8-turbo 在通用 /audio/speech 上按模型名硬拒
+    // （400「only available on its speech route」）；渠道协议不是原生时提前拦下并说清改法，
+    // 不把请求发出去吃平台的 400。本入口同时是配音的共用入口，护栏对配音同样生效。
+    if (isDedicatedMinimaxSpeechModel(model) && requestConfig.apiFormat !== "minimax") {
+        throw new Error(apiText("minimaxSpeechProtocolRequired", { model }));
+    }
+    if (requestConfig.apiFormat === "minimax") return requestMinimaxSpeech(requestConfig, model, prompt, options);
     const instructions = config.audioInstructions.trim();
 
     try {
@@ -87,6 +94,54 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
         }
         throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
     }
+}
+
+/**
+ * MiniMax 原生语音分支：POST {baseUrl}/t2a_v2，body 是 MiniMax 原生形（text / voice_setting /
+ * audio_setting），响应是 JSON、音频在 data.audio（hex）——与 OpenAI 形的二进制直回完全不同。
+ * 平台错误 JSON 的 error.message 原文透出（readAxiosError / readApiErrorMessage），不压成泛化文案。
+ * 直连死在网络层时经 Agent 代理重发一次，纪律与 OpenAI 形音频代理一致：仅网络层失败回退，
+ * 超时/取消不回退，Agent 未连接时原直连错误显形。
+ */
+async function requestMinimaxSpeech(requestConfig: AiConfig, model: string, prompt: string, options?: RequestOptions): Promise<Blob> {
+    const format = normalizeAudioFormatValue(requestConfig.audioFormat);
+    if (!isMinimaxAudioFormat(format)) throw new Error(apiText("minimaxAudioFormatUnsupported", { format: format.toUpperCase() }));
+    const voiceId = requestConfig.audioVoice.trim();
+    if (!voiceId) throw new Error(apiText("minimaxVoiceRequired"));
+    const body = buildMinimaxSpeechBody({ model, text: prompt, voiceId, speed: Number(normalizeMinimaxAudioSpeedValue(requestConfig.audioSpeed)), format });
+    let data: unknown;
+    try {
+        const response = await axios.post<unknown>(aiApiUrl(requestConfig, "/t2a_v2"), body, { headers: aiHeaders(requestConfig), signal: options?.signal });
+        data = response.data;
+    } catch (error) {
+        if (isNetworkLayerFailure(error)) {
+            const proxied = await tryAgentAudioT2a({ baseUrl: requestConfig.baseUrl, apiKey: requestConfig.apiKey, body }, options);
+            if (proxied) {
+                if (proxied.status < 200 || proxied.status >= 300) throw new Error(readApiErrorMessage(proxied.data) || apiText("audioGenerationFailed"));
+                return parseMinimaxSpeechResponse(proxied.data, format);
+            }
+        }
+        throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
+    }
+    return parseMinimaxSpeechResponse(data, format);
+}
+
+/** 原生响应解析：音频在 data.audio（hex 字符串），解码后按 format 的 MIME 造 Blob，走既有落节点链。缺失/为空/解不开都抛明确错误，不假成功。 */
+function parseMinimaxSpeechResponse(data: unknown, format: string): Blob {
+    const record = data && typeof data === "object" ? (data as { data?: { audio?: unknown } }) : null;
+    const audio = typeof record?.data?.audio === "string" ? record.data.audio : "";
+    if (!audio) {
+        let summary = "";
+        try {
+            summary = JSON.stringify(data)?.slice(0, 200) || "";
+        } catch {
+            summary = "";
+        }
+        throw new Error(apiText("minimaxAudioMissing", { summary: summary || String(data).slice(0, 200) }));
+    }
+    const bytes = hexToBytes(audio);
+    if (!bytes) throw new Error(apiText("minimaxAudioUndecodable"));
+    return new Blob([bytes.buffer as ArrayBuffer], { type: audioMimeType(format) });
 }
 
 async function audioPluginBlob(result: unknown, format: string): Promise<Blob> {

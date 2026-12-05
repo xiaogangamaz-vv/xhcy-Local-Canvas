@@ -74,6 +74,44 @@ export async function tryAgentAudioSpeech(params: AgentAudioSpeechParams, option
     }
 }
 
+export type AgentAudioT2aParams = {
+    baseUrl: string;
+    apiKey: string;
+    /** MiniMax 原生形 body（model / text / voice_setting / audio_setting），代理原样转发到 {baseUrl}/t2a_v2。 */
+    body: unknown;
+};
+
+type AgentAudioT2aEnvelope = { ok?: boolean; status?: number; data?: unknown; error?: string };
+
+/**
+ * 经本地 Agent 代理一次 MiniMax 原生语音合成（契约见 /agent/audio/t2a）：Agent 未连接返回 null。
+ * 原生响应是 JSON 不是音频字节，所以照视频代理的信封约定回 {status, data}：上游业务错误也照此
+ * 返回、状态码原样保留，由调用方解析 data.audio 或透出 error.message。代理自身拒绝
+ * （AgentApiError）抛原文；超时/取消按音频代理同一口径抛错，不吞成 null。
+ */
+export async function tryAgentAudioT2a(params: AgentAudioT2aParams, options?: RequestOptions): Promise<{ status: number; data: unknown } | null> {
+    const agent = resolveConnectedAgent();
+    if (!agent) return null;
+    const { signal, cleanup } = withTimeoutSignal(AGENT_MEDIA_PROXY_TIMEOUT_MS, options?.signal);
+    try {
+        const data = await fetchAgentJson<AgentAudioT2aEnvelope>(agent.endpoint, agent.token, "/agent/audio/t2a", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(params),
+            signal,
+        });
+        if (data.ok === false) throw new Error(data.error || apiText("requestFailed"));
+        return { status: data.status ?? 200, data: data.data };
+    } catch (error) {
+        if (error instanceof AgentApiError) throw new Error(error.message);
+        if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(apiText("audioProxyTimeout"));
+        if (error instanceof DOMException && error.name === "AbortError") throw new Error(apiText("requestCanceled"));
+        throw error;
+    } finally {
+        cleanup();
+    }
+}
+
 export type AgentVideoRequestParams = {
     baseUrl: string;
     apiKey: string;

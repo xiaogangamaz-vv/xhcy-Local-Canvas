@@ -25,6 +25,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
         { label: "OpenAI", value: "openai" },
         { label: "OpenAI 兼容（chat/completions）", value: "openai-compat" },
         { label: "Gemini", value: "gemini" },
+        { label: "MiniMax 原生语音", value: "minimax" },
     ];
     const capabilityOptions: Array<{ label: string; value: ModelCapability }> = ["image", "video", "text", "audio"].map((value) => ({ label: t(`config.channelEditor.capabilities.${value}`), value: value as ModelCapability }));
 

@@ -3,9 +3,9 @@ import { useTranslation } from "react-i18next";
 
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { useVoiceLibrary, VoicePresetBar } from "@/components/canvas/voice-preset-bar";
-import { audioFormatOptions, audioSpeedLabel, audioVoiceOptions, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
+import { audioFormatOptions, audioSpeedLabel, audioVoiceOptions, minimaxAudioFormatOptions, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue } from "@/lib/audio-generation";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import type { AiConfig } from "@/stores/use-config-store";
+import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
 const speedOptions = ["0.75", "1", "1.25", "1.5"];
 
@@ -24,9 +24,13 @@ type AudioSettingsPanelProps = {
 export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = true, showPresets = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: AudioSettingsPanelProps) {
     const { t } = useTranslation();
     const voiceLibrary = useVoiceLibrary();
+    // 协议按当前音频模型所在渠道判定（与生成入口 resolveModelRequestConfig 同一口径）：
+    // MiniMax 原生协议下音色是自由填写的 voice_id、语速只到 [0.5, 2]、格式只剩四种、没有声音指令。
+    const isMinimax = resolveModelRequestConfig(config, config.model || config.audioModel).apiFormat === "minimax";
     const voice = normalizeAudioVoiceValue(config.audioVoice);
     const format = normalizeAudioFormatValue(config.audioFormat);
-    const speed = normalizeAudioSpeedValue(config.audioSpeed);
+    const speed = isMinimax ? normalizeMinimaxAudioSpeedValue(config.audioSpeed) : normalizeAudioSpeedValue(config.audioSpeed);
+    const formatOptions = isMinimax ? minimaxAudioFormatOptions : audioFormatOptions;
 
     return (
         <ImageSettingsTheme theme={theme}>
@@ -38,7 +42,7 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 <VoicePresetBar
                     theme={theme}
                     library={voiceLibrary}
-                    current={{ model: "", audioVoice: voice, audioFormat: format, audioSpeed: speed, audioInstructions: config.audioInstructions || "" }}
+                    current={{ model: "", audioVoice: isMinimax ? config.audioVoice || "" : voice, audioFormat: format, audioSpeed: speed, audioInstructions: config.audioInstructions || "" }}
                     onApply={(presetConfig) => {
                         onConfigChange("audioVoice", presetConfig.audioVoice);
                         onConfigChange("audioFormat", presetConfig.audioFormat);
@@ -48,17 +52,29 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 />
                 ) : null}
                 <SettingGroup title={t("settingsPanels.audio.voice")} color={theme.node.muted}>
-                    <div className="grid grid-cols-3 gap-2.5">
-                        {audioVoiceOptions.map((item) => (
-                            <OptionPill key={item.value} selected={voice === item.value} theme={theme} onClick={() => onConfigChange("audioVoice", item.value)}>
-                                {item.label}
-                            </OptionPill>
-                        ))}
-                    </div>
+                    {isMinimax ? (
+                        <input
+                            type="text"
+                            value={config.audioVoice || ""}
+                            placeholder={t("settingsPanels.audio.minimaxVoicePlaceholder")}
+                            className="h-9 w-full rounded-full border bg-transparent px-3 text-sm outline-none"
+                            style={{ borderColor: theme.node.stroke, color: theme.node.text, WebkitTextFillColor: theme.node.text }}
+                            onChange={(event) => onConfigChange("audioVoice", event.target.value)}
+                            onMouseDown={(event) => event.stopPropagation()}
+                        />
+                    ) : (
+                        <div className="grid grid-cols-3 gap-2.5">
+                            {audioVoiceOptions.map((item) => (
+                                <OptionPill key={item.value} selected={voice === item.value} theme={theme} onClick={() => onConfigChange("audioVoice", item.value)}>
+                                    {item.label}
+                                </OptionPill>
+                            ))}
+                        </div>
+                    )}
                 </SettingGroup>
                 <SettingGroup title={t("settingsPanels.audio.format")} color={theme.node.muted}>
                     <div className="grid grid-cols-3 gap-2.5">
-                        {audioFormatOptions.map((item) => (
+                        {formatOptions.map((item) => (
                             <OptionPill key={item.value} selected={format === item.value} theme={theme} onClick={() => onConfigChange("audioFormat", item.value)}>
                                 {item.label}
                             </OptionPill>
@@ -75,27 +91,29 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </div>
                     <input
                         type="number"
-                        min={0.25}
-                        max={4}
+                        min={isMinimax ? 0.5 : 0.25}
+                        max={isMinimax ? 2 : 4}
                         step={0.05}
                         className="h-9 w-full rounded-full border bg-transparent px-3 text-center text-sm outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                         style={{ borderColor: theme.node.stroke, color: theme.node.text, WebkitTextFillColor: theme.node.text }}
                         value={config.audioSpeed || "1"}
                         onChange={(event) => onConfigChange("audioSpeed", event.target.value)}
-                        onBlur={(event) => onConfigChange("audioSpeed", normalizeAudioSpeedValue(event.target.value))}
+                        onBlur={(event) => onConfigChange("audioSpeed", isMinimax ? normalizeMinimaxAudioSpeedValue(event.target.value) : normalizeAudioSpeedValue(event.target.value))}
                         onMouseDown={(event) => event.stopPropagation()}
                     />
                 </SettingGroup>
-                <SettingGroup title={t("settingsPanels.audio.instructions")} color={theme.node.muted}>
-                    <textarea
-                        value={config.audioInstructions || ""}
-                        placeholder={t("settingsPanels.audio.instructionsPlaceholder")}
-                        className="thin-scrollbar h-20 w-full resize-none rounded-xl border bg-transparent px-3 py-2 text-sm leading-5 outline-none"
-                        style={{ borderColor: theme.node.stroke, color: theme.node.text }}
-                        onChange={(event) => onConfigChange("audioInstructions", event.target.value)}
-                        onMouseDown={(event) => event.stopPropagation()}
-                    />
-                </SettingGroup>
+                {isMinimax ? null : (
+                    <SettingGroup title={t("settingsPanels.audio.instructions")} color={theme.node.muted}>
+                        <textarea
+                            value={config.audioInstructions || ""}
+                            placeholder={t("settingsPanels.audio.instructionsPlaceholder")}
+                            className="thin-scrollbar h-20 w-full resize-none rounded-xl border bg-transparent px-3 py-2 text-sm leading-5 outline-none"
+                            style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                            onChange={(event) => onConfigChange("audioInstructions", event.target.value)}
+                            onMouseDown={(event) => event.stopPropagation()}
+                        />
+                    </SettingGroup>
+                )}
             </div>
         </ImageSettingsTheme>
     );

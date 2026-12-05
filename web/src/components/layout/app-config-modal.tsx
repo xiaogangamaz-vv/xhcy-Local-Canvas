@@ -424,6 +424,7 @@ function normalizeImageCount(value: string) {
 function apiFormatLabel(apiFormat: ApiCallFormat) {
     if (apiFormat === "gemini") return "Gemini";
     if (apiFormat === "openai-compat") return "OpenAI 兼容";
+    if (apiFormat === "minimax") return "MiniMax 原生语音";
     return "OpenAI";
 }
 

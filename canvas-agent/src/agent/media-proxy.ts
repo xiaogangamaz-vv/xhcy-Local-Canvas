@@ -5,6 +5,8 @@ import { normalizeChatBaseUrl } from "./native.js";
  * 预检/Cloudflare 挡住，本地 Agent 不受跨域限制，用渠道自己的 Key 在 Node 侧代发请求。
  * 音频是单发合成请求，代发后把音频字节原样回给前端；视频是任务式接口（建任务/轮询/取内容
  * 多步），代理不理解任务语义，只做带鉴权的通用转发，由 web 侧驱动每一步。
+ * MiniMax 原生语音（/t2a_v2）是第三种形态：请求/响应都是 JSON（音频在 data.audio 的 hex 串里），
+ * 代理只做带鉴权的原样转发并以信封回 {status, data}，hex 解码与错误语义都归 web 侧。
  *
  * 边界值（明示）：
  * - AUDIO_PROXY_TIMEOUT_MS = 120_000（120 秒）：TTS 合成常态秒级返回，120 秒是上游卡死时的等待上限，超时即报错，不无限等。
@@ -44,6 +46,18 @@ export interface AudioSpeechRequest {
     responseFormat?: string;
     speed?: number;
     instructions?: string;
+}
+
+export interface AudioT2aRequest {
+    baseUrl: string;
+    apiKey: string;
+    /** MiniMax 原生形 body（model / text / voice_setting / audio_setting），代理不理解语义、原样转发。 */
+    body: Record<string, unknown>;
+}
+
+export interface AudioT2aResult {
+    status: number;
+    data: unknown;
 }
 
 export interface VideoProxyRequest {
@@ -121,6 +135,15 @@ export function parseAudioSpeechRequest(body: unknown): AudioSpeechRequest {
     return { baseUrl: normalizeChatBaseUrl(baseUrl), apiKey, model, input, voice, responseFormat, speed, instructions };
 }
 
+/** 校验原生语音转发入参：渠道两件套与音频代理同口径；body 必须是 JSON 对象（原生形 body 由 web 侧组装，代理只验形状不验字段）。baseUrl 同音频代理解析时归一补 /v1，代发时拼 /t2a_v2。 */
+export function parseAudioT2aRequest(body: unknown): AudioT2aRequest {
+    const record = bodyRecord(body);
+    const { baseUrl, apiKey } = parseChannel(record);
+    const inner = record.body;
+    if (!inner || typeof inner !== "object" || Array.isArray(inner)) throw new MediaProxyValidationError("缺少合成请求体：body 必须是 JSON 对象");
+    return { baseUrl: normalizeChatBaseUrl(baseUrl), apiKey, body: inner as Record<string, unknown> };
+}
+
 /** 校验视频通用转发入参：method 只收 GET/POST/DELETE；path 只准站内相对路径（校验规则见文件头）。baseUrl 只去掉尾部斜杠，不补 /v1——path 由 web 侧给全。 */
 export function parseVideoRequest(body: unknown): VideoProxyRequest {
     const record = bodyRecord(body);
@@ -168,6 +191,31 @@ export async function proxyAudioSpeech(input: AudioSpeechRequest, options: Media
     const bytes = Buffer.from(await response.arrayBuffer());
     const contentType = (response.headers.get("content-type") || "").split(";")[0].trim() || "audio/mpeg";
     return { bytes, contentType };
+}
+
+/**
+ * 转发一次 MiniMax 原生语音合成：POST {baseUrl}/t2a_v2，带渠道 Key，body 原样 JSON 转发。
+ * 原生响应是 JSON（音频在 data.audio 的 hex 串里），所以与视频非二进制转发同口径：任何上游状态
+ * 都回 {status, data} 不抛错——上游错误原文随 data 交回 web 侧透出；data 优先解析为 JSON，
+ * 解析不了回原文字符串。网络/超时错误原样抛，由路由兜底。超时沿用音频代理的 120 秒口径。
+ */
+export async function proxyAudioT2a(input: AudioT2aRequest, options: MediaProxyOptions = {}): Promise<AudioT2aResult> {
+    const fetchFn = options.fetchFn ?? fetch;
+    const timeoutMs = options.timeoutMs ?? AUDIO_PROXY_TIMEOUT_MS;
+    const response = await fetchFn(`${input.baseUrl}/t2a_v2`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify(input.body),
+        signal: AbortSignal.timeout(timeoutMs),
+    });
+    const raw = await response.text().catch(() => "");
+    let data: unknown = raw;
+    try {
+        data = JSON.parse(raw);
+    } catch {
+        // 上游回的不是 JSON（如拦截页/纯文本状态）：原文字符串交回 web 侧判断。
+    }
+    return { status: response.status, data };
 }
 
 /**
