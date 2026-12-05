@@ -168,6 +168,11 @@ export type BotEvent =
      * 画布版本），面板据此渲染可修订的计划卡；缺字段由面板降级渲染，翻译层不补字段。
      */
     | { t: "plan_detail"; plan: unknown }
+    /**
+     * 自检报告（AG-4：native review.updated）：review 是完整 ReviewReport（逐项 verdict + 证据 +
+     * 修复路径裁决），面板下一批渲染；本批只定版形状，面板收到不报错。
+     */
+    | { t: "review"; review: unknown; status?: string }
     /** 用量更新：usage 是线上既有形状（input_tokens/output_tokens/cached_input_tokens…），消费者按字段读取。 */
     | { t: "usage"; usage: Record<string, unknown> }
     /** 会话续接凭据已确定（provider 内部多已自行持有，面板一般不消费，保留给协议完整性）。 */

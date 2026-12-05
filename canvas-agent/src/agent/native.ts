@@ -21,6 +21,7 @@ import { getDefaultNativeHistoryStore, sanitizeHistoryTail, stripHistoryImages, 
 import { buildProjectMemoryInjection, getDefaultProjectMemoryStore, type ProjectMemoryStore } from "./project-memory.js";
 import { classifyIntentByRules, classifyTurnIntent, INTENT_CONFIRM_OPTIONS, intentFromAskOutcome } from "./intent.js";
 import { advancePlanStep, beginPlanExecution, buildPlanContextText, confirmPlan, createPlan, emitPlanEvents, getDefaultPlanStore, parsePlanDraftReply, planEstimatedPaidCalls, planHistoryMessage, PLAN_GENERATION_SYSTEM_PROMPT, switchPlanToLatest, type AgentPlan, type PlanStore } from "./plans.js";
+import { buildFidelityContextText, buildRepairNote, createFidelityChecklist, detectAmbiguousReference, FIDELITY_ANALYSIS_SYSTEM_PROMPT, fidelityHistoryMessage, getDefaultFidelityStore, parseFidelityAnalysisReply, referenceFromAskOutcome, runFidelityReview, type FidelityChecklist, type FidelityStore } from "./fidelity.js";
 import { CANVAS_VIEW_ATTACHMENT_KIND, type AgentEmit } from "./types.js";
 
 /** 原生模式使用的 OpenAI 兼容模型配置；apiKey 只进请求头，不写日志、不落盘。 */
@@ -51,6 +52,8 @@ export type NativeDeps = {
     getCanvasSnapshot?: () => CanvasSnapshot | null;
     /** 计划存储（AG-1）；默认用配置目录的落盘存储，测试可注入临时目录的实例。 */
     planStore?: PlanStore;
+    /** 保真清单存储（AG-4）；默认用配置目录的落盘存储，测试可注入临时目录的实例。 */
+    fidelityStore?: FidelityStore;
     /** 意图分类置信度阈值（AG-1）：模型分类置信度低于此值时不采信、转 ask_user 确认；默认 0.6（INTENT_CONFIDENCE_THRESHOLD）。 */
     intentThreshold?: number;
     /**
@@ -518,6 +521,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
     let boundPlan: AgentPlan | undefined;
     let boundPlanVersion = 0;
     const planStore: PlanStore | null = isSubagent ? null : (deps.planStore ?? getDefaultPlanStore());
+    const fidelityStore: FidelityStore | null = isSubagent ? null : (deps.fidelityStore ?? getDefaultFidelityStore());
     let settleBoundPlan: (outcome: "done" | "failed") => void = () => {};
     /** 本轮消息数组与轮次起点：回合失败收尾落盘时要引用，故在 try 外捕获（messages 在 try 内构建并原地增长）。 */
     let turnCapture: { messages: NativeMessage[]; turnStart: number } | null = null;
@@ -630,6 +634,33 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                 }
             };
         }
+        // 指代消解（AG-4 WP4.4）：多义指代且候选 ≥2 时走 ask_user 点选卡，不猜；点选结果落日志。
+        // 只对会动画布的意图做（ask 意图只是问问题，不需要目标）；点选失败/未作答时注记「不要猜」，不阻塞回合。
+        if (!isSubagent && conversationId && turnIntent !== "ask") {
+            const ref = detectAmbiguousReference(prompt, canvasSnapshot);
+            if (ref.ambiguous && ref.candidates.length >= 2) {
+                let picked: string | null = null;
+                try {
+                    const outcome = await deps.callTool("ask_user", {
+                        prompt: "你说的指代我拿不准是指画布上哪一个，点选一下我就照着办：",
+                        options: ref.candidates.map((candidate) => ({ id: candidate.id, label: candidate.title, description: `画布节点 ${candidate.id}` })),
+                        maxSelections: 1,
+                    });
+                    picked = referenceFromAskOutcome(outcome, ref.candidates.map((candidate) => candidate.id));
+                } catch {
+                    picked = null;
+                }
+                if (picked) {
+                    messages.push({ role: "system", content: `（系统）用户已点选指代目标：节点 ${picked}。本轮涉及「${ref.matched}」的操作都以该节点为准。` });
+                    emit("agent_log", { text: `指代已由用户点选确认：节点 ${picked}` });
+                } else {
+                    messages.push({ role: "system", content: "（系统）本轮指代不明（用户未点选）：不要猜测目标节点，先向用户问清是指哪一个，或只做与指代无关的部分。" });
+                }
+            } else if (ref.ambiguous) {
+                emit("agent_log", { text: "本轮出现多义指代但画布上没有可选候选节点，未弹点选卡" });
+                messages.push({ role: "system", content: "（系统）本轮指代不明且画布上没有可选候选：不要猜测目标节点，先向用户问清。" });
+            }
+        }
         messages.push(...toModelContextMessages(history));
         const turnStart = messages.length;
         // 附件预落画布：已登记的上传图先由系统一次性落成画布节点（直接调工具，不走审批与预算计数），
@@ -641,11 +672,13 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         if (referencedRefs.length) {
             effectivePrompt += `\n\n（系统）本轮引用的画布图片：${referencedRefs.map((ref) => `${ref.name} → 节点 ${ref.nodeId}`).join("；")}，可直接引用。`;
         }
+        const placedReferenceNodeIds: string[] = [];
         const uploadRefs = attachmentRefs.filter((ref) => !ref.nodeId && ref.kind !== CANVAS_VIEW_ATTACHMENT_KIND);
         if (uploadRefs.length) {
             try {
                 const placed = (await deps.callTool("canvas_create_attachment_nodes", { attachmentIds: uploadRefs.map((ref) => ref.id) })) as { nodes?: Array<{ id?: unknown; attachmentId?: unknown; title?: unknown }>; missingAttachmentIds?: unknown } | null;
                 const placedNodes = Array.isArray(placed?.nodes) ? placed.nodes : [];
+                placedReferenceNodeIds.push(...placedNodes.filter((node) => node.id).map((node) => String(node.id)));
                 const placedByAttachment = new Map(placedNodes.filter((node) => node.attachmentId && node.id).map((node) => [String(node.attachmentId), node]));
                 const placedDescriptions = uploadRefs.filter((ref) => placedByAttachment.has(ref.id)).map((ref) => `${String(placedByAttachment.get(ref.id)?.title || ref.name)} → 节点 ${String(placedByAttachment.get(ref.id)?.id)}`);
                 if (placedDescriptions.length) {
@@ -663,6 +696,38 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
             }
         }
         messages.push({ role: "user", content: buildUserContent(effectivePrompt, options.attachments, emit) });
+        // 保真清单（AG-4 WP4.1）：生成/编辑意图且本轮有参考图时，先做一次结构化参考图分析产出清单，
+        // 注入上下文供主模型逐项点名进提示词；失败/无视觉输入时不编造清单、按既有流程继续（看不清不许猜）。
+        let boundChecklist: FidelityChecklist | undefined;
+        if (!isSubagent && fidelityStore && (turnIntent === "create" || turnIntent === "edit")) {
+            const referenceNodeIds = [...referencedRefs.map((ref) => String(ref.nodeId)), ...placedReferenceNodeIds];
+            const referenceImages = (options.attachments ?? []).filter((attachment) => String(attachment?.type || "").startsWith("image/") && String(attachment?.dataUrl || "").startsWith("data:"));
+            if (referenceNodeIds.length && !referenceImages.length) {
+                emit("agent_log", { text: "本轮有参考图但没有可供分析的视觉输入，保真清单未生成（看不清不许猜），按既有流程继续" });
+            } else if (referenceNodeIds.length) {
+                try {
+                    const titleOf = (nodeId: string) => (canvasSnapshot?.nodes || []).find((node) => node.id === nodeId)?.title || nodeId;
+                    const raw = await auxModelCall([
+                        { role: "system", content: FIDELITY_ANALYSIS_SYSTEM_PROMPT },
+                        {
+                            role: "user",
+                            content: [
+                                { type: "text", text: `参考图节点：${referenceNodeIds.map((nodeId) => `${titleOf(nodeId)}（节点 ${nodeId}）`).join("；")}。请逐张分析并输出保真清单。` },
+                                ...referenceImages.map((attachment): NativeContentPart => ({ type: "image_url", image_url: { url: String(attachment.dataUrl) } })),
+                            ],
+                        },
+                    ]);
+                    const items = parseFidelityAnalysisReply(raw);
+                    boundChecklist = createFidelityChecklist({ items, conversationId: conversationId || undefined, ...(boundPlan ? { planId: boundPlan.id } : {}) });
+                    fidelityStore.save(boundChecklist);
+                    messages.push({ role: "system", content: buildFidelityContextText(boundChecklist) });
+                    if (conversationId) history = [...history, fidelityHistoryMessage(boundChecklist)];
+                    emit("agent_log", { text: `已生成保真清单（${items.length} 项），生成提示词将逐项点名保留元素` });
+                } catch (error) {
+                    emit("agent_log", { text: `保真清单生成未成功（${errorMessage(error)}），本轮不带清单继续` });
+                }
+            }
+        }
         turnCapture = { messages, turnStart };
         // 意图先行（WAL 式）：发出首个上游请求之前，先把本轮 user 消息落盘到会话历史。
         // 这样进程在回合中途被杀/崩溃时，这轮至少以「已受理」形态存在，重启后由历史存储的恢复扫描补中断占位，
@@ -754,6 +819,18 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
                     messages.push({ role: "tool", tool_call_id: call.id, content });
                     if (outcome.images?.length) {
                         messages.push({ role: "user", content: [{ type: "text", text: "（generation_get_status 带回的结果图如下，供你按生成前列出的保留清单逐项核对产物；缺项或走样要明说并给出重做方案，不要默认成功）" }, ...outcome.images.map((url): NativeContentPart => ({ type: "image_url", image_url: { url } }))] });
+                    }
+                    // 自检一轮（AG-4 WP4.2）：结果图回来了且本会话有保真清单时，跑一轮结构化自检；
+                    // 轮数已用完（同一清单只检一轮）或自检失败时跳过、不阻塞回合；fail 项的修复提示回填给主模型。
+                    if (outcome.images?.length && !isSubagent && fidelityStore && conversationId) {
+                        const checklist = boundChecklist ?? fidelityStore.latestForConversation(conversationId);
+                        if (checklist) {
+                            const reviewed = await runFidelityReview({ checklist, imageUrls: outcome.images, chat: auxModelCall, emit, store: fidelityStore, editAvailable: true });
+                            if (!reviewed.skipped && reviewed.checklist) boundChecklist = reviewed.checklist;
+                            if (!reviewed.skipped) {
+                                messages.push({ role: "user", content: buildRepairNote(reviewed.checklist, reviewed.report, reviewed.repairs) });
+                            }
+                        }
                     }
                 }
                 // 逐步落盘：每个工具步完成就回存一次，进程崩溃/被杀时已完成步骤（尤其已付费的生成）不丢、也不会被重复提交。

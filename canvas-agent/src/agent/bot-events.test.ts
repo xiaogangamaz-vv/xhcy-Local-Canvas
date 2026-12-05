@@ -97,3 +97,19 @@ test("AG-1 批 2：plan.detail 缺 plan 字段时仍翻译（面板侧降级渲�
 test("AG-1 批 2：未知事件类型仍进 raw 兜底（回归锁）", () => {
     assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "plan.unknown", plan: {} }), { t: "raw", type: "plan.unknown", payload: { type: "plan.unknown", plan: {} } });
 });
+
+test("AG-4：review.updated 翻译为 review 事件，完整报告原样下发", () => {
+    const review = {
+        checklistId: "fc-1", round: 1,
+        results: [{ itemId: "it-1", verdict: "fail", evidence: "相机框是白色的，不是粉色" }],
+        passed: 0, failed: 1, needsUser: true, repairs: [{ itemId: "it-1", path: "edit", reason: "优先走编辑路径" }],
+        reviewedAt: 1,
+    };
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "review.updated", review }), { t: "review", review });
+    const envelope = botEventEnvelope("agent_event", { agent: "native", thread_id: "th-1", turnId: "tu-1", type: "review.updated", review });
+    assert.deepEqual(envelope, { v: 1, agent: "native", threadId: "th-1", turnId: "tu-1", event: { t: "review", review } });
+});
+
+test("AG-4：review.updated 缺 review 字段时仍翻译（面板侧忽略、不报错）", () => {
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "review.updated" }), { t: "review", review: undefined });
+});
