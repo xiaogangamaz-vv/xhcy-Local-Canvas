@@ -8,6 +8,7 @@ import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } fro
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { proxyVideoRequest } from "./agent-media-proxy";
+import { parseImageSeed } from "./image";
 import { isNetworkLayerFailure } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
 import type { ReferenceImage } from "@/types/image";
@@ -257,6 +258,10 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     if (size) body.size = size;
     if (ratio && ratio !== "auto") body.ratio = ratio;
     if (content.length) body.content = content;
+    // seed 与图像同口径（parseImageSeed：整数文本才下发，未设置/非法即缺席）；平台 seed 为 *int64 合法字段，
+    // OpenAI 格式路径（含平台）照发；Gemini 路径不发（其 seed 支持未核实）。
+    const seed = parseImageSeed(config.seed);
+    if (seed !== undefined) body.seed = seed;
     try {
         const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, VIDEO_PATH), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data);
         if (!created.id) throw new Error(apiText("noVideoTaskId"));
@@ -382,7 +387,7 @@ async function createGeminiVideoTask(config: AiConfig, model: string, prompt: st
             instances: [instance],
             parameters: {
                 aspectRatio: videoAspectRatio(config.size),
-                durationSeconds: Number(normalizeVideoSeconds(config.videoSeconds)) || 8,
+                durationSeconds: Number(normalizeVideoSeconds(config.videoSeconds)) || 6,
                 resolution: normalizeVideoResolution(config.vquality),
                 generateAudio: boolConfig(config.videoGenerateAudio, true),
                 addWatermark: boolConfig(config.videoWatermark, false),

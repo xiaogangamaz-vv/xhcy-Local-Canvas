@@ -34,7 +34,7 @@ function generationParamTokens(config: AiConfig, mode: CanvasNodeGenerationMode)
         mode === "image"
             ? { model: config.model, size: config.size, quality: config.quality, background: config.background, count: config.count, seed: config.seed, negativePrompt: config.negativePrompt }
             : mode === "video"
-              ? { model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode }
+              ? { model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode, seed: config.seed }
               : mode === "audio"
                 ? { model: config.model, voice: config.audioVoice, format: config.audioFormat, speed: config.audioSpeed }
                 : { model: config.model, reasoningEffort: config.reasoningEffort, temperature: config.temperature, topP: config.topP, maxTokens: config.maxTokens, seed: config.seed };

@@ -1,9 +1,9 @@
 import { type ReactNode } from "react";
-import { Slider } from "antd";
+import { Slider, Switch } from "antd";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
-import { ImageSettingsTheme } from "@/components/image-settings-panel";
+import { ImageSettingsTheme, SeedInput } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
 import { type AiConfig } from "@/stores/use-config-store";
@@ -24,7 +24,7 @@ export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MA
 
 type VideoSettingsPanelProps = {
     config: AiConfig;
-    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode", value: string) => void;
+    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "seed", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
@@ -100,6 +100,33 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         ))}
                     </div>
                 </SettingGroup>
+                <div className="flex items-center justify-between gap-3">
+                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                        {t("settingsPanels.video.generateAudio")}
+                    </div>
+                    <span onMouseDown={(event) => event.stopPropagation()}>
+                        <Switch size="small" checked={config.videoGenerateAudio !== "false"} onChange={(checked) => onConfigChange("videoGenerateAudio", checked ? "true" : "false")} />
+                    </span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                        {t("settingsPanels.video.watermark")}
+                    </div>
+                    <span onMouseDown={(event) => event.stopPropagation()}>
+                        <Switch size="small" checked={config.videoWatermark === "true"} onChange={(checked) => onConfigChange("videoWatermark", checked ? "true" : "false")} />
+                    </span>
+                </div>
+                <div className="space-y-2.5">
+                    <div className="space-y-0.5">
+                        <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                            {t("settingsPanels.video.seed")}
+                        </div>
+                        <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                            {t("settingsPanels.video.seedHint")}
+                        </div>
+                    </div>
+                    <SeedInput value={config.seed || ""} placeholder={t("settingsPanels.video.seedPlaceholder")} theme={theme} onChange={(value) => onConfigChange("seed", value)} />
+                </div>
             </div>
         </ImageSettingsTheme>
     );

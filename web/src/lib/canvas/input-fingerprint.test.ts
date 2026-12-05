@@ -75,6 +75,14 @@ describe("computeInputFingerprint / buildInputFingerprintParts", () => {
         expect(fpA).not.toBe(fpNone);
     });
 
+    test("视频模式：seed 入指纹（批 4 · D11），改 seed 即指纹不同，未设置与空一致", () => {
+        const noSeed = computeInputFingerprint(buildInputFingerprintParts(context("p", []), undefined, { ...defaultConfig, seed: "" }, "video", false));
+        const seedA = computeInputFingerprint(buildInputFingerprintParts(context("p", []), undefined, { ...defaultConfig, seed: "42" }, "video", false));
+        const seedB = computeInputFingerprint(buildInputFingerprintParts(context("p", []), undefined, { ...defaultConfig, seed: "7" }, "video", false));
+        expect(seedA).not.toBe(noSeed);
+        expect(seedA).not.toBe(seedB);
+    });
+
     test("自引用只在 includeSelfReference 且源为带内容图片节点时入指纹，且排在最前", () => {
         const owner = imageRef("img-self", "sk-self");
         const withSelf = buildInputFingerprintParts(context("p", [{ id: "i1", storageKey: "sk1" }]), owner, defaultConfig, "image", true);

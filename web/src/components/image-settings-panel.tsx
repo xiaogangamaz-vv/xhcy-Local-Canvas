@@ -242,7 +242,7 @@ function DimensionInput({ prefix, value, disabled, theme, alignToStep, onChange 
     );
 }
 
-function SeedInput({ value, placeholder, theme, onChange }: { value: string; placeholder: string; theme: CanvasTheme; onChange: (value: string) => void }) {
+export function SeedInput({ value, placeholder, theme, onChange }: { value: string; placeholder: string; theme: CanvasTheme; onChange: (value: string) => void }) {
     const commit = (input: HTMLInputElement) => {
         const text = input.value.trim();
         // 只收整数或空：非法输入回退为当前已存值，不把无法下发的 seed 静默存下。

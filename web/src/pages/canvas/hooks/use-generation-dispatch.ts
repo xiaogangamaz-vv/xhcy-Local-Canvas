@@ -104,7 +104,8 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                 if (activeTask) useGenerationTaskStore.getState().upsertTask({ id: activeTask.id, upstreamTaskId: task.id });
             }
             const video = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task, { signal }));
-            setNodes((prev) => prev.map((item) => (item.id === nodeId ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra }) : item)));
+            // seed 留痕与图像同口径：记当次实际带上的值（留空 = 随机、不可复现，故不记）。
+            setNodes((prev) => prev.map((item) => (item.id === nodeId ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...(config.seed?.trim() ? { seed: config.seed.trim() } : {}), ...extra }) : item)));
         },
         [],
     );
@@ -138,6 +139,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                                   generateAudio: generationConfig.videoGenerateAudio,
                                   watermark: generationConfig.videoWatermark,
                                   videoMode: generationConfig.videoMode,
+                                  ...(generationConfig.seed?.trim() ? { seed: generationConfig.seed.trim() } : {}),
                               })
                             : item,
                     ),
@@ -507,6 +509,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                             generateAudio: generationConfig.videoGenerateAudio,
                             watermark: generationConfig.videoWatermark,
                             videoMode: generationConfig.videoMode,
+                            ...(generationConfig.seed?.trim() ? { seed: generationConfig.seed.trim() } : {}),
                             references: generationReferenceUrls(generationContext),
                             taskId: activeTask.id,
                             taskClientOperationId: activeTask.clientOperationId,
