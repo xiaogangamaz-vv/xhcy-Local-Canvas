@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { fromBotEventEnvelope, type BotEventEnvelope } from "./agent-event-formatters";
+import { agentEventErrorCode, formatAgentEventLog, fromBotEventEnvelope, type AgentEventPayload, type BotEventEnvelope } from "./agent-event-formatters";
 
 /** F2 对账：面板侧 BotEvent 信封还原表（与 canvas-agent bot-events.ts 的翻译表成对锁定）。 */
 describe("fromBotEventEnvelope", () => {
@@ -63,5 +63,47 @@ describe("fromBotEventEnvelope", () => {
         const completed = fromBotEventEnvelope(envelope({ t: "turn_completed", status: "failed", error: { message: "炸了", code: "UPSTREAM_ERROR" } }));
         expect(completed.kind === "event" && completed.payload.type).toBe("turn.completed");
         expect(completed.kind === "event" && completed.payload.error).toEqual({ message: "炸了", code: "UPSTREAM_ERROR" });
+    });
+});
+
+/** PT-041 二轮：面板读码口径——turn.completed 的码在 error.code 里，致命 error 分发的码在顶层，两处都要读到。 */
+describe("agentEventErrorCode", () => {
+    test("顶层 code 优先于 error.code", () => {
+        expect(agentEventErrorCode({ code: "AUTH_REQUIRED", error: { message: "x", code: "INTERNAL" } })).toBe("AUTH_REQUIRED");
+    });
+    test("turn.completed 形状读 error.code", () => {
+        expect(agentEventErrorCode({ type: "turn.completed", status: "failed", error: { message: "unexpected status 401", code: "AUTH_REQUIRED" } } as AgentEventPayload)).toBe("AUTH_REQUIRED");
+    });
+    test("无码形状返回 undefined", () => {
+        expect(agentEventErrorCode({ type: "turn.completed", status: "failed", error: { message: "HTTP 500" } } as AgentEventPayload)).toBeUndefined();
+        expect(agentEventErrorCode({ message: "普通错误" } as AgentEventPayload)).toBeUndefined();
+        expect(agentEventErrorCode({})).toBeUndefined();
+        expect(agentEventErrorCode(undefined)).toBeUndefined();
+        expect(agentEventErrorCode(null)).toBeUndefined();
+    });
+});
+
+/** PT-041 二轮：日志标题——有错误码标签时用标签作标题；无码失败的标题与正文逐字维持改前口径。 */
+describe("formatAgentEventLog 错误标题", () => {
+    const authMessage = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+    test("带 AUTH_REQUIRED 的 turn.completed 失败：标题为「需要登录或鉴权」，正文保留 401 原文", () => {
+        const log = formatAgentEventLog({ type: "turn.completed", status: "failed", error: { message: authMessage, code: "AUTH_REQUIRED" } } as AgentEventPayload);
+        expect(log?.title).toBe("需要登录或鉴权");
+        expect(log?.text).toBe(authMessage);
+    });
+    test("带 AUTH_REQUIRED 的 error 事件：标题为「需要登录或鉴权」", () => {
+        const log = formatAgentEventLog({ type: "error", message: authMessage, code: "AUTH_REQUIRED" } as AgentEventPayload);
+        expect(log?.title).toBe("需要登录或鉴权");
+        expect(log?.text).toBe(authMessage);
+    });
+    test("带码在 error.code 的 error 事件：标题同样为标签", () => {
+        const log = formatAgentEventLog({ type: "turn.failed", error: { message: authMessage, code: "AUTH_REQUIRED" } } as AgentEventPayload);
+        expect(log?.title).toBe("需要登录或鉴权");
+        expect(log?.text).toBe(authMessage);
+    });
+    test("无码失败：标题逐字维持「处理失败」，正文为原文（回归锁，不许被标签逻辑误伤）", () => {
+        expect(formatAgentEventLog({ type: "turn.completed", status: "failed", error: { message: "HTTP 500 Internal Server Error" } } as AgentEventPayload)).toEqual({ title: "处理失败", text: "HTTP 500 Internal Server Error" });
+        expect(formatAgentEventLog({ type: "error", message: "普通上游错误" } as AgentEventPayload)).toEqual({ title: "处理失败", text: "普通上游错误" });
+        expect(formatAgentEventLog({ type: "turn.failed", error: { message: "连接中断" } } as AgentEventPayload)).toEqual({ title: "处理失败", text: "连接中断" });
     });
 });

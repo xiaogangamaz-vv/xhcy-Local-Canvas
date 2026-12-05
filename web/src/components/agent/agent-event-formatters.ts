@@ -282,9 +282,9 @@ export function formatAgentEventLog(event: AgentEventPayload) {
         const tasks = planTasks(event.plan);
         return { title: tr("progressUpdated"), text: tr("progressCount", { completed: tasks.filter((item) => item.status === "completed").length, total: tasks.length }) };
     }
-    if (event.type === "turn.completed" && event.status === "failed") return { title: tr("turnFailed"), text: agentErrorView(event.error?.message, event.error?.code).text };
+    if (event.type === "turn.completed" && event.status === "failed") return { title: agentErrorCodeLabel(event.error?.code) || tr("turnFailed"), text: agentErrorView(event.error?.message, event.error?.code).text };
     if (event.type === "turn.completed") return { title: tr(event.status === "interrupted" ? "turnStopped" : "turnCompleted"), text: turnSummary(event) };
-    if (event.type === "turn.failed" || event.type === "error") return { title: tr("turnFailed"), text: agentErrorView(event.message || event.error?.message, event.code || event.error?.code).text };
+    if (event.type === "turn.failed" || event.type === "error") return { title: agentErrorCodeLabel(event.code || event.error?.code) || tr("turnFailed"), text: agentErrorView(event.message || event.error?.message, event.code || event.error?.code).text };
     if (event.type === "item.started" && isMcpToolItem(item)) return { title: tr("toolCalled"), text: toolName(String(item?.tool || "")) };
     if (event.type === "item.completed" && isMcpToolItem(item)) return { title: tr(item.error ? "toolFailed" : "toolCompleted"), text: `${toolName(String(item?.tool || ""))}${item.error?.message ? ` · ${item.error.message}` : ""}` };
     if (event.type === "item.completed" && item?.type === "agent_message") return { title: tr("replyReceived"), text: compactText(stringText(item.text)) };
@@ -306,6 +306,14 @@ export function agentErrorCodeLabel(code?: string) {
     if (!code || !(AGENT_ERROR_CODES as readonly string[]).includes(code)) return "";
     const path = `agent.events.errorCode.${code}`;
     return i18n.exists(path) ? i18n.t(path) : code;
+}
+
+/**
+ * 从事件载荷读回合级错误码：致命 error 分发的码在顶层 code，turn.completed 的码在 error.code，
+ * 只读顶层会让实时终态错误条永远无码（PT-041 二轮断点）。两处都没有时返回 undefined。
+ */
+export function agentEventErrorCode(event?: { code?: string; error?: { message?: string; code?: string } } | null) {
+    return event?.code || event?.error?.code || undefined;
 }
 
 export function agentErrorView(value: unknown, code?: string) {

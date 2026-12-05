@@ -72,6 +72,11 @@ export function translateLegacyTurnEvent(type: string, payload: unknown): BotEve
             return { t: "server_request", method: text(data.method), params: data.params, result: data.result };
         case "error": {
             const error = turnError(data.error) || (text(data.message) ? { message: text(data.message), ...(isAgentErrorCode(data.code) ? { code: data.code } : {}) } : undefined);
+            // 重连中的错误（will_retry 为真）不是失败呈现：上游还在重连、回合未终局，收敛为消费者
+            // 忽略的 raw 留痕——若映射成非致命 error，面板恢复层会把它还原成 item 级错误条、
+            // 照样逐条生成「处理失败」日志（PT-041 二轮复验实测）；重连状态由 app-server 自身的
+            // agent_log 行在日志页呈现。老事件无 will_retry 字段时维持致命口径不变。
+            if (data.will_retry === true) return { t: "raw", type: eventType, payload: data };
             return { t: "error", message: error?.message || text(item.message), ...(error?.code ? { code: error.code } : {}), fatal: true };
         }
         case "item.started":

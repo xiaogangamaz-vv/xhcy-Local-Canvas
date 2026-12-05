@@ -994,12 +994,33 @@ test("未登录回合的 error 通知与 turn.completed 事件带 AUTH_REQUIRED 
     // 最终失败通知带 401 原文：源头补 AUTH_REQUIRED 码，面板据此选「需要登录或鉴权」标签。
     assert.equal(errorEvents[1].code, "AUTH_REQUIRED");
     assert.equal(errorEvents[1].message, authMessage);
+    // 二轮：willRetry 随事件保留（will_retry 字段），下游据此区分重连中与终局失败。
+    assert.equal(errorEvents[0].will_retry, true);
+    assert.equal(errorEvents[1].will_retry, false);
     const completed = agentEvents.find((payload) => payload.type === "turn.completed");
     const completedError = completed?.error as Record<string, unknown> | undefined;
     assert.equal(completedError?.code, "AUTH_REQUIRED");
     assert.equal(completedError?.message, authMessage);
     // app-server 自带的 codexErrorInfo 等字段不被吞掉。
     assert.equal(completedError?.codexErrorInfo, "other");
+});
+
+test("重连中的 error 通知即使带鉴权字样也不预判补码、will_retry 为真（PT-041 二轮）", async () => {
+    const events: Array<{ type: string; payload: unknown }> = [];
+    const child = { stdin: { write: () => true } };
+    const client = Reflect.construct(CodexAppClient, [child, (type: string, payload: unknown) => events.push({ type, payload }), emptyEventHistory]) as CodexAppClient;
+    const testClient = client as unknown as TestClient;
+    const authMessage = "unexpected status 401 Unauthorized: Missing bearer <redacted> basic authentication in header, url: https://api.openai.com/v1/responses";
+
+    testClient.handleNotification("error", { threadId: "thread-1", turnId: "turn-1", error: { message: authMessage }, willRetry: true });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const errorEvents = events.filter((item) => item.type === "agent_event").map((item) => item.payload as Record<string, unknown>).filter((payload) => payload.type === "error");
+    assert.equal(errorEvents.length, 1);
+    // 尚在重连就不许预判终局：即使文案带 401 字样也不补码，码只在 willRetry=false 的最终错误上补。
+    assert.equal(errorEvents[0].will_retry, true);
+    assert.equal(errorEvents[0].code, undefined);
+    assert.equal(errorEvents[0].message, authMessage);
 });
 
 test("非鉴权失败的 turn.completed 事件不带码、原文不动（PT-041 不误伤）", async () => {

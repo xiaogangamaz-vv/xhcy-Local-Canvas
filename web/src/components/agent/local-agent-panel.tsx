@@ -39,7 +39,9 @@ import {
     activityPlaceholder,
     agentAttachmentToChatAttachment,
     appendAgentErrorMessage,
+    agentErrorCodeLabel,
     agentErrorView,
+    agentEventErrorCode,
     attachmentPayloadBytes,
     compactText,
     eventUsage,
@@ -2354,7 +2356,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     };
 
     const showAgentError = (value: unknown, event?: AgentEventPayload, log = true) => {
-        const error = agentErrorView(value, event?.code);
+        // 读码走统一口径：turn.completed 的码在 event.error.code，只读顶层会漏（PT-041 二轮）。
+        const code = agentEventErrorCode(event);
+        const error = agentErrorView(value, code);
+        // 活动行与日志标题：有错误码标签时用标签，无码时维持「处理失败」逐字不变。
+        const heading = agentErrorCodeLabel(code) || rt("processingFailed");
         const item = event
             ? scopeEventChatItem(event, { id: "synthetic:error", role: "error", title: error.title, text: error.text }, "synthetic:error")
             : scopeChatItem({ id: createId(), role: "error", title: error.title, text: error.text }, useAgentStore.getState().activeThreadId, useAgentStore.getState().activeTurnId);
@@ -2365,8 +2371,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         const failedUserMessage = [...state.messages].reverse().find((message) => message.role === "user" && message.clientMessageId);
         const nextItem = failedUserMessage ? { ...item, resendClientMessageId: failedUserMessage.clientMessageId } : item;
         // 不用 upsert 原地更新：错误条共用一个 id，原地更新会让它停在旧回合的位置，新回合失败时末尾看不到说明。
-        setAgentState({ messages: appendAgentErrorMessage(state.messages, nextItem), activity: rt("processingFailed"), pendingApprovals: [] });
-        if (log) addEventLog(rt("processingFailed"), error.text, value);
+        setAgentState({ messages: appendAgentErrorMessage(state.messages, nextItem), activity: heading, pendingApprovals: [] });
+        if (log) addEventLog(heading, error.text, value);
     };
 
     const handleAgentEvent = async (event: AgentEventPayload) => {

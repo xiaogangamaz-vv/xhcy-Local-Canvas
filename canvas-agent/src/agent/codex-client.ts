@@ -856,8 +856,11 @@ function normalizeCodexNotification(method: string, params: JsonRecord): AgentEv
     if (method === "item/completed") return { type: "item.completed", item: normalizeItem(field(params, "item")), ...scope };
     if (method === "error") {
         const message = String(field(field(params, "error"), "message") || "");
-        const code = classifyCodexErrorCode(message);
-        return { type: "error", message: field(field(params, "error"), "message"), ...(code ? { code } : {}), ...scope };
+        // willRetry 必须保留：重连中的错误不是终局，下游（bot-events）据它决定 fatal 是否成立；
+        // 且重连中不预判终局做分类补码——码只补在 willRetry=false 的最终错误上（PT-041 二轮）。
+        const willRetry = field(params, "willRetry") === true;
+        const code = willRetry ? undefined : classifyCodexErrorCode(message);
+        return { type: "error", message: field(field(params, "error"), "message"), ...(code ? { code } : {}), will_retry: willRetry, ...scope };
     }
     return null;
 }

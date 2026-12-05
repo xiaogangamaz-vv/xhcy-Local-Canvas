@@ -17,6 +17,18 @@ test("agent_error 翻译为 fatal 错误事件，合法错误码保留、非法�
     assert.deepEqual(translateLegacyTurnEvent("agent_error", { message: "未知错误", code: "NOT_A_CODE" }), { t: "error", message: "未知错误", fatal: true });
 });
 
+test("agent_event error：重连中（will_retry）收敛为 raw 留痕不生成失败条、终局致命且码保留（PT-041 二轮）", () => {
+    // 重连中的错误不是失败条：收敛为消费者忽略的 raw（面板恢复层会把非致命 error 还原成
+    // item 级错误条、照样逐条记「处理失败」日志，复验实测后改此口径）；原始形状整份留在 payload。
+    const retryPayload = { type: "error", message: "Reconnecting... 1/5", will_retry: true };
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", retryPayload), { t: "raw", type: "error", payload: retryPayload });
+    // data.error 形状同样受 will_retry 支配。
+    const retryPayload2 = { type: "error", error: { message: "Reconnecting... 2/5" }, will_retry: true };
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", retryPayload2), { t: "raw", type: "error", payload: retryPayload2 });
+    // 终局错误（will_retry 为假）：fatal 成立，错误码无损保留。
+    assert.deepEqual(translateLegacyTurnEvent("agent_event", { type: "error", message: "unexpected status 401", code: "AUTH_REQUIRED", will_retry: false }), { t: "error", message: "unexpected status 401", code: "AUTH_REQUIRED", fatal: true });
+});
+
 test("agent_done 翻译为 done 事件，带退出码与用量", () => {
     assert.deepEqual(translateLegacyTurnEvent("agent_done", { code: 1, usage: { input_tokens: 3 } }), { t: "done", code: 1, usage: { input_tokens: 3 } });
     assert.deepEqual(translateLegacyTurnEvent("agent_done", {}), { t: "done", code: 0 });

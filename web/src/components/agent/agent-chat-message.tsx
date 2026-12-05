@@ -137,6 +137,9 @@ export function AgentChatMessage({ item, theme, onRejectTool, onApproveTool }: {
                     <span className="text-xs font-medium" style={{ color: theme.node.text }}>{t(isUser ? "agent.message.you" : "agent.message.assistant")}</span>
                     {item.meta ? <span className="text-[11px] tabular-nums opacity-55">{item.meta}</span> : null}
                 </div>
+                {item.role === "error" && item.title && item.title !== item.text ? (
+                    <div className="mb-0.5 text-xs font-semibold" style={{ color }}>{item.title}</div>
+                ) : null}
                 {isUser ? (
                     <AgentUserMessageContent text={item.text} references={item.canvasReferences || []} skill={item.skill} theme={theme} />
                 ) : (
