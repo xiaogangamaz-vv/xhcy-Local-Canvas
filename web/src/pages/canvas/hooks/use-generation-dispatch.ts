@@ -492,6 +492,8 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     const videoId = reuseVideoNode ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
                     activeTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "video", nodeId: videoId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
+                    // finishActiveTask 调用后会把 activeTask 置 null，finally 释放调度槽必须用这里预存的 id，不能再读 activeTask.id。
+                    const videoSlotTaskId = activeTask.id;
                     const videoNode: CanvasNodeData = {
                         id: videoId,
                         type: CanvasNodeType.Video,
@@ -542,7 +544,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? error.message : undefined });
                         throw error;
                     } finally {
-                        releaseGenerationSlot(activeTask.id);
+                        releaseGenerationSlot(videoSlotTaskId);
                         finishGenerationRequest(videoId, controller);
                     }
                     return;
@@ -555,6 +557,8 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     const audioId = reuseAudioNode ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
                     activeTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "audio", nodeId: audioId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
+                    // 同视频分支：finally 释放调度槽用预存 id，finishActiveTask 之后 activeTask 已为 null。
+                    const audioSlotTaskId = activeTask.id;
                     const audioNode: CanvasNodeData = {
                         id: audioId,
                         type: CanvasNodeType.Audio,
@@ -581,7 +585,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? error.message : undefined });
                         throw error;
                     } finally {
-                        releaseGenerationSlot(activeTask.id);
+                        releaseGenerationSlot(audioSlotTaskId);
                         finishGenerationRequest(audioId, controller);
                     }
                     return;
