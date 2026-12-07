@@ -17,6 +17,7 @@ import { findDuplicateAsset, useAssetStore, type NewAsset } from "@/stores/use-a
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { copyNodeImageToClipboard, primaryImageSource } from "@/lib/canvas/canvas-copy-image";
+import { readSystemClipboard } from "@/lib/canvas/canvas-clipboard";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { App, Button, Modal } from "antd";
@@ -1709,22 +1710,18 @@ function InfiniteCanvasPage() {
     );
 
     const pasteSystemClipboard = useCallback(async () => {
-        if (!navigator.clipboard) return;
-
-        const items = await navigator.clipboard.read();
-        const imageItem = items.find((item) => item.types.some((type) => type.startsWith("image/")));
-        if (imageItem) {
-            const imageType = imageItem.types.find((type) => type.startsWith("image/"));
-            if (!imageType) return;
-            const blob = await imageItem.getType(imageType);
-            const file = new File([blob], "clipboard-image.png", { type: imageType });
-            void createImageFileNode(file, getCanvasCenter());
+        // 读取失败（权限被拒等）由 readSystemClipboard 落成 denied 结果，这里给可见提示，不留未捕获异常。
+        const result = await readSystemClipboard();
+        if (result.kind === "image") {
+            void createImageFileNode(result.file, getCanvasCenter());
             message.success(t("canvas.projectPage.clipboardImageAdded"));
             return;
         }
-
-        const text = await navigator.clipboard.readText();
-        if (createTextNodeFromClipboard(text)) message.success(t("canvas.projectPage.clipboardTextAdded"));
+        if (result.kind === "text") {
+            if (createTextNodeFromClipboard(result.text)) message.success(t("canvas.projectPage.clipboardTextAdded"));
+            return;
+        }
+        if (result.kind === "denied") message.warning(t("canvas.projectPage.clipboardReadDenied"));
     }, [createImageFileNode, createTextNodeFromClipboard, getCanvasCenter, message, t]);
 
     useEffect(() => {

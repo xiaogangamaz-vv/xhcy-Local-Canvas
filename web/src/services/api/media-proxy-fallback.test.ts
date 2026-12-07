@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import axios, { AxiosError } from "axios";
 
+import i18n from "@/i18n";
 import { requestAudioGeneration } from "./audio";
 import { createVideoGenerationTask, pollVideoGenerationTask } from "./video";
 import { useAgentStore } from "@/stores/use-agent-store";
@@ -208,7 +209,8 @@ describe("video proxy fallback (OpenAI format)", () => {
         await tracked.done;
         expect(tracked.state.rejected).toBe(true);
         expect(tracked.state.error?.name).not.toBe("VideoTaskNotFound");
-        expect(tracked.state.error?.message).toBe("请求失败");
+        // NB-2 统一后：直连网络层失败的原文呈现是 networkUnreachable 文案（此前是视频路径自带副本的泛化「请求失败」）。
+        expect(tracked.state.error?.message).toBe(i18n.t("apiErrors.networkUnreachable"));
         expect(fetchCalls).toBe(0);
     });
 });

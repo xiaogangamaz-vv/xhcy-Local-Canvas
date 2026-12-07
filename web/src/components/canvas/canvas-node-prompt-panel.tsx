@@ -7,6 +7,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { GenerationConfigHint } from "./generation-config-hint";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
@@ -44,9 +45,11 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = modeOverride ?? defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
+    const configReady = isAiConfigReady(config, config.model);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
@@ -83,6 +86,11 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const submit = () => {
         const text = prompt.trim();
         if (!text || isRunning) return;
+        // 渠道未就绪时发送前拦截：打开配置弹窗并靠面板内的常驻引导说明原因，不让请求发出去撞失败。
+        if (!configReady) {
+            openConfigDialog(true);
+            return;
+        }
         onGenerate(node.id, mode, text);
     };
 
@@ -125,6 +133,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 </div>
             ) : null}
 
+            <GenerationConfigHint config={config} className="mt-2" />
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                     <Tooltip title={t("canvas.promptPanel.expandEditor")}>

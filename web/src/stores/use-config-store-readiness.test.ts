@@ -1,0 +1,37 @@
+// @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
+import { describe, expect, test } from "bun:test";
+
+import { defaultConfig, useConfigStore, type AiConfig } from "./use-config-store";
+
+// NB-3 触发条件钉死：生成面板的无 Key/无渠道引导与发送前拦截都以 isAiConfigReady 为准，
+// 与分发层（use-generation-dispatch）的拦截口径必须是同一个判定，不许面板另写一份。
+const ready = (config: AiConfig, model: string) => useConfigStore.getState().isAiConfigReady(config, model);
+
+describe("isAiConfigReady (NB-3 guidance trigger)", () => {
+    test("the fresh-profile default config is NOT ready (default channel has no API Key)", () => {
+        expect(ready(defaultConfig, defaultConfig.imageModel)).toBe(false);
+    });
+
+    test("a channel with Base URL, API Key and the model is ready", () => {
+        const config: AiConfig = {
+            ...defaultConfig,
+            channels: [{ id: "c1", name: "渠道", baseUrl: "https://api.example.com/v1", apiKey: "sk-x", apiFormat: "openai", models: [{ name: "gpt-image-2", capability: "image" }] }],
+        };
+        expect(ready(config, "c1::gpt-image-2")).toBe(true);
+        expect(ready(config, "gpt-image-2")).toBe(true);
+    });
+
+    test("missing API Key or Base URL is not ready", () => {
+        const base = { id: "c1", name: "渠道", baseUrl: "https://api.example.com/v1", apiKey: "sk-x", apiFormat: "openai" as const, models: [{ name: "gpt-image-2", capability: "image" as const }] };
+        expect(ready({ ...defaultConfig, channels: [{ ...base, apiKey: " " }] }, "gpt-image-2")).toBe(false);
+        expect(ready({ ...defaultConfig, channels: [{ ...base, baseUrl: "" }] }, "gpt-image-2")).toBe(false);
+    });
+
+    test("a model that no channel carries is not ready", () => {
+        const config: AiConfig = {
+            ...defaultConfig,
+            channels: [{ id: "c1", name: "渠道", baseUrl: "https://api.example.com/v1", apiKey: "sk-x", apiFormat: "openai", models: [{ name: "other-model", capability: "image" }] }],
+        };
+        expect(ready(config, "gpt-image-2")).toBe(false);
+    });
+});
