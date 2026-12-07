@@ -157,6 +157,44 @@ describe("video proxy fallback (OpenAI format)", () => {
         expect(fetchBodies[0].path).toBe("/video/generations/task-9");
     });
 
+    test("poll succeeded with the channel's own /content URL downloads it WITH the channel key, not unauthenticated", async () => {
+        // 平台成片地址指回渠道自身且要鉴权（RootSessionOrTokenAuth）：无鉴权直下只会拿到 401 错误体。
+        // 回归点：这类 URL 必须走带 Key 的取内容通道，返回的 blob 才是真视频。
+        const seen: Array<{ url: string; auth?: string; responseType?: string }> = [];
+        getSpy = spyOn(axios, "get").mockImplementation(async (url: string, config?: { headers?: Record<string, string>; responseType?: string }) => {
+            seen.push({ url: String(url), auth: config?.headers?.Authorization, responseType: config?.responseType });
+            if (String(url).endsWith("/content")) {
+                return { data: new Blob(["fake-video"], { type: "video/mp4" }) };
+            }
+            return { data: { task_id: "task-9", status: "succeeded", content: { url: "https://ai.xhcyai.org/v1/video/generations/task-9/content" } } };
+        });
+        const state = await pollVideoGenerationTask(mediaConfig(), { id: "task-9", provider: "openai", model: "grok-imagine-video" });
+        expect(state.status).toBe("completed");
+        if (state.status !== "completed") throw new Error("expected a completed state");
+        expect(state.result.blob?.type).toBe("video/mp4");
+        const contentCall = seen.find((call) => call.url.endsWith("/content"));
+        expect(contentCall?.auth).toBe("Bearer sk-test");
+        expect(contentCall?.responseType).toBe("blob");
+    });
+
+    test("poll succeeded with an external result URL still downloads it directly (no key sent)", async () => {
+        const seen: Array<{ url: string; auth?: string }> = [];
+        getSpy = spyOn(axios, "get").mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+            seen.push({ url: String(url), auth: config?.headers?.Authorization });
+            if (String(url).includes("cdn.example.com")) {
+                return { data: new Blob(["cdn-video"], { type: "video/mp4" }) };
+            }
+            return { data: { task_id: "task-9", status: "succeeded", content: { url: "https://cdn.example.com/movie.mp4" } } };
+        });
+        const state = await pollVideoGenerationTask(mediaConfig(), { id: "task-9", provider: "openai", model: "grok-imagine-video" });
+        expect(state.status).toBe("completed");
+        if (state.status !== "completed") throw new Error("expected a completed state");
+        expect(state.result.blob?.type).toBe("video/mp4");
+        const download = seen.find((call) => call.url.includes("cdn.example.com"));
+        expect(download).toBeDefined();
+        expect(download?.auth).toBeUndefined();
+    });
+
     test("poll with the agent not connected rethrows the original direct error", async () => {
         mockDirectNetworkFailure();
         // 不设置 Agent 连接（afterEach 已清空，这里再确保断开）：proxyVideoRequest 直接回 null，不发 fetch。

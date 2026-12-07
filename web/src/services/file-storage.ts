@@ -11,7 +11,16 @@ const videoLogStore = localforage.createInstance({ name: "xhcy-canvas", storeNam
 const objectUrls = new Map<string, string>();
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
-    const blob = typeof input === "string" ? await (await fetch(withLocalProxy(input))).blob() : input;
+    let blob: Blob;
+    if (typeof input === "string") {
+        const response = await fetch(withLocalProxy(input));
+        // fetch 不为 4xx/5xx 抛错：不查状态就会把错误 JSON/错误页当成媒体文件存下来
+        // （平台成片地址要鉴权时直下拿到 401 错误体、存成“视频”后节点黑屏 0:00，正是此因）。
+        if (!response.ok) throw new Error(`媒体下载失败（HTTP ${response.status}）`);
+        blob = await response.blob();
+    } else {
+        blob = input;
+    }
     const storageKey = `${prefix}:${nanoid()}`;
     await store.setItem(storageKey, blob);
     const url = URL.createObjectURL(blob);

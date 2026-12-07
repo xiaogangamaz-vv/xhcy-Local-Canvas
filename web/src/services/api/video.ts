@@ -297,7 +297,13 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         const failure = readApiErrorMessage(video.error?.message);
         if (failure) return { status: "failed", error: failure };
         const url = videoResultUrl(video);
-        if (url) return { status: "completed", result: await videoResultFromUrl(url, options) };
+        if (url) {
+            // 平台自有成片地址（content.url 指回渠道自身的 …/content 路由）是要鉴权的：无鉴权直下
+            // 只会拿到 401 的 JSON 错误体（还会被当成视频存下来，节点黑屏 0:00）。这类地址必须走
+            // 带 Key 的取内容通道（直连 → Agent 代理二进制回退），与 status 完成分支同一口径。
+            if (isChannelContentUrl(config, url)) return { status: "completed", result: { blob: await fetchOpenAIVideoContent(config, task, options) } };
+            return { status: "completed", result: await videoResultFromUrl(url, options) };
+        }
         const status = String(video.status || "").trim().toLowerCase();
         if (VIDEO_COMPLETED_STATUS.has(status)) {
             return { status: "completed", result: { blob: await fetchOpenAIVideoContent(config, task, options) } };
@@ -532,6 +538,16 @@ function unwrapEnvelope<T>(payload: ApiEnvelope<T>, emptyMessage: string): T {
 
 function videoResultUrl(payload: VideoResponse) {
     return [payload.video_url, payload.result_url, payload.url, payload.content?.video_url, payload.content?.url].find((url) => typeof url === "string" && (isPublicMediaUrl(url) || /\.mp4(\?|#|$)/i.test(url)));
+}
+
+/** 结果 URL 是否指回渠道自身的取内容路由（同源且路径以 /content 结尾）：这类地址要带渠道 Key 才能下到真视频，无鉴权直下只有错误体。 */
+function isChannelContentUrl(config: AiConfig, url: string): boolean {
+    try {
+        const target = new URL(url);
+        return target.origin === new URL(config.baseUrl).origin && target.pathname.endsWith("/content");
+    } catch {
+        return false;
+    }
 }
 
 function readApiErrorMessage(value: unknown): string {
