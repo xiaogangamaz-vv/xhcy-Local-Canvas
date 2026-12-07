@@ -104,6 +104,8 @@ export type TurnRequest = {
     /** 面板侧会话 id（native 用它索引服务端历史；codex 的会话身份走 resumeToken/threadId）。 */
     conversationId: string;
     userText: string;
+    /** 用户原话（未经面板包装）：userText 是组装后的完整提示词；native 的意图分类/指代消解按原话判读。其它运行时忽略。 */
+    rawUserText?: string;
     /** 运行时自己的会话续接凭据（native=conversationId，codex=threadId）。 */
     resumeToken?: string;
     /** 调用方自带的历史（有状态运行时忽略，用自己的存储）。 */

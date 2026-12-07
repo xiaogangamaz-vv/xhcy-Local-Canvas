@@ -666,6 +666,8 @@ export function startHttpServer() {
         const conversationId = String(req.body?.conversationId || "").trim() || undefined;
         const projectId = String(req.body?.projectId || "").trim() || undefined;
         const skillName = String(req.body?.skillName || "").trim() || undefined;
+        // 用户原话（面板未包装的原文）：prompt 是组装后的完整提示词，意图分类/指代消解按原话判读（AG-1 验收实锤）。
+        const rawUserText = String(req.body?.userText || "").trim() || undefined;
         const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : undefined;
         const contextLimit = Number(req.body?.contextLimit) > 0 ? Number(req.body.contextLimit) : undefined;
         // 附件注册表补接（与 Codex 路径一致）：先把本轮附件登记到发起网页名下，工具才能按 id 落图。
@@ -697,7 +699,7 @@ export function startHttpServer() {
         // 经宿主注册表取 native provider 执行本轮；请求/响应形状与此前直调 runNativeTurn 时一致。
         const nativeProvider = getProvider("native");
         const turnPromise = nativeProvider
-            ? nativeProvider.send({ conversationId: conversationId || "", userText: effectivePrompt, model, modelConfig: { baseUrl, apiKey, model }, projectId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) }, emit, createTurnHandle())
+            ? nativeProvider.send({ conversationId: conversationId || "", userText: effectivePrompt, ...(rawUserText ? { rawUserText } : {}), model, modelConfig: { baseUrl, apiKey, model }, projectId, skillName, attachments, contextLimit, ...(attachmentRefs.length ? { attachmentRefs } : {}) }, emit, createTurnHandle())
             : Promise.resolve().then(() => {
                   emit("agent_error", agentErrorPayload("内置 Agent 运行时未注册", "INTERNAL"));
                   emit("agent_done", { agent: "native", code: 1 });

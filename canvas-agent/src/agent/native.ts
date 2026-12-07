@@ -72,6 +72,12 @@ export type NativeAttachment = { name?: string; type?: string; dataUrl?: string 
 /** 单轮任务的可选参数：跨轮会话、启用技能与附件。 */
 export type NativeTurnOptions = {
     conversationId?: string;
+    /**
+     * 用户原话（面板未包装的原文）：prompt 是面板组装后的完整提示词（模式前缀、附件/引用说明、截图说明后缀），
+     * 意图分类与指代消解必须作用于原话而非包装文本——包装会把短指令撑长、击穿规则通道的长度门（AG-1 验收实锤）。
+     * 缺省（子回合/直调）时用 prompt 本身。
+     */
+    rawUserText?: string;
     /** 当前画布项目 id（面板传入）；有值且该项目有有效项目记忆时，开局把项目记忆编译注入上下文。 */
     projectId?: string;
     skillName?: string;
@@ -453,6 +459,8 @@ async function resolveTurnIntentAndPlan(args: {
 export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: NativeDeps, options: NativeTurnOptions = {}): Promise<TurnResult> {
     if (!prompt.trim()) return { error: "", aborted: false };
     const conversationId = String(options.conversationId || "").trim();
+    // 意图分类/指代消解作用的用户原话：面板带了 rawUserText 时用它（prompt 是包装后的完整提示词，见 NativeTurnOptions）。
+    const userUtterance = String(options.rawUserText || "").trim() ? String(options.rawUserText) : prompt;
     const controller = new AbortController();
     const registryKey = conversationId || crypto.randomUUID();
     activeNativeTurns.set(registryKey, controller);
@@ -588,7 +596,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         // 分类/计划任一步失败都不阻塞回合：意图为空时工具回退全量，计划缺失时按普通回合继续。
         if (!isSubagent && planStore) {
             const binding = await resolveTurnIntentAndPlan({
-                prompt,
+                prompt: userUtterance,
                 snapshot: canvasSnapshot,
                 canvasSummary,
                 conversationId,
@@ -637,7 +645,7 @@ export async function runNativeTurn(prompt: string, emit: AgentEmit, deps: Nativ
         // 指代消解（AG-4 WP4.4）：多义指代且候选 ≥2 时走 ask_user 点选卡，不猜；点选结果落日志。
         // 只对会动画布的意图做（ask 意图只是问问题，不需要目标）；点选失败/未作答时注记「不要猜」，不阻塞回合。
         if (!isSubagent && conversationId && turnIntent !== "ask") {
-            const ref = detectAmbiguousReference(prompt, canvasSnapshot);
+            const ref = detectAmbiguousReference(userUtterance, canvasSnapshot);
             if (ref.ambiguous && ref.candidates.length >= 2) {
                 let picked: string | null = null;
                 try {

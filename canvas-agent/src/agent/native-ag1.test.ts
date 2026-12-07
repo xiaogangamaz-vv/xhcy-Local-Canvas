@@ -154,6 +154,22 @@ test("operate intent via rules: no classifier call, tool subset excludes every p
     }
 });
 
+test("wrapped panel prompt classifies by the raw user utterance, not the wrapper (regression: mode prefix + screenshot note broke the operate short-command gate)", async () => {
+    const harness = await startHarness({}, () => ({}));
+    try {
+        // 包装形状按 web 源码重建：withCreationModePrefix（剧本原创前缀 + "\n\n"）+ 原话 + 面板追加的截图说明后缀。
+        const wrapped = "当前模式：剧本原创。请根据我的想法创作原创剧本：先给出故事梗概、人物设定和分场大纲，再逐场写出完整剧本（场景、动作与对白）。\n\n把选中的节点往左移\n附带一张当前画布（选区/视口）截图，与 canvas_get_state 返回的结构为同一区域。";
+        const result = await runNativeTurn(wrapped, emitFor(harness), depsFor(harness), { conversationId: "conv-wrapped", rawUserText: "把选中的节点往左移" });
+        assert.equal(result.error, "");
+        assert.deepEqual(harness.seen.map((request) => request.kind), ["main"]);
+        const names = toolNamesOf(harness.seen[0]);
+        assert.deepEqual(new Set(names), new Set(toolsForIntent("operate")));
+        assert.deepEqual(paidNames(names), []);
+    } finally {
+        harness.close();
+    }
+});
+
 test("ask intent via rules: tools are the readonly subset only", async () => {
     const harness = await startHarness({}, () => ({}));
     try {

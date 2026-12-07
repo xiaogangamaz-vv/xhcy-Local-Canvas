@@ -82,7 +82,7 @@ export async function interruptCodexTurn(endpoint: string, token: string, thread
 
 /** kind 为内部标记："canvas-view" 表示面板自动截的画布视图截图，仅供模型本轮观看，Agent 侧不登记、不落成画布节点；无标记即普通用户附件。 */
 export type AgentNativeAttachment = { name: string; type: string; dataUrl: string; nodeId?: string; kind?: string };
-export type AgentNativeTurnInput = { prompt: string; baseUrl: string; apiKey: string; model: string; conversationId?: string; clientId?: string; projectId?: string; attachments?: AgentNativeAttachment[]; skillName?: string; contextLimit?: number };
+export type AgentNativeTurnInput = { prompt: string; userText?: string; baseUrl: string; apiKey: string; model: string; conversationId?: string; clientId?: string; projectId?: string; attachments?: AgentNativeAttachment[]; skillName?: string; contextLimit?: number };
 
 /** 内置 Agent 回合：只提交 prompt 与站点模型配置，结果事件走现有 /events 通道（与 /agent/claude/turn 同款契约）。 */
 export async function postNativeTurn(endpoint: string, token: string, input: AgentNativeTurnInput) {

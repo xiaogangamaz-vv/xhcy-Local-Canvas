@@ -1220,9 +1220,14 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         const canvasProjectId = currentState.canvasContext?.snapshot.projectId || "";
         // 回合开始标记：本回合首次画布落地才存撤销快照（撤销粒度 = 整回合）。
         canvasContextRef.current?.beginAgentTurn();
+        // 发送前把最新画布快照（含选区）立即同步给 Agent：常规同步是 300ms 防抖，选完节点马上发消息时
+        // Agent 侧快照可能还停在旧选区，指代消解/意图分类会拿到空选区（AG-4 验收实锤）。postState 自带兜底不抛错。
+        await postState(endpoint, token, clientIdRef.current, canvasContextRef.current?.snapshot || null);
         try {
             await postNativeTurn(endpoint, token, {
                 prompt: nativePrompt,
+                // 用户原话（未包装）：服务端意图分类/指代消解按原话判读，prompt 是组装后的完整提示词。
+                ...(rawPrompt ? { userText: rawPrompt } : {}),
                 baseUrl: resolved.baseUrl,
                 apiKey: resolved.apiKey,
                 model: resolved.model,
