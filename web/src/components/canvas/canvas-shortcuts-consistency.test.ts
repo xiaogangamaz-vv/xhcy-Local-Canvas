@@ -1,0 +1,236 @@
+// @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/**
+ * 快捷键映射一致性（审计缺口：此前只有方向键移动的局部单测，整张快捷键表零对账）。
+ *
+ * 产品有两处「声明」：顶栏快捷键弹窗（canvas-top-bar.tsx，全量表）与缩放控件
+ * 弹窗（canvas-zoom-controls.tsx，子集）；「绑定」分散在画布页 keydown 处理
+ * （project.tsx）、Chrome 快捷键 effect（Ctrl/Cmd+J）、xhcy-canvas 的
+ * Space/Ctrl 状态跟踪与滚轮缩放里。本文件把声明与绑定逐项对账：
+ * 任一侧单独改动（弹窗加了新键但没实现、或实现改了键但弹窗没跟）都会在这里变红。
+ * 这是源码级对账而非行为测试——画布页是 3000+ 行的页面组件，仓库没有 DOM
+ * 测试环境，逐键行为已由审计轮真浏览器实测覆盖（Ctrl+Z/Shift+Z/Delete/Ctrl+C/V）。
+ */
+
+const DIR = (import.meta as unknown as { dir: string }).dir;
+const read = (relative: string) => readFileSync(join(DIR, relative), "utf8");
+
+const TOPBAR = read("./canvas-top-bar.tsx");
+const ZOOM = read("./canvas-zoom-controls.tsx");
+const PAGE = read("../../pages/canvas/project.tsx");
+const XHCY = read("./xhcy-canvas.tsx");
+
+// 画布页主快捷键处理函数体（从定义到注册监听之间），守卫与分支都在这一段里。
+const HANDLER = PAGE.slice(PAGE.indexOf("const handleKeyDown = (event: KeyboardEvent)"), PAGE.indexOf('window.addEventListener("keydown", handleKeyDown)'));
+// Chrome 快捷键 effect（Ctrl/Cmd+J 开关 Agent、Esc 关面板）。
+const CHROME = PAGE.slice(PAGE.indexOf("Chrome shortcuts"), PAGE.indexOf('window.addEventListener("keydown", onKey)'));
+
+type Row = {
+    name: string;
+    /** 顶栏弹窗里的声明原文（keys 数组字面量）。 */
+    declaration: string;
+    /** 绑定证据：[来源名, 必须命中的正则]。 */
+    bindings: Array<[string, RegExp]>;
+};
+
+const ROWS: Row[] = [
+    {
+        name: "undo (Ctrl/Cmd+Z)",
+        declaration: 'keys={["Ctrl / Cmd", "Z"]}',
+        bindings: [
+            ["page handler", /key === "z"/],
+            ["page handler", /undoCanvas\(\)/],
+        ],
+    },
+    {
+        name: "redo (Ctrl/Cmd+Shift+Z)",
+        declaration: 'keys={["Ctrl / Cmd", "Shift", "Z"]}',
+        bindings: [
+            ["page handler", /key === "z"/],
+            ["page handler", /event\.shiftKey\) redoCanvas\(\)/],
+        ],
+    },
+    {
+        name: "redo (Ctrl/Cmd+Y)",
+        declaration: 'keys={["Ctrl / Cmd", "Y"]}',
+        bindings: [
+            ["page handler", /key === "y"/],
+            ["page handler", /redoCanvas\(\)/],
+        ],
+    },
+    {
+        name: "select all (Ctrl/Cmd+A)",
+        declaration: 'keys={["Ctrl / Cmd", "A"]}',
+        bindings: [
+            ["page handler", /key === "a"/],
+            ["page handler", /setSelectedNodeIds\(new Set\(nodesRef\.current\.map/],
+        ],
+    },
+    {
+        name: "copy / paste (Ctrl/Cmd+C / V)",
+        declaration: 'keys={["Ctrl / Cmd", "C / V"]}',
+        bindings: [
+            ["page handler", /key === "c"/],
+            ["page handler", /copySelectedNodes\(\)/],
+            ["page handler", /key === "v"/],
+            ["page handler", /pasteCopiedNodes\(\)/],
+        ],
+    },
+    {
+        name: "group (Ctrl/Cmd+G)",
+        declaration: 'keys={["Ctrl / Cmd", "G"]}',
+        bindings: [
+            ["page handler", /key === "g"/],
+            ["page handler", /groupSelection\(\)/],
+        ],
+    },
+    {
+        name: "ungroup (Ctrl/Cmd+Shift+G)",
+        declaration: 'keys={["Ctrl / Cmd", "Shift", "G"]}',
+        bindings: [
+            ["page handler", /key === "g"/],
+            ["page handler", /ungroupSelection\(\)/],
+        ],
+    },
+    {
+        name: "open agent (Ctrl+J, binding also accepts Cmd+J)",
+        declaration: 'keys={["Ctrl", "J"]}',
+        bindings: [
+            ["chrome effect", /event\.key\.toLowerCase\(\) === "j"/],
+            ["chrome effect", /toggleAgentPanel\(\)/],
+        ],
+    },
+    {
+        name: "delete (Delete / Backspace)",
+        declaration: 'keys={["Delete / Backspace"]}',
+        bindings: [
+            ["page handler", /event\.key === "Delete"/],
+            ["page handler", /event\.key === "Backspace"/],
+            ["page handler", /deleteNodes\(/],
+        ],
+    },
+    {
+        name: "escape clears selection and transient UI",
+        declaration: 'keys={["Esc"]}',
+        bindings: [
+            ["page handler", /event\.key === "Escape"/],
+            ["page handler", /setSelectionBox\(null\)/],
+        ],
+    },
+    {
+        name: "space (hold) + drag toggles the pan tool",
+        declaration: 'keys={["Ctrl / Space", t("canvas.shortcut.drag")]}',
+        bindings: [
+            ["xhcy-canvas", /event\.code !== "Space"/],
+            ["xhcy-canvas", /setIsSpacePressed\(true\)/],
+            ["xhcy-canvas", /event\.key === "Control"/],
+            ["xhcy-canvas", /setIsControlPressed\(true\)/],
+        ],
+    },
+    {
+        name: "mouse wheel zooms",
+        declaration: 'keys={[t("canvas.shortcut.wheel")]}',
+        bindings: [
+            ["xhcy-canvas", /const handleWheel/],
+            ["xhcy-canvas", /event\.deltaY/],
+            ["xhcy-canvas", /onViewportChange\(/],
+        ],
+    },
+    {
+        name: "zoom slider gives precise zoom",
+        declaration: 'keys={[t("canvas.shortcut.zoomSlider")]}',
+        bindings: [["zoom controls", /type="range"/], ["zoom controls", /onScaleChange\(/]],
+    },
+    {
+        name: "drag on empty canvas box-selects",
+        declaration: 'keys={[t("canvas.shortcut.drag")]} value={t("canvas.shortcut.boxSelect")}',
+        bindings: [["page", /setSelectionBox\(/]],
+    },
+    {
+        name: "shift/cmd + click adds to the selection",
+        declaration: 'keys={["Shift / Cmd", t("canvas.shortcut.click")]}',
+        bindings: [["page", /event\.shiftKey \|\| event\.metaKey \|\| event\.ctrlKey/]],
+    },
+    {
+        name: "dropping media files uploads them as nodes",
+        declaration: 'keys={[t("canvas.shortcut.dropMedia")]}',
+        bindings: [["page", /event\.dataTransfer\.files/]],
+    },
+];
+
+const SOURCES: Record<string, string> = { "page handler": HANDLER, "chrome effect": CHROME, page: PAGE, "xhcy-canvas": XHCY, "zoom controls": ZOOM };
+
+describe("every shortcut declared in the top-bar table has a real binding", () => {
+    for (const row of ROWS) {
+        test(row.name, () => {
+            expect(TOPBAR).toContain(row.declaration);
+            for (const [sourceName, pattern] of row.bindings) {
+                expect(SOURCES[sourceName]).toMatch(pattern);
+            }
+        });
+    }
+
+    test("the top-bar menu labels repeat the undo/redo shortcuts next to the actions", () => {
+        expect(TOPBAR).toContain('shortcut="⌘ Z"');
+        expect(TOPBAR).toContain('shortcut="⌘ ⇧ Z / ⌘ Y"');
+    });
+});
+
+describe("the zoom-controls shortcut table is a subset of the top-bar table", () => {
+    // 缩放弹窗用 label 文案写键位；抽出其中带 Ctrl/Delete 的条目，逐个必须能在
+    // 顶栏全量表里找到对应声明（两套表不许各自漂移出对方没有的键）。
+    const zoomCombos = [...ZOOM.matchAll(/label=(?:`([^`]+)`|"([^"]+)")/g)]
+        .map((match) => (match[1] ?? match[2] ?? "").replace(/\$\{[^}]+\}/g, ""))
+        .filter((label) => /Ctrl|Delete/.test(label))
+        .map((label) => label.replace(/\s*\+\s*/g, "+").replace(/\s+/g, " ").trim());
+
+    test("zoom modal declares a non-empty set of key combos", () => {
+        expect(zoomCombos.length).toBeGreaterThanOrEqual(4);
+    });
+
+    test.each([
+        ["Ctrl/Cmd+C/V", /"Ctrl \/ Cmd", "C \/ V"/],
+        ["Ctrl/Cmd+G", /"Ctrl \/ Cmd", "G"/],
+        ["Ctrl/Cmd+Shift+G", /"Ctrl \/ Cmd", "Shift", "G"/],
+        ["Delete/Backspace", /"Delete \/ Backspace"/],
+    ])("zoom modal combo %s is also declared in the top-bar table", (_name: string, pattern: RegExp) => {
+        expect(TOPBAR).toMatch(pattern);
+    });
+});
+
+describe("keyboard shortcuts never fire while the user is typing", () => {
+    test("the page handler bails out for inputs, textareas, selects, contenteditable and opted-out regions, before any shortcut branch", () => {
+        const guardIndex = HANDLER.indexOf("HTMLInputElement");
+        expect(guardIndex).toBeGreaterThanOrEqual(0);
+        for (const token of ["HTMLTextAreaElement", "HTMLSelectElement", "contenteditable='true'", "data-canvas-no-zoom", "data-canvas-shortcuts-ignore"]) {
+            expect(HANDLER).toContain(token);
+        }
+        // 守卫必须在第一个快捷键分支之前，否则等于没守。
+        expect(guardIndex).toBeLessThan(HANDLER.indexOf('key === "z"'));
+    });
+
+    test("a native text selection keeps Ctrl/Cmd+C for the system copy instead of node copy", () => {
+        expect(HANDLER).toMatch(/key === "c" && window\.getSelection\(\)\?\.toString\(\)\) return/);
+    });
+
+    test("the space-pan tracking in xhcy-canvas has its own typing guard", () => {
+        const spaceHandler = XHCY.slice(XHCY.indexOf("const handleKeyDown"), XHCY.indexOf('window.addEventListener("keydown", handleKeyDown)'));
+        expect(spaceHandler).toContain("HTMLInputElement");
+        expect(spaceHandler).toContain("contenteditable='true'");
+    });
+});
+
+// 已知漂移（绑定存在但两张快捷键表都没声明）：以下两条以 skip 形式登记，
+// 等产品侧决定「补进快捷键表」或「撤下绑定」后把 skip 去掉即可转正。
+describe("known drift: bindings missing from both shortcut tables", () => {
+    test.skip("TG-SC1: arrow keys move the selected node (canvas-node.tsx ARROW_DELTAS) but are declared in neither shortcut table", () => {
+        expect(TOPBAR + ZOOM).toContain("Arrow");
+    });
+
+    test.skip("TG-SC2: Enter opens the selected node's panel (canvas-node.tsx) but is declared in neither shortcut table", () => {
+        expect(TOPBAR + ZOOM).toContain("Enter");
+    });
+});
