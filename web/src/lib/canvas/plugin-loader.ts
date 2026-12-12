@@ -61,10 +61,22 @@ export function deactivatePlugin(pluginId: string) {
     unregisterPluginNodes(pluginId);
 }
 
+// 失败原文摘录：单行化并截断，够定位问题又不把整页 HTML 灌进管理面。
+function bodyExcerpt(body: string) {
+    const flat = body.replace(/\s+/g, " ").trim();
+    return flat.length > 200 ? `${flat.slice(0, 200)}…` : flat;
+}
+
 async function fetchPluginSource(url: string) {
     const response = await fetch(url);
     if (!response.ok) throw new Error(i18n.t("canvas.pluginErrors.downloadFailed", { status: response.status }));
-    return response.text();
+    const source = await response.text();
+    // 死链常被 SPA fallback 掩成 200 的首页 HTML：JS 模块不可能以 <!doctype/<html 开头，
+    // 命中即判定链接已失效并带原文报错，绝不把 HTML 当插件源码暂存为待信任。
+    if (/^\s*(<!doctype\s+html|<html[\s>])/i.test(source)) {
+        throw new Error(`${i18n.t("canvas.pluginErrors.htmlInsteadOfPlugin")}：${bodyExcerpt(source)}`);
+    }
+    return source;
 }
 
 // Add a cache-busting parameter so watch builds load the latest output.
@@ -290,20 +302,46 @@ export async function ensurePluginsLoaded() {
     await loadDevPlugins();
 }
 
+export const LOCAL_PLUGIN_INDEX_URL = "/plugins/index.json";
+
 // Discover local plugins from web/public/plugins and stage them without evaluating anything.
 // New discoveries land in pending (untrusted); known URLs only refresh the staged/recorded
 // source, and a changed hash drops the record back to untrusted (see applySourceToRecord).
-async function loadLocalPlugins() {
-    let urls: unknown;
-    try {
-        const response = await fetch("/plugins/index.json");
-        if (!response.ok) return;
-        urls = await response.json();
-    } catch {
-        return; // Skip when no local manifest exists, such as production builds without plugins.
-    }
-    if (!Array.isArray(urls) || !urls.length) return;
+// 口径：index.json 由 vite 插件恒生成（dev 中间件实时列目录、build 产出静态资产），
+// 没放任何本地插件时它是空数组 []——那才是正常空状态，静默即可。404、网络失败、
+// SPA fallback 的 200 HTML、坏 JSON、非字符串数组都不是正常状态，而是部署/发现故障，
+// 必须进 loadIssues 在插件管理界面红色区带原文（URL 为键、状态/解析错误为值）显形，
+// 禁止静默跳过。导出仅为单测可直接驱动发现阶段。
+export async function loadLocalPlugins() {
     const store = usePluginStore.getState();
+    let urls: string[];
+    try {
+        const response = await fetch(LOCAL_PLUGIN_INDEX_URL);
+        const body = await response.text();
+        if (!response.ok) {
+            // HTTP 状态由代码恒拼接（不依赖文案占位），保证红色区永远带状态原文。
+            throw new Error(`${i18n.t("canvas.pluginErrors.indexDownloadFailed")} (HTTP ${response.status})：${bodyExcerpt(body)}`);
+        }
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(body);
+        } catch (error) {
+            throw new Error(`${i18n.t("canvas.pluginErrors.indexParseFailed")}：${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) {
+            throw new Error(`${i18n.t("canvas.pluginErrors.indexInvalidShape")}：${bodyExcerpt(body)}`);
+        }
+        urls = parsed;
+    } catch (error) {
+        console.error(`[plugin] Failed to discover local plugin index: ${LOCAL_PLUGIN_INDEX_URL}`, error);
+        store.setLoadIssue(LOCAL_PLUGIN_INDEX_URL, error instanceof Error ? error.message : String(error));
+        return;
+    }
+    store.setLoadIssue(LOCAL_PLUGIN_INDEX_URL, null);
+    // 索引已恢复：清掉不再被索引列出的陈旧发现失败，避免修好后仍常驻红错。
+    for (const key of Object.keys(usePluginStore.getState().loadIssues)) {
+        if (!urls.includes(key)) store.setLoadIssue(key, null);
+    }
     await Promise.all(
         urls.map(async (url: string) => {
             try {

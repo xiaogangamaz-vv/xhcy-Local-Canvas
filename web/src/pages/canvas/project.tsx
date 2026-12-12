@@ -3330,7 +3330,7 @@ function InfiniteCanvasPage() {
                         canGroup={canGroupSelection}
                         canUngroup={canUngroupSelection}
                         onGroup={groupSelection}
-                        onUngroup={ungroupSelection}
+                        onUngroup={() => ungroupSelection()}
                     />
                 ) : null}
 
@@ -3406,7 +3406,7 @@ function InfiniteCanvasPage() {
                             setContextMenu(null);
                         }}
                         onGroup={groupSelection}
-                        onUngroup={ungroupSelection}
+                        onUngroup={() => ungroupSelection()}
                         onToggleLock={() => {
                             if (contextMenu.type !== "node" || !contextMenuNode) return;
                             handleNodeMetadataChange(contextMenu.nodeId, { locked: contextMenuNode.metadata?.locked !== true });

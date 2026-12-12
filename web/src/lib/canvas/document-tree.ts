@@ -14,6 +14,8 @@
  *
  * 并发口径：每篇文档带 revision（从 1 起，每次内容/标题/类型变更 +1），
  * 写入可带 baseRevision 做乐观并发校验，对不上明确报冲突，不静默覆盖（计划定的 revision 口径）。
+ * 校验必须对保存时回读的最新存储做（mutateProjectDocuments / saveProjectDocumentChecked），
+ * 拿内存旧快照自检恒通过、整份写回会静默覆盖其他标签页的新内容（PT-014 实锤）。
  */
 
 import { nanoid } from "nanoid";
@@ -246,4 +248,73 @@ export async function loadProjectDocuments(projectId: string): Promise<DocumentS
 
 export async function saveProjectDocuments(projectId: string, file: DocumentStoreFile): Promise<void> {
     await localForageStorage.setItem(documentsStorageKey(projectId), serializeDocumentStore(file));
+}
+
+export const DOCUMENT_STORE_CORRUPT_MESSAGE = "文档存储已损坏或版本不受支持，拒绝写入，原文未做任何修改";
+
+export type DocumentStoreDeps = {
+    loadStore?: (projectId: string) => Promise<DocumentStoreLoad>;
+    saveStore?: (projectId: string, file: DocumentStoreFile) => Promise<void>;
+};
+
+/**
+ * 同源多标签页的写串行化：回读→校验→落盘必须是一个临界区，否则两个标签页同一瞬间
+ * 都回读到旧 revision、都通过校验，后写照样静默覆盖先写。Web Locks 跨标签页互斥；
+ * 不支持的环境（旧浏览器 / 测试）退化为直接执行，仍保留回读校验这道主防线。
+ */
+async function withDocumentStoreLock<T>(projectId: string, run: () => Promise<T>): Promise<T> {
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    if (!locks) return run();
+    return locks.request(`${documentsStorageKey(projectId)}:write-lock`, run);
+}
+
+/**
+ * 文档树的唯一写入口：锁内回读存储里的最新信封，在最新内容上执行 mutate 再落盘。
+ * 调用方手里的内存快照（面板打开时 load 的那份）绝不能直接整份写回——双标签页时
+ * 那等于拿旧稿覆盖另一标签页刚保存的新内容，且 revision 校验是在旧快照上自检、恒通过。
+ * mutate 抛错（冲突 / 只读 / 不存在）→ 不落盘、原文不动；返回与入参同引用 → 视为无变更、不落盘。
+ */
+export async function mutateProjectDocuments<T>(
+    projectId: string,
+    mutate: (file: DocumentStoreFile) => { file: DocumentStoreFile; result: T },
+    deps: DocumentStoreDeps = {},
+): Promise<{ file: DocumentStoreFile; result: T }> {
+    return withDocumentStoreLock(projectId, async () => {
+        const loaded = await (deps.loadStore ?? loadProjectDocuments)(projectId);
+        if (loaded.corrupt) throw new Error(DOCUMENT_STORE_CORRUPT_MESSAGE);
+        const next = mutate(loaded.file);
+        if (next.file !== loaded.file) await (deps.saveStore ?? saveProjectDocuments)(projectId, next.file);
+        return next;
+    });
+}
+
+/**
+ * GUI 保存一篇文档：以编辑基线 baseRevision 与保存时回读的最新 revision 对账。
+ * 最新已不是基线（其他标签页或 Agent 改过）→ 冲突拒绝、不落盘，错误带修订号区间供界面显形；
+ * 文档已被删 → 同样拒绝，绝不把草稿写回复活。单标签连续保存时基线随每次成功递增，不误拒。
+ */
+export async function saveProjectDocumentChecked(
+    projectId: string,
+    id: string,
+    patch: { title?: string; kind?: DocumentKind; content?: string },
+    baseRevision: number,
+    deps: DocumentStoreDeps & { now?: string } = {},
+): Promise<{ file: DocumentStoreFile; doc: ProjectDocument }> {
+    const { file, result } = await mutateProjectDocuments(
+        projectId,
+        (latest) => {
+            const location = findDocument(latest.documents, id);
+            if (!location) throw new Error("这篇文档已被其他标签页删除，本次保存已拒绝，草稿未写入");
+            const current = location.doc;
+            if (current.revision !== baseRevision) {
+                throw new Error(
+                    `文档「${current.title}」已被其他标签页修改（修订 ${baseRevision}→${current.revision}），本次保存已拒绝；请先重新打开这篇文档查看最新内容，再决定是否把草稿改上去`,
+                );
+            }
+            const { documents, doc } = updateDocument(latest.documents, id, patch, { baseRevision, now: deps.now });
+            return { file: { ...latest, documents }, result: doc };
+        },
+        deps,
+    );
+    return { file, doc: result };
 }

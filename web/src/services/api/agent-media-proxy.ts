@@ -1,6 +1,7 @@
 import i18n from "@/i18n";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { AgentApiError, fetchAgentBinary, fetchAgentJson } from "./canvas-agent";
+import { scrubPresentedErrorText } from "./request";
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
@@ -65,7 +66,7 @@ export async function tryAgentAudioSpeech(params: AgentAudioSpeechParams, option
         });
         return contentType ? new Blob([blob], { type: contentType }) : blob;
     } catch (error) {
-        if (error instanceof AgentApiError) throw new Error(error.message);
+        if (error instanceof AgentApiError) throw new Error(scrubPresentedErrorText(error.message));
         if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(apiText("audioProxyTimeout"));
         if (error instanceof DOMException && error.name === "AbortError") throw new Error(apiText("requestCanceled"));
         throw error;
@@ -100,10 +101,10 @@ export async function tryAgentAudioT2a(params: AgentAudioT2aParams, options?: Re
             body: JSON.stringify(params),
             signal,
         });
-        if (data.ok === false) throw new Error(data.error || apiText("requestFailed"));
+        if (data.ok === false) throw new Error(scrubPresentedErrorText(data.error || apiText("requestFailed")));
         return { status: data.status ?? 200, data: data.data };
     } catch (error) {
-        if (error instanceof AgentApiError) throw new Error(error.message);
+        if (error instanceof AgentApiError) throw new Error(scrubPresentedErrorText(error.message));
         if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(apiText("audioProxyTimeout"));
         if (error instanceof DOMException && error.name === "AbortError") throw new Error(apiText("requestCanceled"));
         throw error;
@@ -136,10 +137,10 @@ export async function tryAgentAudioGetVoice(params: AgentAudioGetVoiceParams, op
             body: JSON.stringify(params),
             signal,
         });
-        if (data.ok === false) throw new Error(data.error || apiText("requestFailed"));
+        if (data.ok === false) throw new Error(scrubPresentedErrorText(data.error || apiText("requestFailed")));
         return { status: data.status ?? 200, data: data.data };
     } catch (error) {
-        if (error instanceof AgentApiError) throw new Error(error.message);
+        if (error instanceof AgentApiError) throw new Error(scrubPresentedErrorText(error.message));
         if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(apiText("audioProxyTimeout"));
         if (error instanceof DOMException && error.name === "AbortError") throw new Error(apiText("requestCanceled"));
         throw error;
@@ -183,10 +184,10 @@ export async function proxyVideoRequest(params: AgentVideoRequestParams, options
             return contentType ? new Blob([blob], { type: contentType }) : blob;
         }
         const data = await fetchAgentJson<AgentVideoProxyEnvelope>(agent.endpoint, agent.token, "/agent/video/request", init);
-        if (data.ok === false) throw new Error(data.error || apiText("requestFailed"));
+        if (data.ok === false) throw new Error(scrubPresentedErrorText(data.error || apiText("requestFailed")));
         return { status: data.status ?? 200, data: data.data };
     } catch (error) {
-        if (error instanceof AgentApiError) throw new Error(error.message);
+        if (error instanceof AgentApiError) throw new Error(scrubPresentedErrorText(error.message));
         if (error instanceof DOMException && error.name === "AbortError") throw error;
         // fetch 连不上 Agent 是 TypeError，整体超时是 TimeoutError：都按传输层失败回 null。
         if (error instanceof TypeError || error instanceof DOMException) return null;

@@ -88,7 +88,7 @@ function trimTasks(tasks: GenerationTaskRecord[]) {
     return tasks.length > MAX_TASKS ? tasks.slice(0, MAX_TASKS) : tasks;
 }
 
-// 落盘前净化（密钥净化层接入点 1/3）：任务记录经 zustand persist 持久化并在任务中心展示，
+// 入内存态前净化（密钥净化层接入点 1/3，PT-008）：任务记录在任务中心实时展示并经 zustand persist 持久化，
 // 上游错误文本常裹挟回显的请求头/URL，其中的渠道 key 必须先脱敏。错误原文显形纪律不变——
 // 显形的是脱敏后的文本，命中时 error 末尾带注记（见 scrubErrorText）。
 function scrubTaskRecord<T extends Partial<GenerationTaskRecord>>(record: T): T {

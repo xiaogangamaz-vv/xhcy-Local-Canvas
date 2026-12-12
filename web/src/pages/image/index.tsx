@@ -16,6 +16,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { nanoid } from "nanoid";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { requestEdit, requestGeneration } from "@/services/api/image";
+import { scrubPresentedErrorText } from "@/services/api/request";
 import { deleteStoredImages, ensureImagePreview, getImagePreviewRevision, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
@@ -206,7 +207,7 @@ export default function ImagePage() {
             const successCount = successImages.length;
             const failCount = generationCount - successCount;
             const failed = result.find((item): item is PromiseRejectedResult => item.status === "rejected");
-            const error = failed?.reason instanceof Error ? failed.reason.message : failCount ? t("workbench.generationFailed") : undefined;
+            const error = failed?.reason instanceof Error ? scrubPresentedErrorText(failed.reason.message) : failCount ? t("workbench.generationFailed") : undefined;
             settleTask({ status: successCount ? "succeeded" : "failed", successCount, failCount, error: successCount ? undefined : error });
 
             try {
@@ -224,7 +225,7 @@ export default function ImagePage() {
                         taskRecordId: agentTaskId,
                     }),
                 );
-                successCount ? message.success(t("imageWorkbench.generated")) : message.error(failed?.reason instanceof Error ? failed.reason.message : t("workbench.generationFailed"));
+                successCount ? message.success(t("imageWorkbench.generated")) : message.error(error || t("workbench.generationFailed"));
             } finally {
                 setRunning(false);
             }
@@ -358,7 +359,7 @@ export default function ImagePage() {
             setResults((value) => updateResultAt(value, index, { status: "success", image: nextImage }));
             return nextImage;
         } catch (error) {
-            setResults((value) => updateResultAt(value, index, { status: "failed", error: error instanceof Error ? error.message : t("workbench.generationFailed") }));
+            setResults((value) => updateResultAt(value, index, { status: "failed", error: scrubPresentedErrorText(error instanceof Error ? error.message : t("workbench.generationFailed")) }));
             throw error;
         }
     };

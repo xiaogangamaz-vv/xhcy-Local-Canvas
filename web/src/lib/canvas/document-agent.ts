@@ -17,8 +17,8 @@ import {
     flattenDocuments,
     insertDocument,
     loadProjectDocuments,
+    mutateProjectDocuments,
     removeDocument,
-    saveProjectDocuments,
     updateDocument,
     DOC_CONTENT_MAX_CHARS,
     DOC_TITLE_MAX_CHARS,
@@ -55,7 +55,6 @@ export type DocsAgentDeps = {
     now?: string;
 };
 
-const CORRUPT_MESSAGE = "文档存储已损坏或版本不受支持，拒绝写入，原文未做任何修改";
 const READ_ONLY_MESSAGE = "本项目的文档树已开启「Agent 只读」，拒绝写入；请让用户在文档工作区里关掉只读开关后再试";
 
 /** 纯校验（docs_write）：合法返回 null，违规返回一句可读原因。 */
@@ -91,45 +90,55 @@ export function validateDocsDeleteInput(input: unknown): string | null {
     return null;
 }
 
-async function loadWritableStore(projectId: string, deps: DocsAgentDeps): Promise<DocumentStoreFile> {
-    const loaded = await (deps.loadStore ?? loadProjectDocuments)(projectId);
-    if (loaded.corrupt) throw new Error(CORRUPT_MESSAGE);
-    if (loaded.file.agentReadOnly) throw new Error(READ_ONLY_MESSAGE);
-    return loaded.file;
+function assertAgentWritable(file: DocumentStoreFile): void {
+    if (file.agentReadOnly) throw new Error(READ_ONLY_MESSAGE);
 }
 
 /** 执行一次文档写入：无 docId = 在 parentId 下新建；有 docId = 更新（字段缺省保留，parentId 出现即移动）。 */
 export async function executeDocsWrite(projectId: string, input: DocsWriteInput, deps: DocsAgentDeps = {}): Promise<DocsWriteOutcome> {
     const invalid = validateDocsWriteInput(input);
     if (invalid) throw new Error(invalid);
-    const file = await loadWritableStore(projectId, deps);
-    const save = deps.saveStore ?? saveProjectDocuments;
-    if (!input.docId) {
-        const doc = createDocument({ title: input.title!.trim(), kind: input.kind, content: input.content }, { id: deps.id, now: deps.now });
-        const documents = insertDocument(file.documents, doc, input.parentId ?? null);
-        await save(projectId, { ...file, documents });
-        return { doc, action: "created" };
-    }
     const patch: { title?: string; kind?: DocumentKind; content?: string; parentId?: string | null } = {};
     if (input.title !== undefined) patch.title = input.title.trim();
     if (input.kind !== undefined) patch.kind = input.kind;
     if (input.content !== undefined) patch.content = input.content;
     if (input.parentId !== undefined) patch.parentId = input.parentId;
-    const { documents, doc } = updateDocument(file.documents, input.docId, patch, { baseRevision: input.baseRevision, now: deps.now });
-    await save(projectId, { ...file, documents });
-    return { doc, action: "updated" };
+    // 回读最新存储再校验/写入（与 GUI 保存同一写入口、同一把锁）：只读开关与 baseRevision
+    // 都对最新内容判定，Agent 与双标签页 GUI 互不静默覆盖。
+    const { result } = await mutateProjectDocuments<DocsWriteOutcome>(
+        projectId,
+        (file) => {
+            assertAgentWritable(file);
+            if (!input.docId) {
+                const doc = createDocument({ title: input.title!.trim(), kind: input.kind, content: input.content }, { id: deps.id, now: deps.now });
+                return { file: { ...file, documents: insertDocument(file.documents, doc, input.parentId ?? null) }, result: { doc, action: "created" as const } };
+            }
+            const { documents, doc } = updateDocument(file.documents, input.docId, patch, { baseRevision: input.baseRevision, now: deps.now });
+            return { file: { ...file, documents }, result: { doc, action: "updated" as const } };
+        },
+        deps,
+    );
+    return result;
 }
 
 /** 执行一次文档删除：连同整棵子树删除，回执带被删根文档与连带删除数。 */
 export async function executeDocsDelete(projectId: string, input: DocsDeleteInput, deps: DocsAgentDeps = {}): Promise<DocsDeleteOutcome> {
     const invalid = validateDocsDeleteInput(input);
     if (invalid) throw new Error(invalid);
-    const file = await loadWritableStore(projectId, deps);
-    const location = findDocument(file.documents, input.docId);
-    if (!location) throw new Error(`文档不存在：${input.docId}`);
-    const documents = removeDocument(file.documents, input.docId);
-    await (deps.saveStore ?? saveProjectDocuments)(projectId, { ...file, documents });
-    return { doc: location.doc, removedCount: countDocuments(location.doc) };
+    const { result } = await mutateProjectDocuments(
+        projectId,
+        (file) => {
+            assertAgentWritable(file);
+            const location = findDocument(file.documents, input.docId);
+            if (!location) throw new Error(`文档不存在：${input.docId}`);
+            return {
+                file: { ...file, documents: removeDocument(file.documents, input.docId) },
+                result: { doc: location.doc, removedCount: countDocuments(location.doc) },
+            };
+        },
+        deps,
+    );
+    return result;
 }
 
 /** 批量条目：docs_delete 的入参只有 docId，是 DocsWriteInput 的子集，两种 op 共用一个入参形状。 */

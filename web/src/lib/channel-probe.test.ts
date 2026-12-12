@@ -91,6 +91,23 @@ describe("probeChannelConnection", () => {
         expect(result).toEqual({ ok: false, kind: "network", message: "Network Error" });
     });
 
+    test("PT-008: an echoed draft key is scrubbed from the reported message, note kept", async () => {
+        const draftKey = "sk-draft-FAKEKEY1234567890";
+        const result = await probeChannelConnection(channel({ apiKey: draftKey }), {
+            fetchDirect: async () => {
+                throw new Error(`invalid api key provided: ${draftKey}`);
+            },
+            fetchViaAgent: async () => null,
+        });
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+            expect(result.kind).toBe("auth");
+            expect(result.message).not.toContain(draftKey);
+            expect(result.message).toContain("invalid api key provided: ***");
+            expect(result.message).toContain("（已脱敏 1 处疑似密钥）");
+        }
+    });
+
     test("a probe that never settles resolves as timeout", async () => {
         const result = await probeChannelConnection(channel(), {
             fetchDirect: () => new Promise<string[]>(() => {}),

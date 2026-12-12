@@ -1,4 +1,5 @@
 import { fetchAgentModelList } from "@/services/api/canvas-agent";
+import { scrubPresentedErrorText } from "@/services/api/request";
 import { fetchChannelModels } from "@/services/api/image";
 import { useAgentStore } from "@/stores/use-agent-store";
 import type { ModelChannel } from "@/stores/use-config-store";
@@ -100,7 +101,7 @@ export async function probeChannelConnection(channel: ModelChannel, deps: Channe
             } catch {
                 // 代理也失败时按既有口径报直连错误，代理错误不覆盖它。
             }
-            const message = errorMessage(directError);
+            const message = scrubPresentedErrorText(errorMessage(directError), [channel.apiKey]);
             return { ok: false, kind: classifyChannelProbeError(message), message };
         }
     };

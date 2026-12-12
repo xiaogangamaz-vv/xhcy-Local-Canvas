@@ -1,6 +1,7 @@
 import { createBrowserRouter, Outlet } from "react-router-dom";
 
 import { AnalyticsTracker } from "@/components/layout/analytics-tracker";
+import { RouteErrorBoundary } from "@/components/layout/app-error-boundary";
 import UserLayout from "@/layouts/user-layout";
 import AssetsPage from "@/pages/assets";
 import CanvasPage from "@/pages/canvas";
@@ -18,6 +19,10 @@ const basename = import.meta.env.BASE_URL.replace(/\/+$/, "") || "/";
 export const router = createBrowserRouter(
     [
         {
+            // 路由内渲染错误先被 data router 交给最近的 errorElement，没有它就显示默认英文
+            // 错误页，外层 AppErrorBoundary 接不到。根路由一处覆盖全部子路由（错误向上冒泡
+            // 到这里）；子路由无需各自配。兜底屏与 AppErrorBoundary 共用同一组件。
+            errorElement: <RouteErrorBoundary />,
             element: (
                 <UserLayout>
                     <AnalyticsTracker />
@@ -35,7 +40,8 @@ export const router = createBrowserRouter(
                 { path: "/config", element: <ConfigPage /> },
             ],
         },
-        { path: "*", element: <NotFound /> },
+        // 与根路由平级的兜底路由不在根路由子树内，单独配 errorElement 才覆盖全站。
+        { path: "*", element: <NotFound />, errorElement: <RouteErrorBoundary /> },
     ],
     { basename },
 );

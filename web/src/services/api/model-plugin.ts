@@ -5,6 +5,7 @@ import { buildApiUrl, normalizeLocalProxyUrl, withLocalProxy, type AiConfig, typ
 
 import { runModelPluginInSandbox } from "./model-plugin-sandbox-client";
 import { MODEL_SCRIPT_UNTRUSTED_CODE, assertModelScriptTrusted, resolveModelScriptScope } from "./model-plugin-trust";
+import { scrubPresentedErrorText } from "./request";
 
 type RequestOptions = { signal?: AbortSignal };
 
@@ -188,7 +189,7 @@ export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<
         if (error instanceof DOMException && error.name === "AbortError") throw error;
         if (axios.isCancel(error)) throw error;
         if ((error as { code?: unknown } | null)?.code === MODEL_SCRIPT_UNTRUSTED_CODE) throw error;
-        const message = error instanceof Error ? error.message : String(error);
+        const message = scrubPresentedErrorText(error instanceof Error ? error.message : String(error), [args.config.apiKey]);
         throw new Error(i18n.t("modelPlugin.executionFailed", { message }));
     }
 }

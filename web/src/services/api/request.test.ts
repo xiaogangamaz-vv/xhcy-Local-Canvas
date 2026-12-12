@@ -1,9 +1,10 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { AxiosError } from "axios";
 
 import i18n from "@/i18n";
-import { readApiErrorMessage, readAxiosError } from "./request";
+import { defaultConfig, useConfigStore } from "@/stores/use-config-store";
+import { readApiErrorMessage, readAxiosError, scrubPresentedErrorText } from "./request";
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options) as string;
 
@@ -81,5 +82,56 @@ describe("readAxiosError (shared api error presenter)", () => {
         expect(readAxiosError(new Error("普通错误原文"), "兜底文案")).toBe("普通错误原文");
         expect(readAxiosError("字符串错误", "兜底文案")).toBe("兜底文案");
         expect(readAxiosError(undefined, "兜底文案")).toBe("兜底文案");
+    });
+});
+
+describe("PT-008 presentation-layer scrubbing (upstream echoes the API key)", () => {
+    const FAKE_KEY = "sk-test-FAKEKEY1234567890abcdef";
+    const CHANNEL_KEY = "channel-key-0987654321fedcba";
+
+    beforeEach(() => {
+        useConfigStore.setState({
+            config: { ...defaultConfig, apiKey: FAKE_KEY, channels: [{ id: "c1", name: "c1", baseUrl: "https://x.test", apiKey: CHANNEL_KEY, apiFormat: "openai", models: [] }] },
+        });
+    });
+
+    afterEach(() => {
+        useConfigStore.setState({ config: defaultConfig });
+    });
+
+    test("readApiErrorMessage scrubs an echoed key before it reaches any presentation surface, note kept", () => {
+        const text = readApiErrorMessage({ error: { message: `invalid api key provided: ${FAKE_KEY} (echoed by upstream)` } });
+        expect(text).not.toContain(FAKE_KEY);
+        expect(text).toContain("invalid api key provided: *** (echoed by upstream)");
+        expect(text).toContain("（已脱敏 1 处疑似密钥）");
+    });
+
+    test("readAxiosError scrubs the upstream body and a channel key echoed bare", () => {
+        const text = readAxiosError(axiosErrorWith(401, { error: { message: `rejected ${CHANNEL_KEY}` } }), "兜底文案");
+        expect(text).not.toContain(CHANNEL_KEY);
+        expect(text).toContain("rejected ***");
+        expect(text).toContain("（已脱敏 1 处疑似密钥）");
+    });
+
+    test("scrubPresentedErrorText covers Bearer echoes and unsaved draft keys via extraSecrets", () => {
+        const bearer = scrubPresentedErrorText(`Authorization: Bearer ${FAKE_KEY} rejected`);
+        expect(bearer).not.toContain(FAKE_KEY);
+        expect(bearer).toContain("Bearer ***");
+        const draft = scrubPresentedErrorText("invalid key draft-key-1234567890", ["draft-key-1234567890"]);
+        expect(draft).not.toContain("draft-key-1234567890");
+        expect(draft).toContain("（已脱敏 1 处疑似密钥）");
+    });
+
+    test("already-scrubbed text is idempotent: no second note when presentation and persistence both scrub", () => {
+        const once = scrubPresentedErrorText(`boom ${FAKE_KEY}`);
+        const twice = scrubPresentedErrorText(once);
+        expect(twice).toBe(once);
+        expect(twice.match(/已脱敏/g)).toHaveLength(1);
+    });
+
+    test("clean errors pass through verbatim (显形纪律不变)", () => {
+        expect(readApiErrorMessage({ error: { message: "余额不足" } })).toBe("余额不足");
+        expect(scrubPresentedErrorText("plain failure")).toBe("plain failure");
+        expect(scrubPresentedErrorText("")).toBe("");
     });
 });

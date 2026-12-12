@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { nanoid } from "nanoid";
 
 import { requestEdit, requestGeneration, requestImageQuestion } from "@/services/api/image";
+import { scrubPresentedErrorText } from "@/services/api/request";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { createVideoGenerationTask, isVideoTaskFailed, isVideoTaskLost, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { uploadImage } from "@/services/image-storage";
@@ -150,7 +151,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     finishBoundGenerationTask(node, { status: "cancelled" });
                     return;
                 }
-                const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
                 finishBoundGenerationTask(node, { status: "failed", error: errorDetails });
                 message.error(errorDetails);
                 setNodes((prev) =>
@@ -269,7 +270,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     if (isGenerationCanceled(error)) {
                         useGenerationTaskStore.getState().finishTask(builtinTask.id, { status: "cancelled" });
                     } else {
-                        const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                        const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
                         useGenerationTaskStore.getState().finishTask(builtinTask.id, { status: "failed", error: errorDetails });
                         message.error(errorDetails);
                         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
@@ -452,7 +453,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                                     return true;
                                 } catch (error) {
                                     if (isGenerationCanceled(error)) return false;
-                                    const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                                    const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
                                     if (!firstError) firstError = errorDetails;
                                     hasFailure = true;
                                     setNodes((prev) => prev.map((node) => (node.id === rootId ? { ...node, metadata: { ...node.metadata, images: node.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)) } } : node)));
@@ -541,7 +542,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         }, generationContext.referenceVideos, generationContext.referenceAudios);
                         finishActiveTask({ status: "succeeded" });
                     } catch (error) {
-                        finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? error.message : undefined });
+                        finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? scrubPresentedErrorText(error.message) : undefined });
                         throw error;
                     } finally {
                         releaseGenerationSlot(videoSlotTaskId);
@@ -582,7 +583,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt: effectivePrompt, ...buildAudioGenerationMetadata(generationConfig) } } : node)));
                         finishActiveTask({ status: "succeeded" });
                     } catch (error) {
-                        finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? error.message : undefined });
+                        finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? scrubPresentedErrorText(error.message) : undefined });
                         throw error;
                     } finally {
                         releaseGenerationSlot(audioSlotTaskId);
@@ -681,7 +682,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                                 return { id: textId, status: NODE_STATUS_SUCCESS, content } satisfies CanvasNodeText;
                             } catch (error) {
                                 if (isGenerationCanceled(error)) return null;
-                                const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                                const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
                                 setNodes((prev) => prev.map((node) => (node.id === rootId ? { ...node, metadata: { ...node.metadata, texts: node.metadata?.texts?.map((item) => (item.id === textId ? { ...item, status: NODE_STATUS_ERROR, errorDetails } : item)) } } : node)));
                                 return { id: textId, status: NODE_STATUS_ERROR, content: "", errorDetails } satisfies CanvasNodeText;
                             }
@@ -726,7 +727,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     finishActiveTask({ status: "cancelled" });
                     return;
                 }
-                const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
                 finishActiveTask({ status: "failed", error: errorDetails });
                 message.error(errorDetails);
                 setNodes((prev) =>
@@ -913,7 +914,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     finishRetryTask({ status: "cancelled" });
                     return;
                 }
-                const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
                 finishRetryTask({ status: "failed", error: errorDetails });
                 message.error(errorDetails);
                 setNodes((prev) =>

@@ -10,8 +10,9 @@ import {
     flattenDocuments,
     insertDocument,
     loadProjectDocuments,
+    mutateProjectDocuments,
     removeDocument,
-    saveProjectDocuments,
+    saveProjectDocumentChecked,
     updateDocument,
     DOCUMENT_KINDS,
     type DocumentKind,
@@ -51,6 +52,7 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
     const [dragId, setDragId] = useState<string | null>(null);
     const [dropTargetId, setDropTargetId] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [saving, setSaving] = useState(false);
 
     const reload = useMemo(
         () => async () => {
@@ -87,10 +89,24 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
     const inputStyle: CSSProperties = { background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text };
     const inputClass = "w-full rounded-md border px-2 py-1 text-xs outline-none";
 
-    const mutate = (next: DocumentStoreFile) => {
-        if (!projectId || corrupt) return;
-        setFile(next);
-        void saveProjectDocuments(projectId, next);
+    /**
+     * 一切写操作都走 mutateProjectDocuments：保存时回读最新存储、在最新内容上改再落盘。
+     * 绝不能把面板打开时 load 的内存快照整份写回——双标签页时那会静默覆盖另一标签页
+     * 刚保存的新内容（PT-014）。失败（冲突/损坏/不存在）原文显形并对齐最新存储，
+     * 正在编辑的草稿是独立 state、不被冲掉，用户可对照后再决定。
+     */
+    const applyMutation = async <T,>(mutate: (latest: DocumentStoreFile) => { file: DocumentStoreFile; result: T }): Promise<T | undefined> => {
+        if (!projectId || corrupt) return undefined;
+        try {
+            const { file: next, result } = await mutateProjectDocuments(projectId, mutate);
+            setFile(next);
+            setError(null);
+            return result;
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+            void reload();
+            return undefined;
+        }
     };
 
     const documents = file?.documents ?? [];
@@ -113,64 +129,80 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
         setError(null);
     };
 
-    const createDoc = () => {
+    const createDoc = async () => {
         if (!file) return;
-        const parentId = draft ? findDocument(documents, draft.docId)?.doc.id ?? null : null;
+        const parentId = draft ? draft.docId : null;
         const doc = createDocument({ title: t("documents.untitled"), kind: "note" });
-        try {
-            const next = insertDocument(documents, doc, parentId);
-            mutate({ ...file, documents: next });
-            if (parentId) setExpandedIds((prev) => new Set(prev).add(parentId));
-            setDraft(draftOf(doc));
-            setError(null);
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        }
+        const created = await applyMutation((latest) => {
+            // 父文档已被其他标签页删除时落到顶层，文档不丢、也不覆盖对方的删除。
+            const parent = parentId && findDocument(latest.documents, parentId) ? parentId : null;
+            return { file: { ...latest, documents: insertDocument(latest.documents, doc, parent) }, result: parent };
+        });
+        if (created === undefined) return;
+        if (created) setExpandedIds((prev) => new Set(prev).add(created));
+        setDraft(draftOf(doc));
     };
 
-    const saveDraft = () => {
-        if (!file || !draft) return;
+    const saveDraft = async () => {
+        if (!file || !draft || saving || !projectId || corrupt) return;
+        const snapshot = draft;
+        setSaving(true);
         try {
-            const { documents: next, doc } = updateDocument(
-                documents,
-                draft.docId,
-                { title: draft.title.trim() || t("documents.untitled"), kind: draft.kind, content: draft.content },
-                { baseRevision: draft.baseRevision },
+            // 基线 revision 对保存时回读的最新 revision 对账：旧基线（其他标签页/Agent
+            // 已改过）在此被拒且不落盘，不再拿内存旧快照自检后整份覆盖（PT-014）。
+            const { file: next, doc } = await saveProjectDocumentChecked(
+                projectId,
+                snapshot.docId,
+                { title: snapshot.title.trim() || t("documents.untitled"), kind: snapshot.kind, content: snapshot.content },
+                snapshot.baseRevision,
             );
-            mutate({ ...file, documents: next });
-            setDraft(draftOf(doc));
+            setFile(next);
+            // 保存往返期间用户又敲了字：保留新输入、只把基线推进到刚保存的 revision，
+            // 否则整份草稿重置会吞掉这几键；没再改动则正常对齐到已保存版本。
+            setDraft((prev) => {
+                if (!prev || prev.docId !== snapshot.docId) return prev;
+                const untouched = prev.title === snapshot.title && prev.kind === snapshot.kind && prev.content === snapshot.content;
+                return untouched ? draftOf(doc) : { ...prev, baseRevision: doc.revision };
+            });
             setError(null);
         } catch (err) {
-            // revision 冲突（多半是 Agent 刚改过这篇）：原文不覆盖，把冲突说明亮出来并对齐最新存储。
             setError(err instanceof Error ? err.message : String(err));
             void reload();
+        } finally {
+            setSaving(false);
         }
     };
 
-    const deleteDoc = (id: string) => {
+    const deleteDoc = async (id: string) => {
         if (!file) return;
-        mutate({ ...file, documents: removeDocument(documents, id) });
+        // 在最新存储上删：其他标签页对别的文档的改动不被旧快照整份写回抹掉；
+        // 已被对方删掉则无变更、不落盘，只对齐本地视图。
+        const done = await applyMutation((latest) => {
+            const nextDocuments = removeDocument(latest.documents, id);
+            return { file: nextDocuments === latest.documents ? latest : { ...latest, documents: nextDocuments }, result: true };
+        });
+        if (!done) return;
         if (draft?.docId === id) setDraft(null);
         setConfirmDeleteId(null);
     };
 
-    const dropOn = (targetId: string | null) => {
+    const dropOn = async (targetId: string | null) => {
         if (!file || !dragId || dragId === targetId) return;
-        try {
-            const { documents: next } = updateDocument(documents, dragId, { parentId: targetId });
-            mutate({ ...file, documents: next });
-            if (targetId) setExpandedIds((prev) => new Set(prev).add(targetId));
-            setError(null);
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        }
+        const movingId = dragId;
         setDragId(null);
         setDropTargetId(null);
+        // 在最新存储上移动：对方刚改的正文随最新内容保留，只改父级关系。
+        const done = await applyMutation((latest) => {
+            const { documents: next } = updateDocument(latest.documents, movingId, { parentId: targetId });
+            return { file: { ...latest, documents: next }, result: true };
+        });
+        if (done && targetId) setExpandedIds((prev) => new Set(prev).add(targetId));
     };
 
-    const toggleReadOnly = () => {
+    const toggleReadOnly = async () => {
         if (!file) return;
-        mutate({ ...file, agentReadOnly: !file.agentReadOnly });
+        const target = !file.agentReadOnly;
+        await applyMutation((latest) => ({ file: { ...latest, agentReadOnly: target }, result: true }));
     };
 
     if (!open) return null;
@@ -184,11 +216,11 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
                     {file ? <span style={{ color: theme.node.muted }}>· {totalCount}</span> : null}
                 </span>
                 <span className="flex items-center gap-0.5">
-                    <button type="button" className={flatButton} onClick={toggleReadOnly} disabled={!file || corrupt} title={t("documents.agentReadOnlyHint")}>
+                    <button type="button" className={flatButton} onClick={() => void toggleReadOnly()} disabled={!file || corrupt} title={t("documents.agentReadOnlyHint")}>
                         {file?.agentReadOnly ? <Lock className="size-3.5" /> : <LockOpen className="size-3.5" />}
                         {t("documents.agentReadOnly")}
                     </button>
-                    <button type="button" className={flatButton} onClick={createDoc} disabled={!file || corrupt}>
+                    <button type="button" className={flatButton} onClick={() => void createDoc()} disabled={!file || corrupt}>
                         <Plus className="size-3.5" />
                         {t("documents.add")}
                     </button>
@@ -197,6 +229,12 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
                     </button>
                 </span>
             </div>
+
+            {error ? (
+                <p className="mx-3 mb-1 rounded-md border px-2 py-1.5 text-[11px] leading-4" style={{ color: theme.error.text, borderColor: theme.error.text }} role="alert">
+                    {error}
+                </p>
+            ) : null}
 
             {corrupt ? (
                 <p className="px-3 pb-3 text-[11px] leading-5" style={{ color: theme.error.text }}>
@@ -235,7 +273,7 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
                                         }}
                                         onDrop={(event) => {
                                             event.preventDefault();
-                                            dropOn(doc.id);
+                                            void dropOn(doc.id);
                                         }}
                                         className="flex cursor-pointer items-center gap-1 rounded-md px-1 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
                                         style={{
@@ -283,7 +321,7 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
                                 }}
                                 onDrop={(event) => {
                                     event.preventDefault();
-                                    dropOn(null);
+                                    void dropOn(null);
                                 }}
                             >
                                 {t("documents.dropToRoot")}
@@ -310,11 +348,6 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
                                 onChange={(event) => setDraft({ ...draft, content: event.target.value })}
                                 placeholder={t("documents.contentPlaceholder")}
                             />
-                            {error ? (
-                                <p className="mt-1 text-[11px] leading-4" style={{ color: theme.error.text }}>
-                                    {error}
-                                </p>
-                            ) : null}
                             <div className="mt-1.5 flex items-center justify-between">
                                 <span className="text-[10px]" style={{ color: theme.node.muted }}>
                                     {t("documents.meta", { count: draft.content.length, revision: draft.baseRevision })}
@@ -331,7 +364,7 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
                                         </button>
                                     ) : null}
                                     {confirmDeleteId === draft.docId ? (
-                                        <button type="button" className={flatButton} style={{ color: theme.error.strong }} onClick={() => deleteDoc(draft.docId)}>
+                                        <button type="button" className={flatButton} style={{ color: theme.error.strong }} onClick={() => void deleteDoc(draft.docId)}>
                                             {t("documents.confirmDelete")}
                                         </button>
                                     ) : (
@@ -340,7 +373,7 @@ export function DocumentWorkspacePanel({ projectId, onSendToCanvas, open, onClos
                                             {t("documents.delete")}
                                         </button>
                                     )}
-                                    <button type="button" className={flatButton} onClick={saveDraft}>
+                                    <button type="button" className={flatButton} onClick={() => void saveDraft()} disabled={saving}>
                                         {t("documents.save")}
                                     </button>
                                 </span>

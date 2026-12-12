@@ -8,10 +8,14 @@ import {
     findDocument,
     flattenDocuments,
     insertDocument,
+    mutateProjectDocuments,
     parseDocumentStore,
     removeDocument,
+    saveProjectDocumentChecked,
     serializeDocumentStore,
     updateDocument,
+    type DocumentStoreFile,
+    type DocumentStoreLoad,
     type ProjectDocument,
 } from "./document-tree";
 
@@ -96,5 +100,94 @@ describe("document-tree 增删改移", () => {
         expect(() => insertDocument([], doc("x"), "missing")).toThrow(/目标父文档不存在/);
         const tree = insertDocument([doc("p")], doc("c"), "p");
         expect(findDocument(tree, "c")?.parentId).toBe("p");
+    });
+});
+
+describe("document-tree 双标签页保存冲突（PT-014）", () => {
+    // 内存版共享存储：两个「标签页」共用同一份 current，load 每次回读最新、save 整体替换并计数。
+    function sharedStore(initial: DocumentStoreFile) {
+        let current = initial;
+        let saves = 0;
+        const deps = {
+            loadStore: async (): Promise<DocumentStoreLoad> => ({ file: current, corrupt: false }),
+            saveStore: async (_projectId: string, file: DocumentStoreFile) => {
+                saves += 1;
+                current = file;
+            },
+        };
+        return { deps, get file() { return current; }, get saves() { return saves; } };
+    }
+
+    // Bun 雷区：pending promise 用 expect(p).rejects 会卡死事件循环，拒绝断言走 track() 观察者。
+    function track(promise: Promise<unknown>) {
+        const state = { settled: false, rejected: false, message: "" };
+        const done = promise.then(
+            () => { state.settled = true; },
+            (error: Error) => { state.settled = true; state.rejected = true; state.message = error?.message || ""; },
+        );
+        return { state, done };
+    }
+
+    const seed = () => ({ ...emptyDocumentStore(), documents: [{ ...doc("a", "剧本"), content: "原稿" }] });
+
+    test("旧基线保存被拒且不落盘，先保存的新内容不被覆盖；按新基线保存正常", async () => {
+        const store = sharedStore(seed());
+        // 标签一与标签二都基于 revision 1 打开；标签一先保存。
+        const first = await saveProjectDocumentChecked("p", "a", { content: "标签一新稿" }, 1, { ...store.deps, now: LATER });
+        expect(first.doc.revision).toBe(2);
+        const savesAfterFirst = store.saves;
+        // 标签二持旧基线 1 保存旧稿：必须冲突拒绝、一次都不许落盘。
+        const stale = track(saveProjectDocumentChecked("p", "a", { content: "标签二旧稿" }, 1, store.deps));
+        await stale.done;
+        expect(stale.state.rejected).toBe(true);
+        expect(stale.state.message).toMatch(/已被其他标签页修改（修订 1→2），本次保存已拒绝/);
+        expect(store.saves).toBe(savesAfterFirst);
+        expect(findDocument(store.file.documents, "a")?.doc).toMatchObject({ content: "标签一新稿", revision: 2 });
+        // 标签二重新打开拿到基线 2 后保存正常。
+        const reopened = await saveProjectDocumentChecked("p", "a", { content: "标签二在新稿上改" }, 2, store.deps);
+        expect(reopened.doc).toMatchObject({ content: "标签二在新稿上改", revision: 3 });
+    });
+
+    test("单标签连续保存不误拒：基线随每次成功递增", async () => {
+        const store = sharedStore(seed());
+        let base = 1;
+        for (const content of ["一改", "二改", "三改"]) {
+            const saved = await saveProjectDocumentChecked("p", "a", { content }, base, store.deps);
+            base = saved.doc.revision;
+        }
+        expect(base).toBe(4);
+        expect(findDocument(store.file.documents, "a")?.doc.content).toBe("三改");
+    });
+
+    test("文档已被其他标签页删除时保存被拒，不写回复活", async () => {
+        const store = sharedStore(emptyDocumentStore());
+        const gone = track(saveProjectDocumentChecked("p", "a", { content: "草稿" }, 1, store.deps));
+        await gone.done;
+        expect(gone.state.rejected).toBe(true);
+        expect(gone.state.message).toMatch(/已被其他标签页删除，本次保存已拒绝/);
+        expect(store.saves).toBe(0);
+        expect(store.file.documents).toEqual([]);
+    });
+
+    test("mutate 在回读的最新内容上改：其他标签页新增的文档不被旧快照抹掉", async () => {
+        const store = sharedStore(seed());
+        // 标签一新增一篇（存储已变），标签二随后基于旧视图新增另一篇。
+        await mutateProjectDocuments("p", (latest) => ({ file: { ...latest, documents: insertDocument(latest.documents, doc("b", "标签一新增"), null) }, result: true }), store.deps);
+        await mutateProjectDocuments("p", (latest) => ({ file: { ...latest, documents: insertDocument(latest.documents, doc("c", "标签二新增"), null) }, result: true }), store.deps);
+        expect(flattenDocuments(store.file.documents).map((row) => row.doc.id)).toEqual(["a", "b", "c"]);
+    });
+
+    test("存储损坏时 mutate 拒写且不落盘", async () => {
+        let saves = 0;
+        const corrupt = track(
+            mutateProjectDocuments("p", (latest) => ({ file: latest, result: true }), {
+                loadStore: async () => ({ file: emptyDocumentStore(), corrupt: true }),
+                saveStore: async () => { saves += 1; },
+            }),
+        );
+        await corrupt.done;
+        expect(corrupt.state.rejected).toBe(true);
+        expect(corrupt.state.message).toMatch(/拒绝写入，原文未做任何修改/);
+        expect(saves).toBe(0);
     });
 });

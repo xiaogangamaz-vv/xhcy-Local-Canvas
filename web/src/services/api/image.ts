@@ -4,7 +4,7 @@ import i18n from "@/i18n";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { AgentApiError, fetchAgentJson } from "./canvas-agent";
-import { readAxiosError as readSharedAxiosError, readStatusError } from "./request";
+import { readAxiosError as readSharedAxiosError, readStatusError, scrubPresentedErrorText } from "./request";
 import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformAspectParams, platformExtraParamFields, platformRequestRuns } from "./image-platform-compat";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
@@ -315,7 +315,7 @@ function resolveImageSource(item: Record<string, unknown>) {
 
 function parseImagePayload(payload: ImageApiResponse) {
     if (typeof payload.code === "number" && payload.code !== 0) {
-        throw new Error(payload.msg || apiText("requestFailed"));
+        throw new Error(scrubPresentedErrorText(payload.msg || apiText("requestFailed")));
     }
     // Support data, images, and results response fields used by different APIs.
     const imageList = payload.data
@@ -378,7 +378,7 @@ async function localizeImageUrl(value: string, outerSignal?: AbortSignal) {
         const response = await fetch(value, { signal });
         if (!response.ok) {
             const text = await response.text().catch(() => "");
-            throw new Error(text.slice(0, 300) || apiText("httpFailed", { status: response.status }));
+            throw new Error(scrubPresentedErrorText(text.slice(0, 300) || apiText("httpFailed", { status: response.status })));
         }
         return await blobToDataUrl(await response.blob());
     } catch (error) {
@@ -466,10 +466,10 @@ async function tryAgentImageProxy(path: "/agent/images/generate" | "/agent/image
             body: JSON.stringify(body),
             signal,
         });
-        if (data.ok === false) throw new Error(data.error || apiText("requestFailed"));
+        if (data.ok === false) throw new Error(scrubPresentedErrorText(data.error || apiText("requestFailed")));
         return (data.images || []).map((dataUrl) => ({ id: nanoid(), dataUrl }));
     } catch (error) {
-        if (error instanceof AgentApiError) throw new Error(error.message);
+        if (error instanceof AgentApiError) throw new Error(scrubPresentedErrorText(error.message));
         if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(apiText("imageTimeout"));
         if (error instanceof DOMException && error.name === "AbortError") throw new Error(apiText("requestCanceled"));
         throw error;
@@ -578,7 +578,7 @@ function responseErrorMessage(value: unknown) {
     const error = isRecord(value.error) ? value.error : undefined;
     const response = isRecord(value.response) ? value.response : undefined;
     const responseError = response && isRecord(response.error) ? response.error : undefined;
-    return stringValue(value.msg) || stringValue(error?.message) || stringValue(responseError?.message);
+    return scrubPresentedErrorText(stringValue(value.msg) || stringValue(error?.message) || stringValue(responseError?.message));
 }
 
 function stringValue(value: unknown) {
@@ -586,13 +586,13 @@ function stringValue(value: unknown) {
 }
 
 function validateResponsePayload(payload: ResponseApiPayload) {
-    if (typeof payload.code === "number" && payload.code !== 0) throw new Error(payload.msg || apiText("requestFailed"));
-    if (payload.error?.message) throw new Error(payload.error.message);
+    if (typeof payload.code === "number" && payload.code !== 0) throw new Error(scrubPresentedErrorText(payload.msg || apiText("requestFailed")));
+    if (payload.error?.message) throw new Error(scrubPresentedErrorText(payload.error.message));
 }
 
 function validateGeminiPayload(payload: GeminiPayload) {
-    if (payload.error?.message) throw new Error(payload.error.message);
-    if (payload.promptFeedback?.blockReason) throw new Error(apiText("geminiRejected", { reason: payload.promptFeedback.blockReason }));
+    if (payload.error?.message) throw new Error(scrubPresentedErrorText(payload.error.message));
+    if (payload.promptFeedback?.blockReason) throw new Error(scrubPresentedErrorText(apiText("geminiRejected", { reason: payload.promptFeedback.blockReason })));
 }
 
 async function readFetchError(response: Response, fallback: string) {
@@ -601,7 +601,7 @@ async function readFetchError(response: Response, fallback: string) {
     try {
         return responseErrorMessage(JSON.parse(text)) || readStatusError(response.status, fallback);
     } catch {
-        return text.slice(0, 300) || readStatusError(response.status, fallback);
+        return scrubPresentedErrorText(text.slice(0, 300) || readStatusError(response.status, fallback));
     }
 }
 
@@ -1221,7 +1221,7 @@ export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKe
             .filter((id): id is string => Boolean(id))
             .sort((a, b) => a.localeCompare(b));
     } catch (error) {
-        throw new Error(readAxiosError(error, apiText("modelReadFailed")));
+        throw new Error(scrubPresentedErrorText(readAxiosError(error, apiText("modelReadFailed")), [config.apiKey]));
     }
 }
 

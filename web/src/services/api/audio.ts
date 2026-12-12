@@ -7,7 +7,7 @@ import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalPr
 import { tryAgentAudioGetVoice, tryAgentAudioSpeech, tryAgentAudioT2a } from "./agent-media-proxy";
 import { isNetworkLayerFailure } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
-import { readApiErrorMessage, readAxiosError } from "./request";
+import { readApiErrorMessage, readAxiosError, scrubPresentedErrorText } from "./request";
 
 type RequestOptions = { signal?: AbortSignal };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
@@ -138,7 +138,7 @@ function parseMinimaxSpeechResponse(data: unknown, format: string): Blob {
         } catch {
             summary = "";
         }
-        throw new Error(apiText("minimaxAudioMissing", { summary: summary || String(data).slice(0, 200) }));
+        throw new Error(scrubPresentedErrorText(apiText("minimaxAudioMissing", { summary: summary || String(data).slice(0, 200) })));
     }
     const bytes = hexToBytes(audio);
     if (!bytes) throw new Error(apiText("minimaxAudioUndecodable"));
@@ -228,8 +228,8 @@ async function assertAudioBlob(blob: Blob) {
     } catch {
         return;
     }
-    if (typeof payload.code === "number" && payload.code !== 0) throw new Error(payload.msg || apiText("audioGenerationFailed"));
-    if (payload.error?.message) throw new Error(payload.error.message);
+    if (typeof payload.code === "number" && payload.code !== 0) throw new Error(scrubPresentedErrorText(payload.msg || apiText("audioGenerationFailed")));
+    if (payload.error?.message) throw new Error(scrubPresentedErrorText(payload.error.message));
 }
 
 // 错误呈现统一走 services/api/request 的共享实现（readApiErrorMessage / readAxiosError），本文件不再自带副本。

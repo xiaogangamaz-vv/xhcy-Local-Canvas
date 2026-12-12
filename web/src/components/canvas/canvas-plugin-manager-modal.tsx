@@ -262,7 +262,7 @@ export function CanvasPluginManagerModal({ open, onClose }: { open: boolean; onC
                         </div>
                         {(record.admissionWarnings || []).map((warning) => (
                             <div key={warning} className="text-amber-600 dark:text-amber-500">
-                                {t("canvas.plugins.admissionWarning")}：{warning}
+                                {t("canvas.plugins.admissionWarning", { warning })}
                             </div>
                         ))}
                     </>
@@ -401,7 +401,7 @@ export function CanvasPluginManagerModal({ open, onClose }: { open: boolean; onC
                 {Object.keys(loadIssues).length ? (
                     <div className="space-y-1 rounded-lg border px-3 py-2 text-xs leading-5" style={{ borderColor: `${theme.error.strong}55`, color: theme.node.text }}>
                         <div className="font-medium" style={{ color: theme.error.strong }}>
-                            {t("canvas.plugins.loadIssuesTitle")}
+                            {t("canvas.plugins.loadIssuesTitle", { count: Object.keys(loadIssues).length })}
                         </div>
                         {Object.entries(loadIssues).map(([url, error]) => (
                             <div key={url} className="break-all">
@@ -453,7 +453,7 @@ export function CanvasPluginManagerModal({ open, onClose }: { open: boolean; onC
                             <div className="text-xs text-amber-600 dark:text-amber-500">{t("canvas.plugins.trustStaleNote")}</div>
                             {(trustTarget.record.admissionWarnings || []).map((warning) => (
                                 <div key={warning} className="text-xs text-amber-600 dark:text-amber-500">
-                                    {t("canvas.plugins.admissionWarning")}：{warning}
+                                    {t("canvas.plugins.admissionWarning", { warning })}
                                 </div>
                             ))}
                         </>

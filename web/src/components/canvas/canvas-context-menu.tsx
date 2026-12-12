@@ -36,8 +36,8 @@ export function CanvasNodeContextMenu({ menu, canCaptureVideoFrame, canCopyImage
                     <div className="my-1 border-t" style={{ borderColor: theme.toolbar.border }} />
                 </>
             ) : null}
-            {menu.type === "node" && canGroup ? <MenuButton icon={<Group className="size-4" />} label={t("canvas.nodeToolbar.group")} onClick={onGroup} /> : null}
-            {menu.type === "node" && canUngroup ? <MenuButton icon={<Ungroup className="size-4" />} label={t("canvas.nodeToolbar.ungroup")} onClick={onUngroup} /> : null}
+            {menu.type === "node" && canGroup ? <MenuButton icon={<Group className="size-4" />} label={t("canvas.nodeToolbar.group")} onClick={() => onGroup?.()} /> : null}
+            {menu.type === "node" && canUngroup ? <MenuButton icon={<Ungroup className="size-4" />} label={t("canvas.nodeToolbar.ungroup")} onClick={() => onUngroup?.()} /> : null}
             {menu.type === "node" ? <MenuButton icon={<Plus className="size-4" />} label={t("canvas.controls.duplicate")} onClick={onDuplicate} /> : null}
             {menu.type === "node" && canCopyImage && onCopyImage ? <MenuButton icon={<Copy className="size-4" />} label={t("canvas.controls.copyImage")} onClick={onCopyImage} /> : null}
             {menu.type === "node" && onToggleLock ? <MenuButton icon={nodeLocked ? <LockOpen className="size-4" /> : <Lock className="size-4" />} label={t(nodeLocked ? "canvas.nodeToolbar.unlock" : "canvas.nodeToolbar.lock")} onClick={onToggleLock} /> : null}

@@ -1,10 +1,25 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
+import { collectKnownSecrets, scrubErrorText } from "@/lib/secret-scrub";
+import { useConfigStore } from "@/stores/use-config-store";
 
 export type ApiParams = Record<string, string | string[] | number | number[] | undefined>;
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
+
+/**
+ * 呈现前脱敏（PT-008）：上游错误体可能回显渠道 API Key，错误文本在进入内存态/呈现
+ * （节点脸、toast、任务中心、工作台、日志）之前就必须 scrub，与落盘共用 secret-scrub
+ * 同一 helper 和注记口径，不能只靠持久化层。已知秘密取当前渠道配置；extraSecrets 给
+ * 尚未保存的草稿渠道 key（如测试连接/拉模型列表）补位。已脱敏文本再过一遍是幂等的，
+ * 不会重复附注记。
+ */
+export function scrubPresentedErrorText(text: string, extraSecrets?: readonly string[]): string {
+    if (!text) return text;
+    const secrets = [...collectKnownSecrets(useConfigStore.getState().config), ...(extraSecrets ?? [])];
+    return scrubErrorText(text, secrets) ?? text;
+}
 
 /**
  * 从上游响应体里读人类可读的错误原文（image/audio/video 三条生成路径共用一份，不许再各写一份）：
@@ -12,12 +27,17 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
  * 空对象视为无可用原文。
  */
 export function readApiErrorMessage(value: unknown): string {
+    // 呈现前脱敏：上游原文在离开本 helper 时已 scrub，调用方拼进节点/toast/日志都不会带密钥原文。
+    return scrubPresentedErrorText(readApiErrorMessageRaw(value));
+}
+
+function readApiErrorMessageRaw(value: unknown): string {
     if (!value) return "";
     if (typeof value === "string") {
         // The value may be serialized JSON, such as error.message, or a plain-text error.
         try {
             const parsed = JSON.parse(value);
-            const inner = readApiErrorMessage(parsed) || value;
+            const inner = readApiErrorMessageRaw(parsed) || value;
             // Treat an empty parsed object such as "{}" as having no useful message.
             if (inner === value && typeof parsed === "object" && Object.keys(parsed).length === 0) return "";
             return inner;
@@ -35,10 +55,10 @@ export function readApiErrorMessage(value: unknown): string {
             ? payload.error
             : (payload.error as { message?: unknown })?.message;
     return (
-        readApiErrorMessage(payload.msg) ||
-        readApiErrorMessage(payload.message) ||
-        readApiErrorMessage(errorMsg) ||
-        readApiErrorMessage(payload.detail) ||
+        readApiErrorMessageRaw(payload.msg) ||
+        readApiErrorMessageRaw(payload.message) ||
+        readApiErrorMessageRaw(errorMsg) ||
+        readApiErrorMessageRaw(payload.detail) ||
         ""
     );
 }
@@ -61,6 +81,11 @@ export function readStatusError(status: number | undefined, fallback: string) {
  * 再按状态映射，最后回退调用方兜底或 Error 自身 message。
  */
 export function readAxiosError(error: unknown, fallback: string, options?: { timeoutMessageKey?: string }) {
+    // 同 readApiErrorMessage：归一文案离开本 helper 前统一脱敏（含 fallback/Error 原文两路）。
+    return scrubPresentedErrorText(readAxiosErrorRaw(error, fallback, options));
+}
+
+function readAxiosErrorRaw(error: unknown, fallback: string, options?: { timeoutMessageKey?: string }) {
     if (axios.isCancel(error)) return apiText("requestCanceled");
     if (axios.isAxiosError(error)) {
         if (options?.timeoutMessageKey && (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT")) return apiText(options.timeoutMessageKey);

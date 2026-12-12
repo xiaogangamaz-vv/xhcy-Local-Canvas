@@ -41,9 +41,14 @@ export function ConnectionPath({
     const handleRadius = endpointRadius || 8;
     const showHandles = Boolean(selected && onReconnectStart && !reconnecting);
 
+    // 手柄命中圈必须带 data-connection-id：xhcy-canvas 在 pointerdown 阶段靠
+    // closest("[data-node-id],[data-connection-id]") 判背景点击，缺标记会被先行
+    // 启动平移/框选并 setPointerCapture，手柄 onMouseDown 的 stopPropagation 挡不住。
     const renderHandle = (end: "from" | "to", cx: number, cy: number) => (
         <g key={end}>
             <circle
+                data-connection-id={connection.id}
+                data-connection-end={end}
                 cx={cx}
                 cy={cy}
                 r={handleRadius * 2.4}

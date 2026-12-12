@@ -75,6 +75,7 @@ let flushChain: Promise<void> = Promise.resolve();
 
 /**
  * 节点错误净化（密钥净化层接入点，补接画布面）：节点 metadata.errorDetails 与 images/texts
+ * （生成当下的本地 nodes 呈现态由 use-generation-dispatch 在入内存前先 scrub，本层是汇入 store 的第二道）
  * 条目的 errorDetails 会随项目数据落盘，上游错误文本常裹挟回显的请求头/URL，其中的渠道
  * key 必须先脱敏。收口点选在 store 层：画布页的本地 nodes 状态经 updateProject 单点汇入
  * 本 store，生成分发、Agent ops、配音、插件宿主等一切节点改动都先落到该本地状态再汇入；

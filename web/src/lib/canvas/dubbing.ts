@@ -14,6 +14,7 @@
  */
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
+import { scrubPresentedErrorText } from "@/services/api/request";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 import type { UploadedFile } from "@/services/file-storage";
 
@@ -179,7 +180,7 @@ export async function runDubbingSegments(segments: DubbingSegment[], specs: Dubb
                 deps.onSegmentStatus?.(index, "cancelled");
                 break;
             }
-            const message = error instanceof Error ? error.message : String(error);
+            const message = scrubPresentedErrorText(error instanceof Error ? error.message : String(error));
             await deps.failNode(spec.id, message).catch(() => undefined);
             result.failed.push({ index, error: message });
             deps.onSegmentStatus?.(index, "failed", message);
