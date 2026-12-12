@@ -31,6 +31,7 @@ import { buildInputFingerprintParts, computeInputFingerprint } from "@/lib/canva
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { registerGenerationControls } from "@/lib/canvas/generation-controls";
 import { acquireGenerationSlot, cancelQueuedGeneration, releaseGenerationSlot } from "@/lib/canvas/generation-scheduler";
+import { generationCanceledNoteKey, generationStopCopyKeys, resolveGenerationStopPhase } from "@/lib/canvas/generation-stop-copy";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useGenerationTaskStore, type GenerationTaskOrigin, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
@@ -191,39 +192,77 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
         });
         setRunningNodeId((current) => (current === runningId ? null : current));
         if (!affectedNodeIds.size) return;
-        // Mark bound tasks cancelled. Stopping only detaches the local wait; for non-video media the
-        // upstream job may still run and charge, so a running task record carries that honest note.
-        // Queued tasks never submitted anything: they are cancelled without the note, and aborting
-        // their controller rejects their scheduler wait (see generation-scheduler).
+        // Mark bound tasks cancelled, with the note matching how far each task got (see
+        // generation-stop-copy): a queued task never submitted anything, so its record and its
+        // loading slots say no generation was started and nothing is charged; a running non-video
+        // task only detaches the local wait and may still charge upstream. Aborting a queued
+        // task's controller rejects its scheduler wait (see generation-scheduler).
         const taskStore = useGenerationTaskStore.getState();
-        taskStore.tasks
-            .filter((task) => (task.status === "running" || task.status === "queued") && task.nodeId && affectedNodeIds.has(task.nodeId))
-            .forEach((task) => taskStore.finishTask(task.id, { status: "cancelled", ...(task.kind !== "video" && task.status === "running" ? { error: t("canvas.generation.canceledUpstreamNote") } : {}) }));
+        const boundTasks = taskStore.tasks.filter((task) => (task.status === "running" || task.status === "queued") && task.nodeId && affectedNodeIds.has(task.nodeId));
+        boundTasks.forEach((task) => {
+            const noteKey = generationCanceledNoteKey(task);
+            taskStore.finishTask(task.id, { status: "cancelled", ...(noteKey ? { error: t(noteKey) } : {}) });
+        });
+        // Slot note per node; a running task's upstream note wins over a queued note on the same
+        // node, and nodes without a bound active task keep the honest upstream fallback.
+        const noteKeyByNodeId = new Map<string, string>();
+        boundTasks.forEach((task) => {
+            if (!task.nodeId) return;
+            const noteKey = generationCanceledNoteKey(task) ?? "canvas.generation.canceledUpstreamNote";
+            if (noteKeyByNodeId.get(task.nodeId) !== "canvas.generation.canceledUpstreamNote") noteKeyByNodeId.set(task.nodeId, noteKey);
+        });
+        // Task-center queued cancel settles the record inside cancelQueuedGeneration before this
+        // runs, so the task is already cancelled with no note. Recover that case through the
+        // node's own taskId binding (still-loading node, record bound to this node, non-video,
+        // no note recorded): it never left the queue, so label slots and backfill the record
+        // with the queued note instead of the false upstream-billing fallback.
+        affectedNodeIds.forEach((nodeId) => {
+            if (noteKeyByNodeId.has(nodeId)) return;
+            const node = nodesRef.current.find((item) => item.id === nodeId);
+            if (!node || node.metadata?.status !== NODE_STATUS_LOADING || !node.metadata.taskId) return;
+            const task = taskStore.tasks.find((item) => item.id === node.metadata?.taskId);
+            if (!task || task.nodeId !== nodeId || task.status !== "cancelled" || task.kind === "video" || task.error) return;
+            const noteKey = generationCanceledNoteKey({ status: "queued", kind: task.kind })!;
+            noteKeyByNodeId.set(nodeId, noteKey);
+            taskStore.finishTask(task.id, { status: "cancelled", error: t(noteKey) });
+        });
         setNodes((prev) =>
-            prev.map((node) =>
-                affectedNodeIds.has(node.id) && node.metadata?.status === NODE_STATUS_LOADING
-                    ? {
-                          ...node,
-                          metadata: {
-                              ...node.metadata,
-                              status: NODE_STATUS_IDLE,
-                              errorDetails: undefined,
-                              images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: t("canvas.generation.canceledUpstreamNote") } : image)),
-                              texts: node.metadata.texts?.map((text) => (text.status === NODE_STATUS_LOADING ? { ...text, status: NODE_STATUS_ERROR, errorDetails: t("canvas.generation.canceledUpstreamNote") } : text)),
-                          },
-                      }
-                    : node,
-            ),
+            prev.map((node) => {
+                if (!affectedNodeIds.has(node.id) || node.metadata?.status !== NODE_STATUS_LOADING) return node;
+                const note = t(noteKeyByNodeId.get(node.id) ?? "canvas.generation.canceledUpstreamNote");
+                return {
+                    ...node,
+                    metadata: {
+                        ...node.metadata,
+                        status: NODE_STATUS_IDLE,
+                        errorDetails: undefined,
+                        images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: note } : image)),
+                        texts: node.metadata.texts?.map((text) => (text.status === NODE_STATUS_LOADING ? { ...text, status: NODE_STATUS_ERROR, errorDetails: note } : text)),
+                    },
+                };
+            }),
         );
-    }, [t]);
+    }, [nodesRef, t]);
 
     const confirmStopGeneration = useCallback(
         (nodeId: string) => {
+            // The panel passes the running (origin) node id, while task records bind to the
+            // result node; resolve every node this stop would affect through the request
+            // registry, then pick queued vs running copy from the bound active tasks. No bound
+            // task found falls back to the running copy (never promise no charge unconfirmed).
+            const affectedNodeIds = new Set<string>([nodeId]);
+            generationRequestsRef.current.forEach((request) => {
+                if (request.runningNodeId !== nodeId) return;
+                affectedNodeIds.add(request.targetNodeId);
+                affectedNodeIds.add(request.originNodeId);
+            });
+            const boundTasks = useGenerationTaskStore.getState().tasks.filter((task) => (task.status === "running" || task.status === "queued") && task.nodeId && affectedNodeIds.has(task.nodeId));
+            const keys = generationStopCopyKeys({ phase: resolveGenerationStopPhase(boundTasks.map((task) => task.status)), kind: boundTasks[0]?.kind });
             modal.confirm({
-                title: t("canvas.projectPage.stopTitle"),
-                content: t("canvas.projectPage.stopDescription"),
-                okText: t("canvas.projectPage.stop"),
-                cancelText: t("canvas.projectPage.continue"),
+                title: t(keys.title),
+                content: t(keys.description),
+                okText: t(keys.ok),
+                cancelText: t(keys.cancel),
                 okButtonProps: { danger: true },
                 onOk: () => stopGenerationByRunningId(nodeId),
             });

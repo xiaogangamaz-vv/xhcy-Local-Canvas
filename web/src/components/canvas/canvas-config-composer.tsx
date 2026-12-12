@@ -8,11 +8,12 @@ import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { sanitizeDirectorSelections, type DirectorSelection } from "@/lib/canvas/director-presets";
 import { sanitizeReferenceOrder, sanitizeReferenceRoles, type ReferenceRole } from "@/lib/canvas/reference-roles";
+import { CONFIG_REFERENCE_PATTERN } from "@/lib/canvas/reference-usage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 import { CanvasNodeReferenceBar, type CanvasReferenceAnnotation } from "./canvas-node-reference-bar";
 import { DirectorPicker } from "./director-picker";
-import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
+import type { CanvasConnection, CanvasGenerationMode, CanvasNodeData } from "@/types/canvas";
 
 type CanvasConfigComposerProps = {
     nodeId: string;
@@ -33,6 +34,10 @@ type CanvasConfigComposerProps = {
     referenceOrder?: string[];
     onReferenceRolesChange?: (roles: Record<string, ReferenceRole>) => void;
     onReferenceOrderChange?: (order: string[]) => void;
+    /** 配置节点当前生成模式（参考条未用置灰判定）；缺省时参考条不做模式排除。 */
+    mode?: CanvasGenerationMode;
+    /** 双击参考条目定位源节点。 */
+    onFocusNode?: (nodeId: string) => void;
 };
 
 type Token =
@@ -43,9 +48,10 @@ type MentionState = {
     query: string;
 };
 
-export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
+// @ 引用正则的唯一定义在 lib/canvas/reference-usage（生成侧与未用判定共用同一份），这里只转发保持旧入口。
+export { CONFIG_REFERENCE_PATTERN };
 
-export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, directorSelections, onDirectorSelectionsChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, directorSelections, onDirectorSelectionsChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange, mode, onFocusNode }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
@@ -155,7 +161,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                 </div>
                 <Button size="small" type="text" className="!h-7 !w-7 !min-w-7 !p-0" icon={<X className="size-3.5" />} onClick={onClose} />
             </div>
-            <CanvasNodeReferenceBar nodeId={nodeId} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} annotation={referenceAnnotation} />
+            <CanvasNodeReferenceBar nodeId={nodeId} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} annotation={referenceAnnotation} mode={mode} mentionText={value} onFocusNode={onFocusNode} />
             <div className="relative rounded-xl">
                 {!value.trim() ? <div className="pointer-events-none absolute left-3 top-2 text-sm leading-7" style={{ color: theme.node.placeholder }}>{t("canvas.composer.placeholder")}</div> : null}
                 <div

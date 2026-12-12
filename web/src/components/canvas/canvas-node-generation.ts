@@ -8,6 +8,7 @@ import { getGenerationResourceNodes, getGroupResourceNodes } from "@/lib/canvas/
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { buildDirectorPrompt, buildDirectorStyleLabel, sanitizeDirectorSelections } from "@/lib/canvas/director-presets";
 import { buildReferenceRoleManifest, orderReferenceItems, sanitizeReferenceOrder, sanitizeReferenceRoles } from "@/lib/canvas/reference-roles";
+import { CONFIG_REFERENCE_PATTERN } from "@/lib/canvas/reference-usage";
 
 export type NodeGenerationContext = {
     prompt: string;
@@ -78,18 +79,22 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
 }
 
 // 参考图角色标注的唯一消费点：与导演后缀同口径，只认配置节点自身 metadata 的结构化字段，定稿时才生效。
-// honorOrder=true（标准路径）按 referenceOrder 重排参考图；false（@ 路径）顺序以提及为准、不重排。
-// 角色清单按重排后的最终顺序编号拼到提示词末尾（导演后缀再拼在其后）；无任何标注且顺序无变化时原样返回，
+// honorOrder=true（标准路径）按 referenceOrder 重排参考图片/视频/音频（同一份顺序列表，各类内按其相对序；
+// 文本不纳入重排）；false（@ 路径）顺序以提及为准、不重排。角色清单只针对图片，按重排后的最终顺序编号
+// 拼到提示词末尾（导演后缀再拼在其后）；无任何标注且顺序无变化时原样返回，
 // 保证未标注节点的上下文与未引入本功能时逐字节一致。
 function applyReferenceAnnotation(context: NodeGenerationContext, sourceNode: CanvasNodeData | undefined, nodes: CanvasNodeData[], honorOrder: boolean): NodeGenerationContext {
-    if (sourceNode?.type !== CanvasNodeType.Config || !context.referenceImages.length) return context;
+    if (sourceNode?.type !== CanvasNodeType.Config) return context;
+    if (!context.referenceImages.length && !context.referenceVideos.length && !context.referenceAudios.length) return context;
     const validIds = new Set(nodes.map((node) => node.id));
     const roles = sanitizeReferenceRoles(sourceNode.metadata?.referenceRoles, validIds);
     const order = sanitizeReferenceOrder(sourceNode.metadata?.referenceOrder, validIds);
-    const referenceImages = honorOrder ? orderReferenceItems(context.referenceImages, order) : context.referenceImages;
+    const referenceImages = honorOrder && context.referenceImages.length ? orderReferenceItems(context.referenceImages, order) : context.referenceImages;
+    const referenceVideos = honorOrder && context.referenceVideos.length ? orderReferenceItems(context.referenceVideos, order) : context.referenceVideos;
+    const referenceAudios = honorOrder && context.referenceAudios.length ? orderReferenceItems(context.referenceAudios, order) : context.referenceAudios;
     const manifest = buildReferenceRoleManifest(referenceImages, roles, i18n.language?.startsWith("en") ? "en" : "zh");
-    if (!manifest && referenceImages === context.referenceImages) return context;
-    return { ...context, referenceImages, prompt: manifest ? (context.prompt ? `${context.prompt}\n\n${manifest}` : manifest) : context.prompt };
+    if (!manifest && referenceImages === context.referenceImages && referenceVideos === context.referenceVideos && referenceAudios === context.referenceAudios) return context;
+    return { ...context, referenceImages, referenceVideos, referenceAudios, prompt: manifest ? (context.prompt ? `${context.prompt}\n\n${manifest}` : manifest) : context.prompt };
 }
 
 // 导演后缀的唯一拼装点：纯文本路径与 composer/@ 路径定稿后都汇合到这里，只拼一次。
@@ -122,7 +127,7 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     let lastIndex = 0;
     let nextPrompt = "";
 
-    for (const match of prompt.matchAll(/@\[node:([^\]]+)\]/g)) {
+    for (const match of prompt.matchAll(CONFIG_REFERENCE_PATTERN)) {
         if (match.index === undefined) continue;
         hasToken = true;
         nextPrompt += prompt.slice(lastIndex, match.index);

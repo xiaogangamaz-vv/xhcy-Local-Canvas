@@ -69,6 +69,12 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
             const metadata = node.metadata;
             const content = metadata?.content;
             if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && metadata?.storageKey) return { ...node, metadata: { ...metadata, content: await resolveMediaUrl(metadata.storageKey, content) } };
+            // 角色卡锁定图走图片存储（uploadImage/imageMetadata）：重载后旧 blob URL 必死，必须与图片同口径 resolveImageUrl 换新，
+            // 否则正常角色卡也会破图、并被源缺失提示误报。无 storageKey（外链/dataURL）时 resolveImageUrl 原样返回 fallback。
+            if (node.type === CanvasNodeType.Character && metadata?.storageKey) {
+                void ensureImagePreview(metadata.storageKey);
+                return { ...node, metadata: { ...metadata, content: await resolveImageUrl(metadata.storageKey, content) } };
+            }
             if (node.type !== CanvasNodeType.Image || !metadata || !content) return node;
             const images = await Promise.all(
                 (metadata.images || []).map(async (image) => {

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import { App } from "antd";
 import { AudioLines, ChevronUp, Crosshair, FileText, Image as ImageIcon, ListTodo, LoaderCircle, RotateCcw, Trash2, TriangleAlert, Video as VideoIcon, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { cancelDubbingTask } from "@/lib/canvas/dubbing";
 import { getGenerationControls } from "@/lib/canvas/generation-controls";
+import { generationStopCopyKeys } from "@/lib/canvas/generation-stop-copy";
 import { mergeGenerationHistory, readWorkbenchHistoryEntries, type UnifiedGenerationHistoryEntry, type WorkbenchHistoryEntry } from "@/lib/canvas/generation-history";
 import { cancelQueuedGeneration, getGenerationQueuePosition } from "@/lib/canvas/generation-scheduler";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -180,6 +182,7 @@ export function GenerationTaskPanel({ onFocusNode, open, onClose }: GenerationTa
 
 function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }: { task: GenerationTaskRecord; now: number; controls: GenerationControls | null; onFocusNode?: (nodeId: string) => void; theme: CanvasTheme; first: boolean; projectName?: string }) {
     const { t } = useTranslation();
+    const { modal } = App.useApp();
     const KindIcon = KIND_ICONS[task.kind];
     const title = task.promptSummary || task.model || t(`canvas.nodeTypes.${task.kind}`);
     const isActive = task.status === "queued" || task.status === "running";
@@ -222,8 +225,8 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                         {projectName ? ` · ${projectName}` : null}
                     </div>
                 )}
-                {task.status === "failed" && task.error ? (
-                    <div className="mt-0.5 truncate text-[11px] leading-4" style={{ color: theme.error.strong }} title={task.error}>
+                {(task.status === "failed" || task.status === "cancelled") && task.error ? (
+                    <div className="mt-0.5 truncate text-[11px] leading-4" style={{ color: task.status === "failed" ? theme.error.strong : theme.node.muted }} title={task.error}>
                         {task.error}
                     </div>
                 ) : null}
@@ -241,13 +244,31 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                         className={actionButtonClass}
                         style={{ color: theme.toolbar.item }}
                         onClick={() => {
-                            if (task.source === "dubbing") {
-                                // 配音取消：排队中先由调度器结清排队记录，运行中再转发到对话框的 AbortController。
-                                cancelQueuedGeneration(task.id);
-                                cancelDubbingTask(task.id);
-                            } else {
-                                controls?.cancel(task.id);
+                            const cancelTask = () => {
+                                if (task.source === "dubbing") {
+                                    // 配音取消：排队中先由调度器结清排队记录，运行中再转发到对话框的 AbortController。
+                                    cancelQueuedGeneration(task.id);
+                                    cancelDubbingTask(task.id);
+                                } else {
+                                    controls?.cancel(task.id);
+                                }
+                            };
+                            // Queued tasks never submitted anything: cancel immediately in one
+                            // click. Running tasks get the same stop confirmation (and the same
+                            // consequence copy) as the node panel stop button.
+                            if (task.status !== "running") {
+                                cancelTask();
+                                return;
                             }
+                            const keys = generationStopCopyKeys({ phase: "running", kind: task.kind });
+                            modal.confirm({
+                                title: t(keys.title),
+                                content: t(keys.description),
+                                okText: t(keys.ok),
+                                cancelText: t(keys.cancel),
+                                okButtonProps: { danger: true },
+                                onOk: cancelTask,
+                            });
                         }}
                         aria-label={t("canvas.generationTask.cancel")}
                     >

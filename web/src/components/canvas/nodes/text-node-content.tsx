@@ -132,9 +132,16 @@ function TextSlotStatus({ text }: { text: CanvasNodeText }) {
     const { t } = useTranslation();
     const failed = text.status === "error";
     const loading = text.status === "loading";
+    // 与图片槽位同口径：保留槽面，长错误 overflow-y-auto + pre-wrap/break-words + select-text 可滚动看全。
+    if (failed)
+        return (
+            <div className="thin-scrollbar flex h-full w-full overflow-y-auto px-6 py-4" style={{ background: theme.node.fill, color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
+                <span className="m-auto select-text whitespace-pre-wrap break-words text-center text-xs leading-5">{text.errorDetails || t("canvas.node.failed")}</span>
+            </div>
+        );
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
-            {failed ? <span className="text-xs leading-5">{text.errorDetails || t("canvas.node.failed")}</span> : loading ? <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} /> : <span className="text-xs">{t("apiErrors.noContent")}</span>}
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: theme.node.activeStroke }}>
+            {loading ? <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} /> : <span className="text-xs">{t("apiErrors.noContent")}</span>}
             {loading ? <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span> : null}
         </div>
     );

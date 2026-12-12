@@ -101,3 +101,48 @@ expect(context.prompt).toBe("按参考图改");
 expect(context.prompt).not.toContain(manifestHeader);
 });
 });
+
+describe("buildNodeGenerationContext · 参考视频/音频顺序", () => {
+const videoNode = (id: string) => node({ id, type: CanvasNodeType.Video, metadata: { content: `https://example.com/${id}.mp4`, mimeType: "video/mp4"}});
+const audioNode = (id: string) => node({ id, type: CanvasNodeType.Audio, metadata: { content: `https://example.com/${id}.mp3`, mimeType: "audio/mpeg"}});
+const mediaNodes = [videoNode("vid-a"), videoNode("vid-b"), audioNode("aud-a"), audioNode("aud-b")];
+const mediaConnections: CanvasConnection[] = mediaNodes.map((item, index) => ({ id: `mc${index}`, fromNodeId: item.id, toNodeId: "cfg-1"}));
+
+test("同一份 referenceOrder 对视频/音频同样生效（各类内按相对序），无图片时也重排", () => {
+const config = configNode({ prompt: "生成视频", referenceOrder: ["aud-b", "vid-b", "aud-a", "vid-a"]});
+const context = buildNodeGenerationContext("cfg-1", [config, ...mediaNodes], mediaConnections, "生成视频");
+expect(context.referenceVideos.map((video) => video.id)).toEqual(["vid-b", "vid-a"]);
+expect(context.referenceAudios.map((audio) => audio.id)).toEqual(["aud-b", "aud-a"]);
+expect(context.prompt).toBe("生成视频");
+});
+
+test("无标注时视频/音频保持连线序，上下文逐字节不变", () => {
+const bare = buildNodeGenerationContext("cfg-1", [configNode({ prompt: "生成视频"}), ...mediaNodes], mediaConnections, "生成视频");
+const empty = buildNodeGenerationContext("cfg-1", [configNode({ prompt: "生成视频", referenceRoles: {}, referenceOrder: []}), ...mediaNodes], mediaConnections, "生成视频");
+expect(bare.referenceVideos.map((video) => video.id)).toEqual(["vid-a", "vid-b"]);
+expect(bare.referenceAudios.map((audio) => audio.id)).toEqual(["aud-a", "aud-b"]);
+expect(empty.referenceVideos.map((video) => video.id)).toEqual(bare.referenceVideos.map((video) => video.id));
+expect(empty.referenceAudios.map((audio) => audio.id)).toEqual(bare.referenceAudios.map((audio) => audio.id));
+expect(empty.prompt).toBe(bare.prompt);
+});
+
+test("图片/视频/音频混合时同一顺序列表各类独立重排，文本不纳入", () => {
+const textNode = node({ id: "txt-1", type: CanvasNodeType.Text, metadata: { content: "旁白文本"}});
+const mixed = [imgA, mediaNodes[0], textNode, imgB, mediaNodes[1]];
+const mixedConnections: CanvasConnection[] = mixed.map((item, index) => ({ id: `xc${index}`, fromNodeId: item.id, toNodeId: "cfg-1"}));
+const config = configNode({ prompt: "生成视频", referenceOrder: ["txt-1", "vid-b", "img-b", "vid-a", "img-a"]});
+const context = buildNodeGenerationContext("cfg-1", [config, ...mixed], mixedConnections, "生成视频");
+expect(context.referenceImages.map((image) => image.id)).toEqual(["img-b", "img-a"]);
+expect(context.referenceVideos.map((video) => video.id)).toEqual(["vid-b", "vid-a"]);
+expect(context.textCount).toBe(1);
+expect(context.prompt).toContain("旁白文本");
+});
+
+test("@ 路径视频/音频顺序以提及为准，不按 referenceOrder 重排", () => {
+const prompt = "@[node:vid-a] 先 @[node:vid-b] 后";
+const config = configNode({ composerContent: prompt, prompt, referenceOrder: ["vid-b", "vid-a"]});
+const context = buildNodeGenerationContext("cfg-1", [config, ...mediaNodes], mediaConnections, prompt);
+expect(context.referenceVideos.map((video) => video.id)).toEqual(["vid-a", "vid-b"]);
+expect(context.referenceAudios).toEqual([]);
+});
+});

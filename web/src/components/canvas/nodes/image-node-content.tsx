@@ -49,17 +49,24 @@ function LoadableImage({ src, storageKey, alt, className, onDragStart }: { src?:
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const [failed, setFailed] = useState(false);
+    // 重试时本地 blob 取不到 = 源文件缺失（定性文案），区别于一般加载失败；文案为 i18n 静态串，不拼 storageKey/URL。
+    const [sourceMissing, setSourceMissing] = useState(false);
     const [retrySource, setRetrySource] = useState<string>();
     const [attempt, setAttempt] = useState(0);
     useEffect(() => {
         setFailed(false);
+        setSourceMissing(false);
         setRetrySource(undefined);
         setAttempt(0);
     }, [src, storageKey]);
     const retry = useCallback(async () => {
         if (imageRetryPlan(storageKey) === "blob") {
             const blob = await getImageBlob(storageKey!).catch(() => null);
-            if (blob) setRetrySource(URL.createObjectURL(blob));
+            if (!blob) {
+                setSourceMissing(true);
+                return;
+            }
+            setRetrySource(URL.createObjectURL(blob));
         }
         setAttempt((value) => value + 1);
         setFailed(false);
@@ -68,7 +75,7 @@ function LoadableImage({ src, storageKey, alt, className, onDragStart }: { src?:
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: theme.node.text }}>
                 <ImageOff className="size-7 opacity-35" />
-                <span className="text-xs leading-5">{t("canvas.node.imageLoadFailed")}</span>
+                <span className="text-xs leading-5">{t(sourceMissing ? "canvas.node.mediaSourceMissing" : "canvas.node.imageLoadFailed")}</span>
                 <button type="button" className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => (event.stopPropagation(), void retry())}>
                     <RefreshCw className="size-3.5" />
                     {t("canvas.node.retry")}
@@ -273,10 +280,18 @@ function ImageSlotStatus({ image }: { image?: CanvasNodeImage }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const failed = image?.status === "error";
+    // 槽位失败保留槽面（展开卡内的局部失败，区别于节点级 NodeErrorBar），但长错误必须可滚动看全：
+    // overflow-y-auto + pre-wrap/break-words + select-text，内层 m-auto 保证短文案仍居中、长文案不裁顶。
+    if (failed)
+        return (
+            <div className="thin-scrollbar flex h-full w-full overflow-y-auto px-6 py-4" style={{ background: theme.node.fill, color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
+                <span className="m-auto select-text whitespace-pre-wrap break-words text-center text-xs leading-5">{image.errorDetails || t("canvas.node.failed")}</span>
+            </div>
+        );
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
-            {failed ? <span className="text-xs leading-5">{image.errorDetails || t("canvas.node.failed")}</span> : <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />}
-            {!failed ? <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span> : null}
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: theme.node.activeStroke }}>
+            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+            <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span>
         </div>
     );
 }

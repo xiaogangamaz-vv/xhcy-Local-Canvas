@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Lock, Puzzle, RefreshCw, Star, X } from "lucide-react";
+import { Lock, Puzzle, RefreshCw, Star, TriangleAlert, X } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
@@ -157,7 +157,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     // LOD（N4）：降档时骨架直接渲染轻量面，不挂完整内容渲染器与媒体元素。正在交互或被关注的节点豁免降档：
     // 选中、连线关联、焦点关联、生成中（与既有「这些节点永远完整」的口径一致），以及悬停、面板打开、
     // 标题/内容编辑中、连线落点与参考图选择模式（这些状态下面板与反馈都依赖完整面）。
-    const lodExempt = isSelected || isRelated || isFocusRelated || isConnectionTarget || hovered || isEditingContent || isEditingTitle || showPanel || Boolean(referenceSelectionState) || data.metadata?.status === "loading";
+    const lodExempt = isSelected || isRelated || isFocusRelated || isConnectionTarget || hovered || isEditingContent || isEditingTitle || showPanel || Boolean(referenceSelectionState) || data.metadata?.status === "loading" || data.metadata?.status === "error";
     const effectiveLodTier: CanvasLodTier = lodExempt ? "full" : lodTier;
     const imageBorderColor = isActive ? theme.selection.stroke : isRelated ? theme.node.muted : "transparent";
     const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -549,8 +549,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                     )}
                 </div>
 
-                {/* 图片信息条（N5）：工具栏开关是显式偏好、打开时常显；未打开时缩放 ≥0.5 自动显示、低缩放自动收起。 */}
-                {hasImageContent && (showImageInfo || scale >= IMAGE_INFO_AUTO_SHOW_MIN_ZOOM) ? <ImageInfoBar node={data} /> : null}
+                {/* 图片信息条（N5）：工具栏开关是显式偏好、打开时常显；未打开时缩放 ≥0.5 自动显示、低缩放自动收起。错误底条出现时让位，避免右下角重叠。 */}
+                {hasImageContent && !(data.metadata?.status === "error" && data.metadata?.errorDetails) && (showImageInfo || scale >= IMAGE_INFO_AUTO_SHOW_MIN_ZOOM) ? <ImageInfoBar node={data} /> : null}
 
                 {data.metadata?.locked || data.metadata?.finalized ? (
                     <div className="pointer-events-none absolute right-2 top-2 z-[55] flex items-center gap-1">
@@ -605,6 +605,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                 ) : null}
 
                 {!isGroup && !hasImageContent && !hasVideoContent && !hasAudioContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
+
+                {/* 错误底条在渐变层之后渲染（不被洗淡）、参考选择 overlay 之前（选择模式下让位）。 */}
+                {data.metadata?.status === "error" && data.metadata?.errorDetails ? <NodeErrorBar details={data.metadata.errorDetails} /> : null}
 
                 {referenceSelectionState && (referenceSelectionState !== "available" || hovered) ? (
                     <div className="pointer-events-none absolute inset-0 z-[60] grid place-items-center rounded-[inherit]" style={{ background: `color-mix(in srgb, ${theme.canvas.background} ${referenceSelectionState === "target" ? 78 : referenceSelectionState === "disabled" ? 60 : 34}%, transparent)`, boxShadow: referenceSelectionState === "available" ? `inset 0 0 0 2px ${theme.selection.stroke}` : undefined }}>
@@ -670,11 +673,13 @@ function LoadingContent({ theme }: Pick<NodeContentRendererProps, "theme">) {
     );
 }
 
+// 错误原文统一进骨架层 NodeErrorBar 暗底条（全显形、可滚动、可选中复制）；整面态只留图标+短标签+重试，避免同文案两处。
 function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry">) {
     const { t } = useTranslation();
     return (
-        <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5" style={{ color: theme.error.softText }}>{node.metadata?.errorDetails || t("canvas.node.failed")}</div>
+        <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 pb-10 text-center">
+            <TriangleAlert className="size-7 opacity-60" style={{ color: theme.error.strong }} />
+            <div className="text-xs leading-5" style={{ color: theme.error.softText }}>{t("canvas.node.failed")}</div>
             <button
                 type="button"
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
@@ -741,6 +746,26 @@ function LodPlaceholderFace({ node, theme }: { node: CanvasNodeData; theme: Node
                 </span>
                 <span className="min-w-0 truncate text-[11px] font-medium">{node.title || ""}</span>
             </div>
+        </div>
+    );
+}
+
+// 生成错误暗底条（ComfyReel 小项 #2）：骨架层 overlay，不分节点类型，覆盖 config（绕过整面 error 态）、
+// 批量根与单节点。条件必须 status=error && errorDetails——取消路径槽位 errorDetails=canceledUpstreamNote
+// 但节点 status=idle，只看 errorDetails 会把取消误报为失败。errorDetails 入内存前已由呈现层入口
+// scrubPresentedErrorText 脱敏（services/api/request.ts），此处只渲染、禁止再 scrub 或新造脱敏副本。
+// z-[45]：高于 ImageInfoBar(z-40)，低于 resize(z-50)/徽标(z-55)/参考选择 overlay(z-60)——
+// 参考选择模式下 overlay 盖住底条让位，退出即恢复。长错误 max-h 封顶 + 纵向滚动 + 可选中复制。
+function NodeErrorBar({ details }: { details: string }) {
+    return (
+        <div
+            role="alert"
+            className="thin-scrollbar absolute inset-x-0 bottom-0 z-[45] max-h-[45%] select-text overflow-y-auto whitespace-pre-wrap break-words rounded-b-3xl bg-black/55 px-3 py-2 text-left text-[11px] leading-4 text-white backdrop-blur-sm"
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onWheel={(event) => event.stopPropagation()}
+        >
+            {details}
         </div>
     );
 }
