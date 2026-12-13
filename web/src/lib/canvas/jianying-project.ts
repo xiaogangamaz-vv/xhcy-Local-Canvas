@@ -1,6 +1,8 @@
 import { getMediaBlob, resolveMediaUrl } from "@/services/file-storage";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
+import { nodeMediaSize, resolveSequenceFrame } from "./sequence-frame";
+
 /**
  * 把画布上的一组节点整理成剪映导出用的顺序工程：
  * 视频与图片节点混排成主序列（视频轨，首尾相接），音频节点单独成音频序列（音频轨，从 0 依次排布）。
@@ -247,8 +249,8 @@ function imageSource(node: CanvasNodeData): { storageKey: string; contentUrl: st
     return {
         storageKey: primary?.storageKey || metadata?.storageKey || "",
         contentUrl: primary?.content || metadata?.content || "",
-        width: primary?.naturalWidth || metadata?.naturalWidth || undefined,
-        height: primary?.naturalHeight || metadata?.naturalHeight || undefined,
+        // 尺寸提取与时间线共用 nodeMediaSize，不在此另写一份主图口径。
+        ...nodeMediaSize(node),
     };
 }
 
@@ -317,8 +319,7 @@ export async function buildJianyingProject(
             continue;
         }
         let durationSec = node.metadata?.durationMs ? node.metadata.durationMs / 1000 : undefined;
-        let width = node.metadata?.naturalWidth || undefined;
-        let height = node.metadata?.naturalHeight || undefined;
+        let { width, height } = nodeMediaSize(node);
         if (!durationSec || !width || !height) {
             const { url, revoke } = await probeUrlFor(storageKey, contentUrl);
             const probed = await probeVideoMeta(url);
@@ -344,11 +345,13 @@ export async function buildJianyingProject(
         .map((entry) => ({ nodeId: entry.node.id, text: entry.text }));
     const { subtitles, unalignedCount } = alignSubtitles(clips, textEntries, connections);
 
+    // 工程画幅整对跟随主素材（resolveSequenceFrame 唯一口径），不拼各片段宽高最大值。
+    const frame = resolveSequenceFrame(clips);
     const project: JianyingProject = {
         name: projectName,
         fps: FPS,
-        width: clips.reduce((max, clip) => Math.max(max, clip.width), 0),
-        height: clips.reduce((max, clip) => Math.max(max, clip.height), 0),
+        width: frame.width,
+        height: frame.height,
         durationSec: clips.reduce((sum, clip) => sum + clip.durationSec, 0),
         clips,
         audioClips,

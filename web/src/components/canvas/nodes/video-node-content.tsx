@@ -3,15 +3,22 @@ import { Play, RefreshCw, Video, VideoOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { CanvasTheme } from "@/lib/canvas-theme";
+import { clampRestorePosition, clampVolume, shouldApplyRestoreSeek, shouldSavePlaybackPosition, videoPlaybackFingerprint, type VideoPlaybackEntry } from "@/lib/canvas/video-playback";
 import { requestVideoPoster, videoPosterKey } from "@/lib/canvas/video-poster";
 import { getMediaBlob } from "@/services/file-storage";
 import { getImagePreviewRevision, isVideoPosterFailed, subscribeImagePreviews, videoPosterUrlFor } from "@/services/image-storage";
+import { loadVideoPlayback, saveVideoPlayback } from "@/services/video-playback-storage";
+import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
 import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
 
 export function VideoNodeContent({ node, theme, onRetry }: CanvasNodeContentProps) {
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const hoverPlayEnabled = useCanvasPreferencesStore((state) => state.videoHoverPlay);
     const [playing, setPlaying] = useState(false);
+    // 悬停预览态（偏好开启时）：海报态悬停挂静音播放器预览，移开暂停并回到海报；
+    // 手动播放（playing）后悬停不再干预，移开不暂停，两者不打架。
+    const [hovering, setHovering] = useState(false);
     // 源缺失/加载失败面（ComfyReel 小项 #2）：content 非空但指向死资源时不再只剩黑播放器。
     // failed="missing" 为 getMediaBlob 定性（本地 blob 已不在），"load" 为一般加载失败；文案 i18n 静态串，不拼 storageKey/URL。
     const [failed, setFailed] = useState<"missing" | "load" | null>(null);
@@ -19,24 +26,116 @@ export function VideoNodeContent({ node, theme, onRetry }: CanvasNodeContentProp
     const [attempt, setAttempt] = useState(0);
     // 封面 img 加载失败只隐藏封面、退回播放占位，绝不判源缺失（封面死≠视频源死）。
     const [posterHidden, setPosterHidden] = useState(false);
+    // 播放记录条目晚到时触发一次应用（原生播放器降级态元素先挂载的场景）。
+    const [entryVersion, setEntryVersion] = useState(0);
     const content = node.metadata?.content;
     const storageKey = node.metadata?.storageKey;
     const posterKey = videoPosterKey(node.metadata);
     const posterUrl = videoPosterUrlFor(posterKey);
     const posterFailed = isVideoPosterFailed(posterKey);
+    const fingerprint = videoPlaybackFingerprint(node.metadata);
     const contentRef = useRef(content);
     contentRef.current = content;
+    const nodeIdRef = useRef(node.id);
+    nodeIdRef.current = node.id;
+    const fingerprintRef = useRef(fingerprint);
+    fingerprintRef.current = fingerprint;
+    const videoRef = useRef<HTMLVideoElement>(null);
+    const entryRef = useRef<VideoPlaybackEntry | null>(null);
+    const lastSaveAtRef = useRef(0);
+    const latestPositionRef = useRef(0);
+    const volumeTouchedRef = useRef(false);
+    const modeRef = useRef<"poster" | "hover" | "manual">("poster");
+    const mode = playing ? "manual" : hovering ? "hover" : "poster";
+
+    const persistPlayback = (patch: Partial<Pick<VideoPlaybackEntry, "volume" | "muted" | "position">>) => {
+        const base = entryRef.current ?? { fingerprint: fingerprintRef.current, volume: 1, muted: false, position: 0, updatedAt: 0 };
+        const next: VideoPlaybackEntry = { ...base, ...patch, fingerprint: fingerprintRef.current, updatedAt: Date.now() };
+        entryRef.current = next;
+        saveVideoPlayback(nodeIdRef.current, next);
+    };
+    const savePosition = (position: number, force = false) => {
+        if (!force && !shouldSavePlaybackPosition(lastSaveAtRef.current, Date.now())) return;
+        lastSaveAtRef.current = Date.now();
+        persistPlayback({ position: Math.max(0, position) });
+    };
+    // 把记住的音量/位置应用到元素：换源（指纹不一致）只恢复音量不恢复位置；
+    // 悬停预览的静音由 mode effect 管，这里不碰 muted 以免把预览解除静音。
+    const applyEntryToVideo = (video: HTMLVideoElement) => {
+        const entry = entryRef.current;
+        if (!entry) return;
+        if (!volumeTouchedRef.current) video.volume = clampVolume(entry.volume);
+        if (modeRef.current !== "hover") video.muted = entry.muted;
+        const restore = entry.fingerprint === fingerprintRef.current ? clampRestorePosition(entry.position, video.duration) : 0;
+        if (shouldApplyRestoreSeek(video.currentTime, restore)) video.currentTime = restore;
+        latestPositionRef.current = video.currentTime;
+    };
+
     // 内容换了（重新生成/换源）就回到封面态并清失败态，新封面由下面的抽取 effect 补。
     useEffect(() => {
         setPlaying(false);
+        setHovering(false);
         setFailed(null);
         setRetrySource(undefined);
         setAttempt(0);
         setPosterHidden(false);
+        latestPositionRef.current = 0;
+        volumeTouchedRef.current = false;
+        lastSaveAtRef.current = 0;
     }, [content]);
     useEffect(() => {
         if (content && !posterUrl) requestVideoPoster(node.metadata);
     }, [content, posterUrl, posterKey]);
+    // 读回该节点的播放记录；读取期间用户已产生更新保存时不覆盖（updatedAt 对账）。
+    useEffect(() => {
+        let cancelled = false;
+        void loadVideoPlayback(node.id).then((entry) => {
+            if (cancelled || !entry) return;
+            if (entryRef.current && entryRef.current.updatedAt > entry.updatedAt) return;
+            entryRef.current = entry;
+            setEntryVersion((value) => value + 1);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [node.id]);
+    useEffect(() => {
+        const video = videoRef.current;
+        if (video && video.readyState >= HTMLMediaElement.HAVE_METADATA) applyEntryToVideo(video);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [entryVersion]);
+    // 模式迁移仲裁：进悬停预览静音播放；悬停中点击转手动则解除静音到记住的状态（元素不重挂、位置不断）；
+    // 手动播放中移开鼠标不暂停（mode 仍为 manual，本 effect 不动作）。
+    useEffect(() => {
+        const previous = modeRef.current;
+        modeRef.current = mode;
+        const video = videoRef.current;
+        if (!video || previous === mode) return;
+        if (mode === "hover") {
+            video.muted = true;
+            // 悬停不是用户手势，自动播放可能被浏览器拒绝：静默留在海报/首帧，不弹错打扰。
+            void video.play().catch(() => undefined);
+        } else if (mode === "manual" && previous === "hover") {
+            video.muted = entryRef.current?.muted ?? false;
+            if (!volumeTouchedRef.current && entryRef.current) video.volume = clampVolume(entryRef.current.volume);
+            // 悬停预览的 play() 可能被自动播放策略拒绝而停在首帧：点击转手动是用户手势，补一次播放。
+            void video.play().catch(() => undefined);
+        }
+    }, [mode]);
+    // 偏好中途关闭时立即结束悬停预览。
+    useEffect(() => {
+        if (!hoverPlayEnabled) setHovering(false);
+    }, [hoverPlayEnabled]);
+    // 卸载（切项目/删节点）前把最后位置落盘；没播过或位置没变不写，避免给每个视频节点留垃圾记录。
+    useEffect(
+        () => () => {
+            const position = latestPositionRef.current;
+            if (position > 0 && position !== entryRef.current?.position) persistPlayback({ position });
+        },
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [],
+    );
+
     if (!content)
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
@@ -89,31 +188,80 @@ export function VideoNodeContent({ node, theme, onRetry }: CanvasNodeContentProp
         );
     const source = retrySource || content;
     // 点开后挂真播放器并维持该形态，不再退回封面（避免反复挂载丢播放进度）。
-    if (playing) return <video key={attempt} src={source} controls autoPlay className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom onError={handleSourceError} />;
-    if (posterUrl && !posterHidden)
-        return (
-            <div className="relative h-full w-full overflow-hidden rounded-[18px] bg-black">
-                <img src={posterUrl} alt={node.title} draggable={false} decoding="async" className="pointer-events-none block h-full w-full select-none object-contain" onError={() => setPosterHidden(true)} />
-                <VideoPlayButton theme={theme} label={t("canvas.node.playVideo")} onPlay={() => setPlaying(true)} />
-            </div>
-        );
-    // 跨源无 CORS 等拿不到封面的来源：降级为原生播放器（metadata 预加载），行为与改造前一致。
+    // 跨源无 CORS 等拿不到封面的来源降级为原生播放器（metadata 预加载），行为与改造前一致；
     // 注意 posterFailed≠源缺失（跨源无 CORS 也会 posterFailed 但能播），不拿它当失败判据；真死源由 video onError 显形。
-    if (posterFailed) return <video key={attempt} src={source} controls preload="metadata" className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom onError={handleSourceError} />;
-    // 封面还在抽取：先给可点的播放占位，点了直接进播放器，不必等封面。
+    // 悬停预览与手动播放共用同一 video 元素，悬停中点击转手动不断位置。
+    const showVideo = playing || hovering || posterFailed;
     return (
-        <div className="relative h-full w-full overflow-hidden rounded-[18px] bg-black">
-            <VideoPlayButton theme={theme} label={t("canvas.node.playVideo")} onPlay={() => setPlaying(true)} />
+        <div
+            className="relative h-full w-full overflow-hidden rounded-[18px] bg-black"
+            onMouseEnter={(event) => {
+                // 拖拽中（按键按下）掠过不触发预览；原生播放器降级态不做悬停仲裁，避免与手动暂停打架。
+                if (hoverPlayEnabled && !playing && !posterFailed && !event.buttons) setHovering(true);
+            }}
+            onMouseLeave={() => {
+                if (!hovering) return;
+                const video = videoRef.current;
+                if (video && !playing) savePosition(video.ended ? 0 : video.currentTime, true);
+                setHovering(false);
+            }}
+        >
+            {showVideo ? (
+                <video
+                    key={attempt}
+                    ref={videoRef}
+                    src={source}
+                    controls={playing || posterFailed}
+                    autoPlay={playing}
+                    preload={posterFailed && !playing ? "metadata" : undefined}
+                    className="h-full w-full rounded-[18px] bg-black object-contain"
+                    data-canvas-video={node.id}
+                    data-canvas-no-zoom
+                    onError={handleSourceError}
+                    onLoadedMetadata={(event) => applyEntryToVideo(event.currentTarget)}
+                    onTimeUpdate={(event) => {
+                        latestPositionRef.current = event.currentTarget.currentTime;
+                        savePosition(event.currentTarget.currentTime);
+                    }}
+                    onPause={(event) => {
+                        // ended 后紧跟 pause：播完的位置清零由 onEnded 管，这里不把结尾位置写回去。
+                        if (!event.currentTarget.ended) savePosition(event.currentTarget.currentTime, true);
+                    }}
+                    onEnded={() => {
+                        latestPositionRef.current = 0;
+                        savePosition(0, true);
+                    }}
+                    onSeeked={(event) => {
+                        latestPositionRef.current = event.currentTarget.currentTime;
+                        savePosition(event.currentTarget.currentTime, true);
+                    }}
+                    onVolumeChange={(event) => {
+                        // 只记手动播放时的音量/静音：悬停预览的程序化静音、恢复应用的程序化赋值都不入账
+                        // （程序化赋值与条目值相等，按差值判定天然过滤）。
+                        if (hovering && !playing) return;
+                        const video = event.currentTarget;
+                        const entry = entryRef.current;
+                        if (entry && entry.volume === video.volume && entry.muted === video.muted) return;
+                        volumeTouchedRef.current = true;
+                        persistPlayback({ volume: clampVolume(video.volume), muted: video.muted });
+                    }}
+                />
+            ) : posterUrl && !posterHidden ? (
+                <img src={posterUrl} alt={node.title} draggable={false} decoding="async" className="pointer-events-none block h-full w-full select-none object-contain" onError={() => setPosterHidden(true)} />
+            ) : null}
+            {!playing && !posterFailed ? <VideoPlayButton theme={theme} label={t("canvas.node.playVideo")} showIcon={!hovering} onPlay={() => setPlaying(true)} /> : null}
         </div>
     );
 }
 
-function VideoPlayButton({ theme, label, onPlay }: { theme: CanvasTheme; label: string; onPlay: () => void }) {
+function VideoPlayButton({ theme, label, showIcon, onPlay }: { theme: CanvasTheme; label: string; showIcon: boolean; onPlay: () => void }) {
     return (
-        <button type="button" aria-label={label} title={label} data-canvas-no-zoom className="absolute inset-0 z-10 grid w-full place-items-center" onClick={(event) => (event.stopPropagation(), onPlay())}>
-            <span className="grid size-14 place-items-center rounded-full border shadow-[0_6px_18px_rgba(15,23,42,.25)] backdrop-blur-md transition hover:scale-105" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}>
-                <Play className="ml-0.5 size-6" fill="currentColor" />
-            </span>
+        <button type="button" aria-label={label} title={label} data-canvas-no-zoom className="absolute inset-0 z-10 grid w-full cursor-pointer place-items-center" onClick={(event) => (event.stopPropagation(), onPlay())}>
+            {showIcon ? (
+                <span className="grid size-14 place-items-center rounded-full border shadow-[0_6px_18px_rgba(15,23,42,.25)] backdrop-blur-md transition hover:scale-105" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}>
+                    <Play className="ml-0.5 size-6" fill="currentColor" />
+                </span>
+            ) : null}
         </button>
     );
 }

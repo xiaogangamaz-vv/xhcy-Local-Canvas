@@ -9,7 +9,9 @@ import { requestEdit } from "@/services/api/image";
 import { scrubPresentedErrorText } from "@/services/api/request";
 import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { ensureImagePreview, uploadImage } from "@/services/image-storage";
-import { uploadMediaFile } from "@/services/file-storage";
+import { getMediaBlob, uploadMediaFile } from "@/services/file-storage";
+import { loadVideoPlayback } from "@/services/video-playback-storage";
+import { playbackPositionForCapture, videoPlaybackFingerprint } from "@/lib/canvas/video-playback";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
@@ -2011,10 +2013,24 @@ function InfiniteCanvasPage() {
         async (nodeId: string, position: VideoFramePosition) => {
             setContextMenu(null);
             const node = nodesRef.current.find((item) => item.id === nodeId);
-            const video = Array.from(containerRef.current!.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]")).find((item) => item.dataset.canvasVideo === nodeId);
-            if (node?.type !== CanvasNodeType.Video || !node.metadata?.content || !video) return message.error(t("canvas.videoFrames.failed"));
+            if (node?.type !== CanvasNodeType.Video || !node.metadata?.content) return message.error(t("canvas.videoFrames.failed"));
+            // 海报态没有挂载的 video 元素（旧实现因此在海报态截帧必失败）：当前帧位置优先取
+            // 已挂载播放器的 currentTime，否则取该节点记住的播放位置，再否则 0。
+            const video = Array.from(containerRef.current?.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]") ?? []).find((item) => item.dataset.canvasVideo === nodeId);
+            const currentTime = video ? video.currentTime : playbackPositionForCapture(await loadVideoPlayback(nodeId), videoPlaybackFingerprint(node.metadata));
+            // 本地媒体先从 media 库取 Blob 生成临时对象 URL 再截帧，避免节点 content 里的
+            // 对象 URL 已被回收（与封面抽取 requestVideoPoster 同口径）；临时 URL 用完即回收。
+            let source = node.metadata.content;
+            let revokeSource: string | undefined;
+            if (node.metadata.storageKey) {
+                const blob = await getMediaBlob(node.metadata.storageKey).catch(() => null);
+                if (blob) {
+                    source = URL.createObjectURL(blob);
+                    revokeSource = source;
+                }
+            }
             try {
-                const image = await uploadImage(await captureVideoFrame(node.metadata.content, position, video.currentTime));
+                const image = await uploadImage(await captureVideoFrame(source, position, currentTime));
                 const size = fitNodeSize(image.width, image.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const id = nanoid();
                 const x = node.position.x + node.width + 96;
@@ -2034,8 +2050,11 @@ function InfiniteCanvasPage() {
                 setSelectedConnectionId(null);
                 setDialogNodeId(id);
                 message.success(t("canvas.videoFrames.captured"));
-            } catch {
-                message.error(t("canvas.videoFrames.failed"));
+            } catch (error) {
+                // 失败带原文显形（跨域污染/源站无 CORS/超时/无帧各有原文），不静默吞成一句重试。
+                message.error(`${t("canvas.videoFrames.failed")}：${error instanceof Error ? error.message : String(error)}`);
+            } finally {
+                if (revokeSource) URL.revokeObjectURL(revokeSource);
             }
         },
         [message, t],
@@ -3329,6 +3348,7 @@ function InfiniteCanvasPage() {
                     onUpload={(node) => handleUploadRequest(node.id)}
                     onDownload={downloadNodeImage}
                     onCopyImage={copyNodeImage}
+                    onCaptureFrame={(node) => void captureVideoNodeFrame(node.id, "current")}
                     onSaveAsset={(node) => void saveNodeAsset(node)}
                     onMaskEdit={(node) => {
                         setMaskEditPurpose("edit");

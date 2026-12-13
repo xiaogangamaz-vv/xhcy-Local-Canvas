@@ -7,6 +7,7 @@ import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type Ca
 import { getNodePluginId, listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
 import { getNodeSpec } from "@/constant/canvas";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import { useTranslation } from "react-i18next";
 
@@ -75,6 +76,9 @@ export function CanvasToolbar({
     const rootRef = useRef<HTMLDivElement>(null);
     const colorTheme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
+    // 悬停播放是用户级观看偏好（跨项目），直接读偏好 store，不经项目状态透传。
+    const videoHoverPlay = useCanvasPreferencesStore((state) => state.videoHoverPlay);
+    const setVideoHoverPlay = useCanvasPreferencesStore((state) => state.setVideoHoverPlay);
     const theme = canvasThemes[colorTheme];
     const [hovered, setHovered] = useState<string | null>(null);
     const [tipX, setTipX] = useState(0);
@@ -362,6 +366,13 @@ export function CanvasToolbar({
                             {t("canvas.toolbar.nodeTitles")}
                         </span>
                         <Switch size="small" checked={showNodeTitles} onChange={onShowNodeTitlesChange} />
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-3 rounded-lg px-1.5 py-1">
+                        <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium opacity-65">
+                            <Video className="size-3.5" />
+                            {t("canvas.toolbar.videoHoverPlay")}
+                        </span>
+                        <Switch size="small" checked={videoHoverPlay} onChange={setVideoHoverPlay} />
                     </div>
                 </div>
             ) : null}

@@ -3,6 +3,7 @@ import { saveAs } from "file-saver";
 import { createZip } from "@/lib/zip";
 import { getMediaBlob } from "@/services/file-storage";
 import { layoutSequence, type JianyingClip, type JianyingProject } from "./jianying-project";
+import { resolveSequenceFrame } from "./sequence-frame";
 
 /**
  * 剪映草稿写出器：把顺序工程（jianying-project.ts）写成剪映草稿包
@@ -212,7 +213,8 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
         new_version: DRAFT_NEW_VERSION,
         source: "default",
         color_space: 0,
-        canvas_config: { width: project.width, height: project.height, ratio: "original" },
+        // 画幅按现存主序列片段现算（唯一口径），不信任调用方传入的 project.width/height 是否已过期。
+        canvas_config: { ...resolveSequenceFrame(project.clips), ratio: "original" },
         platform: DRAFT_PLATFORM,
         last_modified_platform: DRAFT_PLATFORM,
         config: { maintrack_adsorb: true, video_mute: false, subtitle_sync: true, lyrics_sync: true, material_save_mode: 0, attachment_info: [] },
@@ -411,12 +413,13 @@ export async function exportJianyingDraftZip(project: JianyingProject, fileName:
 
     const keptClips = keptMain.map((item) => item.clip);
     const keptAudioClips = keptAudio.map((item) => item.clip);
+    const frame = resolveSequenceFrame(keptClips);
     const rebuilt: JianyingProject = {
         ...project,
         clips: keptClips,
         audioClips: keptAudioClips,
-        width: keptClips.reduce((max, clip) => Math.max(max, clip.width), 0),
-        height: keptClips.reduce((max, clip) => Math.max(max, clip.height), 0),
+        width: frame.width,
+        height: frame.height,
         durationSec: keptClips.reduce((sum, clip) => sum + clip.durationSec, 0),
     };
     const keptAll = [...keptMain, ...keptAudio];

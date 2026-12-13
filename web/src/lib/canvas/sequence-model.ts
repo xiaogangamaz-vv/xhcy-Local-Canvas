@@ -9,6 +9,7 @@
  * 组装器与编辑写入函数都是纯函数。
  */
 
+import { nodeMediaSize, resolveSequenceFrame, type SequenceFrame } from "./sequence-frame";
 import { findStoryboardMirrorNodes, type StoryboardShotMirror } from "./storyboard-mirror";
 import { buildStoryboardBoard, type StoryboardCardThumbnail } from "./storyboard-view-model";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
@@ -101,6 +102,12 @@ export type FilmSequence = {
     enabledShots: number;
     /** 有产物引用但节点已删的镜头数。 */
     missingProductShots: number;
+    /**
+     * 成片画幅：启用镜头产物素材按 resolveSequenceFrame 同一口径定（与剪映/Premiere 导出一致），
+     * 停用镜头不计（与 totalDurationSec 只累计启用镜头同口径）。
+     * 无启用镜头或产物尺寸都未知时为 { width: 0, height: 0 }，面板如实显示未知，不假定横屏。
+     */
+    frame: SequenceFrame;
 };
 
 /** 镜头稳定键：与故事板卡片 key 同口径（id 优先，无 id 时镜号+序号兜底）。 */
@@ -223,6 +230,7 @@ export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: S
     }
 
     const disabled = new Set(cleanEdits?.disabledShotKeys || []);
+    const productSizes: ({ width?: number; height?: number } | undefined)[] = [];
     let cursor = 0;
     const shots: SequenceShotClip[] = ordered.map(({ shot, card, key }) => {
         const videoNode = shot.videoNodeId ? nodesById.get(shot.videoNodeId) : undefined;
@@ -266,6 +274,7 @@ export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: S
             speaker: shot.speaker,
         };
         cursor += durationSec;
+        productSizes.push(productNode ? nodeMediaSize(productNode) : undefined);
         return clip;
     });
 
@@ -293,5 +302,6 @@ export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: S
         axisDurationSec: round3(cursor),
         enabledShots: enabledShots.length,
         missingProductShots: shots.filter((shot) => shot.productMissing).length,
+        frame: resolveSequenceFrame(shots.flatMap((shot, index) => (shot.enabled ? [productSizes[index]] : []))),
     };
 }

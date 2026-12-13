@@ -3,6 +3,7 @@ import { saveAs } from "file-saver";
 import { createZip } from "@/lib/zip";
 import { getMediaBlob } from "@/services/file-storage";
 import { layoutSequence, type JianyingClip, type JianyingProject, type SequenceSegment } from "./jianying-project";
+import { resolveSequenceFrame } from "./sequence-frame";
 
 /**
  * Premiere 工程写出器：把与剪映导出同源的顺序工程（jianying-project.ts）写成
@@ -143,6 +144,8 @@ export function buildPremiereXml(project: JianyingProject, resourcePaths: string
         } else missingTitles.push(clip.title);
     });
     const kept: JianyingProject = { ...project, clips: keptMain, audioClips: keptAudio, subtitles: project.subtitles };
+    // 序列画幅按剔除缺失后的现存片段现算（唯一口径），不沿用可能已过期的 project.width/height。
+    const frame = resolveSequenceFrame(keptMain);
     const layout = layoutSequence(kept);
 
     const files = new Map<string, MediaFile>();
@@ -198,7 +201,7 @@ export function buildPremiereXml(project: JianyingProject, resourcePaths: string
         "        <media>",
         "          <video>",
         "            <format>",
-        ...videoFormatLines(project.width, project.height, fps, "              "),
+        ...videoFormatLines(frame.width, frame.height, fps, "              "),
         "            </format>",
         ...(videoTrack.length ? trackLines(videoTrack) : []),
         "          </video>",
@@ -338,12 +341,13 @@ export async function exportPremierePackageZip(project: JianyingProject, fileNam
     }
 
     const keptClips = keptMain.map((item) => item.clip);
+    const frame = resolveSequenceFrame(keptClips);
     const rebuilt: JianyingProject = {
         ...project,
         clips: keptClips,
         audioClips: keptAudio.map((item) => item.clip),
-        width: keptClips.reduce((max, clip) => Math.max(max, clip.width), 0),
-        height: keptClips.reduce((max, clip) => Math.max(max, clip.height), 0),
+        width: frame.width,
+        height: frame.height,
         durationSec: keptClips.reduce((sum, clip) => sum + clip.durationSec, 0),
     };
     const keptAll = [...keptMain, ...keptAudio];

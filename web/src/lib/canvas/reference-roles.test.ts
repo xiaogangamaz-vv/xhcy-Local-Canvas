@@ -81,6 +81,15 @@ const manifest = buildReferenceRoleManifest([{ id: "a"}, { id: "b"}], { b: "char
 expect(manifest).toBe(["[Reference image roles]", "Image 1 = No role assigned", `Image 2 = ${REFERENCE_ROLE_INFO.character.name.en}: ${REFERENCE_ROLE_INFO.character.constraint.en}`].join("\n"));
 });
 
+test("人物约束含多视图设定表纪律（#11a）：只取外观、不复制版式，中英同口径且进清单", () => {
+expect(REFERENCE_ROLE_INFO.character.constraint.zh).toContain("表情表/三视图等多视图设定表");
+expect(REFERENCE_ROLE_INFO.character.constraint.zh).toContain("只取外观，不复制其版式");
+expect(REFERENCE_ROLE_INFO.character.constraint.en).toContain("multi-view sheet");
+expect(REFERENCE_ROLE_INFO.character.constraint.en).toContain("do not copy its layout");
+const manifest = buildReferenceRoleManifest([{ id: "a"}], { a: "character"}, "zh");
+expect(manifest).toContain("只取外观，不复制其版式");
+});
+
 test("五种角色的约束句互不相同且都非空", () => {
 const constraints = Object.values(REFERENCE_ROLE_INFO).map((info) => info.constraint.zh);
 expect(new Set(constraints).size).toBe(5);

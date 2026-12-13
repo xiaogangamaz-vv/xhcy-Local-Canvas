@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import { localForageStorage } from "@/lib/localforage-storage";
 import { cleanupUnusedImages, ensureImagePreview, previewUrlFor, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { cleanupUnusedMedia, resolveMediaUrl } from "@/services/file-storage";
+import { cleanupUnusedVideoPlayback } from "@/services/video-playback-storage";
 
 export type AssetKind = "text" | "image" | "video" | "audio";
 export type TextAsset = AssetBase<"text"> & { data: { content: string } };
@@ -126,6 +127,7 @@ export const useAssetStore = create<AssetStore>()(
                     const usedData = { assets: get().assets, projects: useCanvasStore.getState().projects, extra: [extra, trashEntries] };
                     await cleanupUnusedImages(usedData);
                     await cleanupUnusedMedia(usedData);
+                    await cleanupUnusedVideoPlayback(usedData);
                 }, 0);
             },
         }),

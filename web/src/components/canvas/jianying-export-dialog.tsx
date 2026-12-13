@@ -7,6 +7,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { exportJianyingDraftZip } from "@/lib/canvas/jianying-draft";
 import { buildJianyingProject, type JianyingClip, type JianyingProject, type JianyingSkip, type JianyingSubtitle } from "@/lib/canvas/jianying-project";
 import { exportPremierePackageZip } from "@/lib/canvas/premiere-export";
+import { resolveSequenceFrame } from "@/lib/canvas/sequence-frame";
 import { downloadShotListHtml } from "@/lib/canvas/shot-list-export";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
@@ -18,14 +19,15 @@ type Props = {
     onClose: () => void;
 };
 
-/** 按当前片段顺序重建导出工程：宽高取主序列各片段最大值，主序列总时长为各片段时长之和（纯排序时与原始总时长一致）。字幕只保留还挂在现存片段上的。 */
+/** 按当前片段顺序重建导出工程：画幅整对跟随主素材（resolveSequenceFrame，与时间线同一口径），主序列总时长为各片段时长之和（纯排序时与原始总时长一致）。字幕只保留还挂在现存片段上的。 */
 function rebuildProject(name: string, clips: JianyingClip[], audioClips: JianyingClip[], subtitles: JianyingSubtitle[]): JianyingProject {
     const keptSubtitles = subtitles.filter((subtitle) => clips.some((clip) => clip.nodeId === subtitle.clipNodeId));
+    const frame = resolveSequenceFrame(clips);
     return {
         name,
         fps: 30,
-        width: clips.reduce((max, clip) => Math.max(max, clip.width), 0),
-        height: clips.reduce((max, clip) => Math.max(max, clip.height), 0),
+        width: frame.width,
+        height: frame.height,
         durationSec: clips.reduce((sum, clip) => sum + clip.durationSec, 0),
         clips,
         audioClips,
@@ -280,7 +282,13 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
                 ) : (
                     <>
                         {clips.length ? (
-                            renderSection(t("canvas.jianying.clipsTitle", { count: clips.length }), t("canvas.jianying.orderHint"), clips, setClips)
+                            <>
+                                {renderSection(t("canvas.jianying.clipsTitle", { count: clips.length }), t("canvas.jianying.orderHint"), clips, setClips)}
+                                {/* 导出画幅随当前片段现算明示（跟随主素材，与时间线同一口径）；删改片段后即时变化。新文案 key 待集成：canvas.jianying.frame。 */}
+                                <div className="-mt-2 text-xs tabular-nums" style={{ color: theme.node.faint }}>
+                                    {t("canvas.jianying.frame", resolveSequenceFrame(clips))}
+                                </div>
+                            </>
                         ) : (
                             <div className="py-8 text-center text-sm" style={{ color: theme.node.muted }}>
                                 {t("canvas.jianying.noClips")}

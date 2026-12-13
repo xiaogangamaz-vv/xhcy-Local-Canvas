@@ -111,9 +111,9 @@ describe("buildStoryboardDraftFromScript · 单人场与空场/无台词", () =>
 describe("validateRuleDraft", () => {
     test("同场机位侧不一致报 axis-crossing（error）", () => {
         const shots: RuleDraftShotLike[] = [
-            { sceneIndex: 0, cameraSide: "A" },
-            { sceneIndex: 0, cameraSide: "B" },
-            { sceneIndex: 1, cameraSide: "B" },
+            { sceneIndex: 0, title: "码头建立镜头", cameraSide: "A" },
+            { sceneIndex: 0, title: "林冲近景", cameraSide: "B" },
+            { sceneIndex: 1, title: "茶馆建立镜头", cameraSide: "B" },
         ];
         const issues = validateRuleDraft(shots);
         expect(issues).toHaveLength(1);
@@ -123,7 +123,7 @@ describe("validateRuleDraft", () => {
     });
 
     test("rawDuration 超 12 或台词超 46 字报 line-overrun；同场 7 位说话人报 speaker-overflow", () => {
-        const shots: RuleDraftShotLike[] = [{ sceneIndex: 0, rawDuration: 12.5 }, { sceneIndex: 0, dialogue: "话".repeat(47), rawDuration: 12.55 }, ...["一", "二", "三", "四", "五", "六", "七"].map((speaker) => ({ sceneIndex: 1, speaker }))];
+        const shots: RuleDraftShotLike[] = [{ sceneIndex: 0, title: "长台词镜一", rawDuration: 12.5 }, { sceneIndex: 0, title: "长台词镜二", dialogue: "话".repeat(47), rawDuration: 12.55 }, ...["一", "二", "三", "四", "五", "六", "七"].map((speaker) => ({ sceneIndex: 1, title: `${speaker}的近景`, speaker }))];
         const issues = validateRuleDraft(shots);
         expect(issues.filter((issue) => issue.code === "line-overrun")).toHaveLength(2);
         expect(issues.some((issue) => issue.code === "speaker-overflow" && issue.sceneIndex === 1)).toBe(true);
@@ -132,6 +132,32 @@ describe("validateRuleDraft", () => {
     test("规则引擎自己的草稿过质检无 error（不越轴是构造保证）", () => {
         const draft = buildStoryboardDraftFromScript(["甲：你来了！", "乙：等你很久了？"].join("\n"));
         expect(validateRuleDraft(draft.shots).filter((issue) => issue.level === "error")).toEqual([]);
+    });
+
+    test("每镜必须有描述（#11b）：title 缺失/空串/纯空白逐镜报 missing-description error 并指出镜号", () => {
+        const shots: RuleDraftShotLike[] = [
+            { sceneIndex: 0, no: 1, title: "码头黄昏，林冲独行" },
+            { sceneIndex: 0, no: 2 },
+            { sceneIndex: 0, no: 3, title: "" },
+            { sceneIndex: 1, no: 4, title: "   ", dialogue: "只有台词没有画面描述" },
+            { sceneIndex: 1, no: 5, title: "茶馆内景，陆谦起身" },
+        ];
+        const issues = validateRuleDraft(shots).filter((issue) => issue.code === "missing-description");
+        expect(issues.map((issue) => issue.shotNo)).toEqual([2, 3, 4]);
+        expect(issues.every((issue) => issue.level === "error")).toBe(true);
+        expect(issues[0].sceneIndex).toBe(0);
+        expect(issues[2].sceneIndex).toBe(1);
+        expect(issues[0].message).toContain("第2镜");
+        // 面板合并口径：error 进合并结果即阻断写入（draftHasError 同判定）。
+        expect(mergeRuleDraftIssues([], validateRuleDraft(shots)).some((issue) => issue.level === "error")).toBe(true);
+    });
+
+    test("每镜描述齐全时放行；没给镜号时按清单位置指出哪一镜", () => {
+        expect(validateRuleDraft([{ sceneIndex: 0, title: "建立镜头" }, { sceneIndex: 0, title: "过肩近景" }])).toEqual([]);
+        const issues = validateRuleDraft([{ sceneIndex: 0, title: "建立镜头" }, { sceneIndex: 0 }]);
+        expect(issues).toHaveLength(1);
+        expect(issues[0].shotNo).toBe(2);
+        expect(issues[0].message).toContain("第2镜");
     });
 });
 

@@ -166,4 +166,27 @@ describe("buildPremierePackageFiles", () => {
             "README.md",
         ]);
     });
+
+    test("sequence frame follows the main kept clip, not a max-width/max-height mix or stale project size", () => {
+        const mixed: JianyingProject = {
+            ...project,
+            width: 9999,
+            height: 9999,
+            clips: [
+                { nodeId: "p1", title: "竖屏镜", storageKey: "video:ppp", durationSec: 4, width: 1080, height: 1920 },
+                { nodeId: "l1", title: "横屏小镜", storageKey: "video:lll", durationSec: 4, width: 1280, height: 720 },
+            ],
+            audioClips: [],
+            subtitles: undefined,
+        };
+        const xml = buildPremiereXml(mixed, ["Resources/01.mp4", "Resources/02.mp4"]).xml;
+        const format = block(xml, "format", 0);
+        expect(format).toContain("<width>1080</width>");
+        expect(format).toContain("<height>1920</height>");
+        // 主素材缺失被剔除后，画幅改跟剩余片段，不留过期画幅。
+        const dropped = buildPremiereXml(mixed, ["", "Resources/02.mp4"]);
+        expect(dropped.missingTitles).toEqual(["竖屏镜"]);
+        expect(block(dropped.xml, "format", 0)).toContain("<width>1280</width>");
+        expect(block(dropped.xml, "format", 0)).toContain("<height>720</height>");
+    });
 });

@@ -40,6 +40,20 @@ describe("buildJianyingDraftFiles", () => {
         expect(draft.duration).toBe(10_000_000);
     });
 
+    test("canvas_config follows the main clip as a pair, ignoring stale project size and never mixing max width/height", () => {
+        const mixed: JianyingProject = {
+            ...project,
+            width: 9999,
+            height: 9999,
+            clips: [
+                { nodeId: "p1", title: "竖屏镜", storageKey: "video:ppp", durationSec: 4, width: 1080, height: 1920 },
+                { nodeId: "l1", title: "横屏小镜", storageKey: "video:lll", durationSec: 4, width: 1280, height: 720 },
+            ],
+        };
+        const draft = JSON.parse(buildJianyingDraftFiles(mixed, resourcePaths).find((item) => item.name === "draft_content.json")!.content);
+        expect(draft.canvas_config).toEqual({ width: 1080, height: 1920, ratio: "original" });
+    });
+
     test("single video track, segments accumulate in order with microsecond ranges", () => {
         const draft = JSON.parse(fileByName("draft_content.json"));
         expect(draft.tracks.length).toBe(1);

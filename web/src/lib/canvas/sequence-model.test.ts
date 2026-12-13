@@ -170,4 +170,28 @@ describe("assembleFilmSequence", () => {
         expect(film?.shots[0].durationSec).toBe(5);
         expect(film?.shots[0].durationSource).toBe("mirror");
     });
+
+    test("frame follows the main enabled product, same rule as export; disabled shots do not count", () => {
+        const nodes = [
+            storyboardNode([
+                shot({ no: 1, id: "s1", duration: 5, videoNodeId: "v1" }),
+                shot({ no: 2, id: "s2", duration: 5, videoNodeId: "v2" }),
+                shot({ no: 3, id: "s3", duration: 5, videoNodeId: "v3" }),
+            ]),
+            videoNode("v1", { content: "blob:v1", naturalWidth: 1024, naturalHeight: 768 }),
+            videoNode("v2", { content: "blob:v2", naturalWidth: 1080, naturalHeight: 1920 }),
+            videoNode("v3", { content: "blob:v3", naturalWidth: 3840, naturalHeight: 2160 }),
+        ];
+        // 横竖混排不拼 3840×1920，整对跟随面积最大的启用产物。
+        expect(assembleFilmSequence(nodes)?.frame).toEqual({ width: 3840, height: 2160 });
+        // 停用最大镜后画幅改跟剩余启用主素材（竖屏），与成片时长只算启用镜头同口径。
+        const edits: SequenceEdits = { version: 1, order: [], durationOverridesSec: {}, disabledShotKeys: ["s3"], transitions: {} };
+        expect(assembleFilmSequence(nodes, edits)?.frame).toEqual({ width: 1080, height: 1920 });
+    });
+
+    test("frame stays unknown when no enabled product carries a size", () => {
+        const nodes = [storyboardNode([shot({ no: 1, id: "s1", duration: 5, videoNodeId: "v1" })]), videoNode("v1", { content: "blob:v1" })];
+        expect(assembleFilmSequence(nodes)?.frame).toEqual({ width: 0, height: 0 });
+        expect(assembleFilmSequence([storyboardNode([shot({ no: 1, id: "s1", duration: 5 })])])?.frame).toEqual({ width: 0, height: 0 });
+    });
 });

@@ -27,7 +27,10 @@ constraint: { zh: "必须保真，不得替换其图案、文字与结构", en: 
 },
 character: {
 name: { zh: "人物", en: "Character"},
-constraint: { zh: "只取面部、发型与服装锚点，姿态与场景按提示词", en: "take only the face, hairstyle and outfit anchors; pose and setting follow the prompt"},
+// 多视图设定表纪律（ComfyReel 小项 #11a）：表情表/三视图等设定表作人物参考时只取外观、
+// 不带版式进分镜——约束句带条件从句，普通定妆图引用时不改变原口径；提示词明确要求
+// 该版式（如派生设定表本身）时以提示词为准。与 storyboard-production 技能同口径。
+constraint: { zh: "只取面部、发型与服装锚点，姿态与场景按提示词；若该图是表情表/三视图等多视图设定表，只取外观，不复制其版式（多格/多视图并排、纯色背景），除非提示词明确要求该版式", en: "take only the face, hairstyle and outfit anchors; pose and setting follow the prompt; if the image is a multi-view sheet (expression sheet / turnaround), take only the appearance and do not copy its layout (grid or side-by-side views, plain background) unless the prompt explicitly asks for that layout"},
 },
 scene: {
 name: { zh: "场景", en: "Scene"},

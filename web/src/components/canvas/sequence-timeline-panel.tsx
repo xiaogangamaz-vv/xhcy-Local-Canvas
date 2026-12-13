@@ -93,6 +93,12 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                     {t("storyboard.timeline.title")}
                     <span className="truncate font-normal tabular-nums" style={{ color: theme.node.muted }}>
                         {t("storyboard.timeline.summary", { total: film.shots.length, enabled: film.enabledShots, duration: formatClock(film.totalDurationSec) })}
+                        {/* 成片画幅与导出同一口径（跟随主素材）；尺寸未知如实明示，不假定横屏。新文案 key 待集成：storyboard.timeline.frame / frameUnknown。 */}
+                        {film.frame.width > 0
+                            ? ` · ${t("storyboard.timeline.frame", { width: film.frame.width, height: film.frame.height })}`
+                            : film.shots.length
+                              ? ` · ${t("storyboard.timeline.frameUnknown")}`
+                              : null}
                     </span>
                 </span>
                 <span className="flex shrink-0 items-center">

@@ -25,6 +25,10 @@
  * 规则草稿不越轴是构造保证，越轴质检只对外部来源的草稿有意义（validateRuleDraft）。
  * - 说话人上限：单场超过 6 位说话人报 speaker-overflow（error），该场只按
  * 出场顺序前 6 位生成，被舍弃者的台词不成镜，名字写进 issue。
+ * - 每镜必须有描述（ComfyReel 小项 #11b）：批量清单质检（validateRuleDraft）逐镜查
+ * title（画面描述），为空/缺失/纯空白报 missing-description（error，带镜号）——
+ * 面板预览合并 issues 后 error 阻断写入。规则引擎自产镜头 title 由构造保证非空，
+ * 这条主要拦外部来源（LLM 产出经适配）的批量清单；只有台词、没有画面描述同样算缺。
  * - 氛围推断（场级，赋给该场全部镜头）：在场景标题与叙述文本里找时间/天气词
  * （夜/晚→night+夜戏，清晨/凌晨→dawn，黄昏/傍晚/日落→dusk+dusk，正午/中午→noon，
  * 雨→drizzle 且夜雨→rainyNight，雾→fog，雪→snow，阴→overcast+阴天），
@@ -59,7 +63,7 @@ export type RuleDraftShot = {
     atmosphere?: AtmosphereSelection;
 };
 
-export type RuleIssueCode = "speaker-overflow" | "line-overrun" | "axis-crossing" | "empty-scene" | "no-dialogue";
+export type RuleIssueCode = "speaker-overflow" | "line-overrun" | "axis-crossing" | "empty-scene" | "no-dialogue" | "missing-description";
 
 export type RuleIssue = {
     level: "error" | "warning";
@@ -362,9 +366,14 @@ export function mergeRuleDraftIssues(draftIssues: readonly RuleIssue[], validati
 /**
  * 质检入参（宽结构）：规则草稿天然满足，外部来源的草稿（LLM 产出经适配后）也可喂。
  * speaker 是契约字段之外的可选补充——没有它时 speaker-overflow 检查无从触发、不误报。
+ * title 是画面描述（#11b）：类型上可选是为了让缺描述的清单也能进质检被点名，
+ * 但质检口径上每镜必须有——为空/缺失/纯空白即 missing-description error。
+ * no 是镜号（可选）：报 issue 时优先用它指出哪一镜，没给时按清单位置（从 1 起）。
  */
 export type RuleDraftShotLike = {
     sceneIndex: number;
+    no?: number;
+    title?: string;
     cameraSide?: string;
     speaker?: string;
     dialogue?: string;
@@ -374,21 +383,24 @@ export type RuleDraftShotLike = {
 
 /**
  * 对任意来源的草稿做质检（纯函数）：
+ * - 每镜 title（画面描述）为空/缺失/纯空白 → missing-description（error，每镜一条，
+ *   带 shotNo 指出哪一镜；只有台词没有画面描述同样算缺）；
  * - 同场出现不一致的 cameraSide → axis-crossing（error，每场一条）；
  * - 单镜 rawDuration > 12 秒，或台词字数 > 46 → line-overrun（warning，每镜一条）；
  * - 同场说话人 > 6 位 → speaker-overflow（error，每场一条；入参没带 speaker 时不触发）。
  */
 export function validateRuleDraft(shots: readonly RuleDraftShotLike[]): RuleIssue[] {
     const issues: RuleIssue[] = [];
-    const byScene = new Map<number, RuleDraftShotLike[]>();
-    for (const shot of shots ?? []) {
-        if (!shot || typeof shot.sceneIndex !== "number") continue;
+    const byScene = new Map<number, { shot: RuleDraftShotLike; index: number }[]>();
+    (shots ?? []).forEach((shot, index) => {
+        if (!shot || typeof shot.sceneIndex !== "number") return;
         const list = byScene.get(shot.sceneIndex) ?? [];
-        list.push(shot);
+        list.push({ shot, index });
         byScene.set(shot.sceneIndex, list);
-    }
+    });
     for (const sceneIndex of [...byScene.keys()].sort((a, b) => a - b)) {
-        const sceneShots = byScene.get(sceneIndex)!;
+        const entries = byScene.get(sceneIndex)!;
+        const sceneShots = entries.map((entry) => entry.shot);
         const sides = [...new Set(sceneShots.map((shot) => shot.cameraSide).filter((side): side is string => typeof side === "string" && !!side))];
         if (sides.length > 1) {
             issues.push({
@@ -407,7 +419,17 @@ export function validateRuleDraft(shots: readonly RuleDraftShotLike[]): RuleIssu
                 sceneIndex,
             });
         }
-        for (const shot of sceneShots) {
+        for (const { shot, index } of entries) {
+            if (typeof shot.title !== "string" || !shot.title.trim()) {
+                const shotNo = typeof shot.no === "number" && Number.isFinite(shot.no) ? shot.no : index + 1;
+                issues.push({
+                    level: "error",
+                    code: "missing-description",
+                    message: `第${shotNo}镜缺少画面描述（title 为空），补齐该镜描述后再写入`,
+                    sceneIndex,
+                    shotNo,
+                });
+            }
             const chars = typeof shot.dialogue === "string" ? countDialogueChars(shot.dialogue) : 0;
             const overDuration = typeof shot.rawDuration === "number" && shot.rawDuration > RULE_LINE_DURATION_MAX_SECONDS;
             const overChars = chars > RULE_LINE_MAX_CHARS;
