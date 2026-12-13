@@ -181,3 +181,21 @@ describe("notifySubjectsChanged", () => {
         expect(seen).toEqual(["canvas-subjects-changed"]);
     });
 });
+
+describe("subject folder via subjects_save (#4)", () => {
+    test("validate rejects a non-string folder", () => {
+        expect(validateSubjectSaveInput({ name: "x", folder: 42 })).toContain("folder");
+        expect(validateSubjectSaveInput({ name: "x", folder: "电商/模特" })).toBeNull();
+    });
+
+    test("create lands in the folder; update without folder keeps it; empty string moves back to uncategorized", async () => {
+        const store = memoryStore();
+        const created = await executeSubjectSave({ name: "林小满", folder: " 电商 / 模特 " }, { ...store.deps, id: "s1", now: NOW });
+        expect(created.subject.folder).toBe("电商/模特");
+        const kept = await executeSubjectSave({ name: "林小满", tags: ["主角"] }, { ...store.deps, now: LATER });
+        expect(kept.action).toBe("updated");
+        expect(kept.subject.folder).toBe("电商/模特");
+        const cleared = await executeSubjectSave({ name: "林小满", folder: "" }, { ...store.deps, now: LATER });
+        expect(cleared.subject.folder).toBeUndefined();
+    });
+});

@@ -9,6 +9,7 @@ import { formatBytes, readFileAsDataUrl } from "@/lib/image-utils";
 import { getMediaBlob, uploadMediaFile } from "@/services/file-storage";
 import { getImageBlob, getImagePreviewRevision, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { cn } from "@/lib/utils";
+import { ASSET_SORT_ORDERS, sortByCreatedAt, type AssetSortOrder } from "@/lib/asset-sort";
 import { assetCoverUrl, findDuplicateAsset, useAssetStore, type Asset, type AssetKind, type AudioAsset, type ImageAsset, type NewAsset } from "@/stores/use-asset-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
 
@@ -42,6 +43,7 @@ export default function AssetsPage() {
     const removeAsset = useAssetStore((state) => state.removeAsset);
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
+    const [sortOrder, setSortOrder] = useState<AssetSortOrder>("newest");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(10);
     const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
@@ -59,12 +61,12 @@ export default function AssetsPage() {
 
     const filteredAssets = useMemo(() => {
         const query = keyword.trim().toLowerCase();
-        return validAssets.filter((asset) => {
+        return sortByCreatedAt(validAssets, sortOrder).filter((asset) => {
             if (kindFilter !== "all" && asset.kind !== kindFilter) return false;
             if (!query) return true;
             return assetSearchText(asset).includes(query);
         });
-    }, [validAssets, keyword, kindFilter]);
+    }, [validAssets, keyword, kindFilter, sortOrder]);
 
     const visibleAssets = useMemo(() => {
         const start = (page - 1) * pageSize;
@@ -266,7 +268,23 @@ export default function AssetsPage() {
                                     ))}
                                 </div>
                             </div>
-                            <div className="flex flex-wrap gap-4">
+                            <div className="flex flex-wrap items-center gap-4">
+                                <div className="flex items-center gap-2">
+                                    <span className="text-xs font-medium text-stone-500 dark:text-stone-400">{t("assets.sort.label")}</span>
+                                    {ASSET_SORT_ORDERS.map((option) => (
+                                        <Tag.CheckableTag
+                                            key={option}
+                                            checked={sortOrder === option}
+                                            className={cn("prompt-filter-tag", sortOrder === option && "is-active")}
+                                            onChange={() => {
+                                                setPage(1);
+                                                setSortOrder(option);
+                                            }}
+                                        >
+                                            {t(`assets.sort.${option}`)}
+                                        </Tag.CheckableTag>
+                                    ))}
+                                </div>
                                 <button
                                     type="button"
                                     className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"

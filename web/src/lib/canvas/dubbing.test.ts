@@ -20,6 +20,12 @@ describe("dubbing segments", () => {
         expect(segments.map((segment) => segment.key)).toEqual(["line-0", "line-1", "line-2"]);
     });
 
+    test("lines mode parses speakers incl. interpunct names, name is not read aloud (#12a)", () => {
+        const segments = splitTextSegments("迪丽热巴·迪力木拉提：你终于来了。\n母亲：坐吧。\n没有说话人的一句。");
+        expect(segments.map((segment) => segment.speaker)).toEqual(["迪丽热巴·迪力木拉提", "母亲", undefined]);
+        expect(segments.map((segment) => segment.text)).toEqual(["你终于来了。", "坐吧。", "没有说话人的一句。"]);
+    });
+
     test("storyboard segments keep only dialogue shots and carry shot trace", () => {
         const mirror: StoryboardMirror = {
             version: 1,

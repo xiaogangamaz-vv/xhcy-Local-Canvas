@@ -12,7 +12,8 @@
  * - 分场：命中任一场景标题正则（SCENE_HEADING_PATTERNS，见下）开新场；标题前的
  * 内容自成一场；全文识别不到任何标题时全文作一场。
  * - 台词行：「角色名：台词」或「角色名（提示）：台词」（中英文冒号皆可），角色名
- * 1–8 字、不含空白与标点；旁白/画外音/字幕/解说作叙述处理；整行括号行作叙述。
+ * 1–8 字、不含空白与标点，或间隔号连接的多段名（如「迪丽热巴·迪力木拉提」，
+ * 每段 1–8 字、至多 4 段，#12a）；旁白/画外音/字幕/解说作叙述处理；整行括号行作叙述。
  * - 叙述行不单独成镜：首句台词前的叙述并入建立镜头的标题依据，其后的叙述
  * 追加到上一镜头的标题（截断），只作文案补充。
  * - 台词时长：rawDuration = 0.8 + 台词字数 × 0.25（原始估算，不取整）；
@@ -114,10 +115,23 @@ function isSceneHeading(line: string): boolean {
 
 /**
  * 台词行正则：「角色名：台词」/「角色名（提示）：台词」。
- * 角色名 1–8 字，字符类排除空白、冒号、括号与句读标点——首字必非标点；
+ * 角色名每段 1–8 字，字符类排除空白、冒号、括号与句读标点——首字必非标点；
+ * 间隔号（· • ・ ‧）连接的多段名至多 4 段（#12a：音译全名如
+ * 「亚历山大·尼古拉耶维奇」总长超 8 字也须识别，间隔号不许首尾/连写）；
  * 括号提示（中英文括号）不计入角色名。
  */
-const DIALOGUE_LINE_RE = /^([^\s：:（(）)、，。！？；,.!?;「」《》/\\|]{1,8})(?:[（(][^）)]*[）)])?\s*[：:]\s*(\S[\s\S]*)$/;
+const SPEAKER_SEGMENT = "[^\\s：:（(）)、，。！？；,.!?;「」《》/\\\\|·•・‧]{1,8}";
+const DIALOGUE_LINE_RE = new RegExp(`^(${SPEAKER_SEGMENT}(?:[·•・‧]${SPEAKER_SEGMENT}){0,3})(?:[（(][^）)]*[）)])?\\s*[：:]\\s*(\\S[\\s\\S]*)$`);
+
+/**
+ * 解析一行台词：「角色名：台词」→ { speaker, text }，不命中返回 null。
+ * 分镜规则引擎与配音按行分段共用这一份（双份解析不许漂移）；旁白类标签是否
+ * 按叙述处理由调用方决定（见 NARRATOR_LABELS 的使用处）。
+ */
+export function parseDialogueLine(line: string): { speaker: string; text: string } | null {
+    const match = line.trim().match(DIALOGUE_LINE_RE);
+    return match ? { speaker: match[1], text: match[2].trim() } : null;
+}
 
 /** 这些名义上的「角色」实际不在画面里说话，按叙述处理（借 Toonflow 的 narrator 口径）。 */
 const NARRATOR_LABELS: ReadonlySet<string> = new Set(["旁白", "画外音", "字幕", "解说"]);
@@ -180,11 +194,11 @@ function splitScriptScenes(script: string): ParsedScene[] {
             scene.items.push({ kind: "narration", text: line });
             continue;
         }
-        const match = line.match(DIALOGUE_LINE_RE);
-        if (match && !NARRATOR_LABELS.has(match[1])) {
-            scene.items.push({ kind: "dialogue", speaker: match[1], text: match[2].trim() });
-        } else if (match) {
-            scene.items.push({ kind: "narration", text: `${match[1]}：${match[2].trim()}` });
+        const parsed = parseDialogueLine(line);
+        if (parsed && !NARRATOR_LABELS.has(parsed.speaker)) {
+            scene.items.push({ kind: "dialogue", speaker: parsed.speaker, text: parsed.text });
+        } else if (parsed) {
+            scene.items.push({ kind: "narration", text: `${parsed.speaker}：${parsed.text}` });
         } else {
             scene.items.push({ kind: "narration", text: line });
         }

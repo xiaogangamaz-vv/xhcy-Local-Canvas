@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { STORYBOARD_SHOT_SIZES } from "./storyboard-postprocess";
-import { buildStoryboardDraftFromScript, mergeRuleDraftIssues, toStoryboardShots, validateRuleDraft, type RuleDraftShotLike } from "./storyboard-rule-engine";
+import { buildStoryboardDraftFromScript, mergeRuleDraftIssues, parseDialogueLine, toStoryboardShots, validateRuleDraft, type RuleDraftShotLike } from "./storyboard-rule-engine";
 
 describe("buildStoryboardDraftFromScript · 双人对话覆盖", () => {
     const script = ["第一场 码头 黄昏 外", "林冲：你来了。", "陆谦：我等你很久了！", "林冲：那就动手吧？"].join("\n");
@@ -189,5 +189,22 @@ describe("mergeRuleDraftIssues · 面板预览合并口径（PT-042 回归）", 
         expect(overruns.length).toBeGreaterThan(0);
         expect(overruns).toHaveLength(draft.issues.filter((issue) => issue.code === "line-overrun").length);
         expect(merged.filter((issue) => issue.level === "error")).toEqual([]);
+    });
+});
+
+describe("parseDialogueLine · 间隔号连接名（#12a）", () => {
+    test("总长超 8 字的间隔号全名也能识别为说话人", () => {
+        const draft = buildStoryboardDraftFromScript(["迪丽热巴·迪力木拉提：你终于来了。", "亚历山大·尼古拉耶维奇：我等了很久。", "迪丽热巴·迪力木拉提：走吧。"].join("\n"));
+        expect(draft.speakers).toEqual(["迪丽热巴·迪力木拉提", "亚历山大·尼古拉耶维奇"]);
+        expect(draft.shots.filter((shot) => shot.dialogue).map((shot) => shot.speaker)).toEqual(["迪丽热巴·迪力木拉提", "亚历山大·尼古拉耶维奇", "迪丽热巴·迪力木拉提"]);
+    });
+
+    test("间隔号变体与括号提示共存；首尾/连写间隔号不认", () => {
+        expect(parseDialogueLine("约翰•史密斯（低声）：走。")).toEqual({ speaker: "约翰•史密斯", text: "走。" });
+        expect(parseDialogueLine("约翰・史密斯：走。")).toEqual({ speaker: "约翰・史密斯", text: "走。" });
+        expect(parseDialogueLine("·史密斯：走。")).toBeNull();
+        expect(parseDialogueLine("约翰··史密斯：走。")).toBeNull();
+        expect(parseDialogueLine("约翰·：走。")).toBeNull();
+        expect(parseDialogueLine("没有冒号的一行")).toBeNull();
     });
 });

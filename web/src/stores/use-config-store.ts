@@ -4,6 +4,7 @@ import { persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
+import { matchesAnyKeyword } from "@/lib/keyword-match";
 
 export type ApiCallFormat = "openai" | "gemini" | "openai-compat" | "minimax";
 export type ModelCapability = "image" | "video" | "text" | "audio";
@@ -166,15 +167,19 @@ const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "wan", "hailuo"];
 export function boolConfig(value: string, fallback: boolean) {
     return value ? value === "true" : fallback;
 }
-const AUDIO_KEYWORDS = ["audio", "tts", "speech", "voice", "music", "sound"];
+// soundtrack 单列：整词匹配后 sound 不再子串命中 soundtrack-*，显式保留原口径。
+const AUDIO_KEYWORDS = ["audio", "tts", "speech", "voice", "music", "sound", "soundtrack"];
 const IMAGE_KEYWORDS = ["seedream", "gpt-image", "image", "dall-e", "dalle", "imagen", "flux", "sdxl", "stable-diffusion", "midjourney"];
 
-/** Best-effort default capability for a freshly fetched model name; user can override in the channel editor. */
+/**
+ * Best-effort default capability for a freshly fetched model name; user can override in the channel editor.
+ * 英文关键词整词匹配（#12c）：music 不命中 musical、voice 不命中 invoice、wan 不命中 wander；
+ * 版本数字粘连仍命中（veo3 / wan2.2 / flux1），口径见 lib/keyword-match。
+ */
 export function guessCapability(name: string): ModelCapability {
-    const value = name.toLowerCase();
-    if (VIDEO_KEYWORDS.some((keyword) => value.includes(keyword))) return "video";
-    if (AUDIO_KEYWORDS.some((keyword) => value.includes(keyword))) return "audio";
-    if (IMAGE_KEYWORDS.some((keyword) => value.includes(keyword))) return "image";
+    if (matchesAnyKeyword(name, VIDEO_KEYWORDS)) return "video";
+    if (matchesAnyKeyword(name, AUDIO_KEYWORDS)) return "audio";
+    if (matchesAnyKeyword(name, IMAGE_KEYWORDS)) return "image";
     return "text";
 }
 

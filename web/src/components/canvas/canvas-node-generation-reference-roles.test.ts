@@ -5,6 +5,8 @@ import { buildNodeGenerationContext} from "./canvas-node-generation";
 import { REFERENCE_ROLE_INFO, type ReferenceRole} from "@/lib/canvas/reference-roles";
 import i18n from "@/i18n";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData} from "@/types/canvas";
+import { buildCharacterSheetDeployment} from "@/lib/canvas/character-studio";
+import { createSubject} from "@/lib/canvas/subject-library";
 
 const node = (partial: Partial<CanvasNodeData> & { id: string; type: CanvasNodeData["type"]}): CanvasNodeData => ({
 title: partial.id,
@@ -144,5 +146,28 @@ const config = configNode({ composerContent: prompt, prompt, referenceOrder: ["v
 const context = buildNodeGenerationContext("cfg-1", [config, ...mediaNodes], mediaConnections, prompt);
 expect(context.referenceVideos.map((video) => video.id)).toEqual(["vid-a", "vid-b"]);
 expect(context.referenceAudios).toEqual([]);
+});
+});
+
+describe("表情表/三视图派生 → 生成定稿组装（ComfyReel 小项 #9，只验组装不发调用）", () => {
+test("派生配置节点经 buildNodeGenerationContext 定稿：提示词预填、参考图全带上且标 character", () => {
+const subject = createSubject(
+{ name: "林小满", profile: { appearance: "黑色长发" }, lockImages: [
+{ assetId: "a1", storageKey: "img-1", url: "data:image/png;base64,back", role: "背面" },
+{ assetId: "a2", storageKey: "img-2", url: "data:image/png;base64,front", role: "正面" },
+] },
+{ id: "subj-sheet", now: "2026-12-03T00:00:00.000Z" },
+);
+let seq = 0;
+const deployment = buildCharacterSheetDeployment(subject, "expression", { x: 0, y: 0 }, { createId: () => `sheet-${seq++}` })!;
+const config = deployment.nodes.find((item) => item.id === deployment.configNodeId)!;
+const context = buildNodeGenerationContext(config.id, deployment.nodes, deployment.connections, config.metadata?.composerContent ?? "");
+expect(context.imageCount).toBe(2);
+// 主锁定图（正面）排第一，角色清单两张都标 character。
+expect(context.referenceImages.map((image) => image.id)).toEqual(config.metadata?.referenceOrder);
+expect(context.prompt).toContain("3×3");
+expect(context.prompt).toContain(manifestHeader);
+expect(context.prompt).toContain(imageLine(1, roleName("character")));
+expect(context.prompt).toContain(imageLine(2, roleName("character")));
 });
 });

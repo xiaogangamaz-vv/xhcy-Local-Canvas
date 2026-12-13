@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { defaultConfig, useConfigStore, type AiConfig } from "./use-config-store";
+import { defaultConfig, guessCapability, useConfigStore, type AiConfig } from "./use-config-store";
 
 // NB-3 触发条件钉死：生成面板的无 Key/无渠道引导与发送前拦截都以 isAiConfigReady 为准，
 // 与分发层（use-generation-dispatch）的拦截口径必须是同一个判定，不许面板另写一份。
@@ -33,5 +33,25 @@ describe("isAiConfigReady (NB-3 guidance trigger)", () => {
             channels: [{ id: "c1", name: "渠道", baseUrl: "https://api.example.com/v1", apiKey: "sk-x", apiFormat: "openai", models: [{ name: "other-model", capability: "image" }] }],
         };
         expect(ready(config, "gpt-image-2")).toBe(false);
+    });
+});
+
+
+describe("guessCapability · 英文关键词整词匹配（#12c）", () => {
+    test("配乐/语音模型命中，子串误命中不算", () => {
+        expect(guessCapability("minimax-music-2.6")).toBe("audio");
+        expect(guessCapability("soundtrack-gen")).toBe("audio");
+        expect(guessCapability("speech-2.8-hd")).toBe("audio");
+        expect(guessCapability("musical-theatre-chat")).toBe("text");
+        expect(guessCapability("invoice-ocr")).toBe("text");
+        expect(guessCapability("wander-chat")).toBe("text");
+    });
+
+    test("版本粘连与既有模型名不回归", () => {
+        expect(guessCapability("veo3-fast")).toBe("video");
+        expect(guessCapability("wan2.2-t2v")).toBe("video");
+        expect(guessCapability("gpt-image-2.5")).toBe("image");
+        expect(guessCapability("flux.1-kontext")).toBe("image");
+        expect(guessCapability("nano-banana-2")).toBe("text");
     });
 });

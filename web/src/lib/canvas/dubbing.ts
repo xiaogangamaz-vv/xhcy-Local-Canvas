@@ -19,6 +19,7 @@ import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/
 import type { UploadedFile } from "@/services/file-storage";
 
 import type { StoryboardMirror } from "./storyboard-mirror";
+import { parseDialogueLine } from "./storyboard-rule-engine";
 
 export type DubbingSegment = {
     /** 本批内稳定键（UI 列表与状态回报用）。 */
@@ -37,13 +38,22 @@ export function dubbingSourceText(node: Pick<CanvasNodeData, "metadata">): strin
     return node.metadata?.content?.trim() || node.metadata?.prompt?.trim() || "";
 }
 
-/** 按行拆分：逐行 trim、丢空行；整段模式由调用方自己组一句，不走这里。 */
+/**
+ * 按行拆分：逐行 trim、丢空行；整段模式由调用方自己组一句，不走这里。
+ * 「角色名：台词」行按选角解析拆出说话人（与分镜规则引擎共用 parseDialogueLine，
+ * 含间隔号连接名 #12a）：名字进 speaker 元数据、不念出来；不命中的行整行作台词。
+ */
 export function splitTextSegments(text: string): DubbingSegment[] {
     return text
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean)
-        .map((line, index) => ({ key: `line-${index}`, text: line, label: line }));
+        .map((line, index) => {
+            const parsed = parseDialogueLine(line);
+            return parsed
+                ? { key: `line-${index}`, text: parsed.text, label: parsed.text, speaker: parsed.speaker }
+                : { key: `line-${index}`, text: line, label: line };
+        });
 }
 
 /** 分镜逐句：只取有台词的镜头；shot.id 缺失（早期镜像）时只记 shotNo，shotId 留空不编造。 */

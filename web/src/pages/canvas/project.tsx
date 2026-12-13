@@ -55,7 +55,7 @@ import { addProjectToTrash, createProjectSnapshot, type ProjectSnapshotEntry, ty
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { buildErasePrompt, runErase, runOutpaint, runRemoveBackground, type ImageToolSource } from "@/lib/canvas/image-tools";
 import type { Subject, SubjectReference } from "@/lib/canvas/subject-library";
-import { buildCharacterDeployment } from "@/lib/canvas/character-studio";
+import { buildCharacterDeployment, buildCharacterSheetDeployment, type CharacterSheetKind } from "@/lib/canvas/character-studio";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
@@ -184,7 +184,7 @@ function measureFocusFrame(container: HTMLDivElement | null, nodeId: string) {
 
 function InfiniteCanvasPage() {
     const { message, modal } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     // Subscribe to the registry version so plugin registration changes rerender the canvas.
     const nodeRegistryVersion = useNodeRegistryVersion((state) => state.version);
     const params = useParams<{ id: string }>();
@@ -2577,6 +2577,34 @@ function InfiniteCanvasPage() {
         [getCanvasCenter, message, t],
     );
 
+    // 角色工作室「表情表/三视图一键派生」（ComfyReel 小项 #9）：只组装——锁定图落参考图节点、
+    // 预填提示词的生成配置节点连线就绪并打开面板，用户核对后自行点生成；绝不在此发真实生成调用。
+    // 无可用锁定图（组装器返回 null）或渠道未配置时都明示，不静默。
+    const deriveCharacterSheetToCanvas = useCallback(
+        (subject: Subject, kind: CharacterSheetKind) => {
+            const center = getCanvasCenter();
+            const model = effectiveConfig.imageModel || effectiveConfig.model;
+            const deployment = buildCharacterSheetDeployment(
+                subject,
+                kind,
+                { x: center.x - NODE_DEFAULT_SIZE[CanvasNodeType.Image].width / 2, y: center.y - 260 },
+                { title: t(kind === "expression" ? "subjects.studio.sheetExpressionTitle" : "subjects.studio.sheetTurnaroundTitle", { name: subject.name }), model, lang: i18n.language?.startsWith("en") ? "en" : "zh" },
+            );
+            if (!deployment) {
+                message.warning(t("subjects.studio.sheetNeedImage"));
+                return;
+            }
+            setNodes((prev) => [...prev, ...deployment.nodes]);
+            setConnections((prev) => [...prev, ...deployment.connections]);
+            setSelectedNodeIds(new Set([deployment.configNodeId]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(deployment.configNodeId);
+            if (!isAiConfigReady(effectiveConfig, model)) message.warning(t("subjects.studio.sheetChannelHint"));
+            else message.success(t("subjects.studio.sheetDerived", { name: subject.name, count: deployment.referenceCount }));
+        },
+        [effectiveConfig, getCanvasCenter, i18n.language, isAiConfigReady, message, t],
+    );
+
     // 把一份完整项目数据应用到当前画布（快照恢复用，与打开项目时的 restore 同口径）。
     const applyProjectDataToCanvas = useCallback(async (data: CanvasProject) => {
         const cleanProject = sanitizeProjectData(data).project;
@@ -3374,7 +3402,7 @@ function InfiniteCanvasPage() {
                 <GenerationTaskPanel open={chromeActivePanel === "tasks"} onClose={chromeClosePanel} onFocusNode={focusNode} />
                 <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} open={chromeActivePanel === "stage"} onClose={chromeClosePanel} />
                 <StoryboardBoard nodes={nodes} onFocusNode={focusNode} open={chromeActivePanel === "board"} onClose={chromeClosePanel} />
-                <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} onDeployCharacter={applyCharacterStudioToCanvas} open={chromeActivePanel === "subjects"} onClose={chromeClosePanel} />
+                <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} onDeployCharacter={applyCharacterStudioToCanvas} onDeriveCharacterSheet={deriveCharacterSheetToCanvas} open={chromeActivePanel === "subjects"} onClose={chromeClosePanel} />
                 <ProjectHistoryPanel currentProject={currentProject ?? null} onRestoreSnapshot={(entry) => void handleRestoreSnapshot(entry)} onRestoreTrashProject={handleRestoreTrashProject} open={chromeActivePanel === "history"} onClose={chromeClosePanel} />
                 <SequenceTimelinePanel nodes={nodes} edits={sequence} onEditsChange={setSequence} onFocusNode={focusNode} open={chromeTimelineOpen} onClose={() => chromeSetTimelineOpen(false)} />
                 <DocumentWorkspacePanel projectId={currentProject?.id ?? null} onSendToCanvas={applyDocumentToCanvas} open={chromeActivePanel === "docs"} onClose={chromeClosePanel} />

@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { ArrowLeft, Clapperboard, ImagePlus, Pencil, Plus, Rocket, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, Clapperboard, Folder, ImagePlus, LayoutGrid, Pencil, PersonStanding, Plus, Rocket, Sparkles, Trash2, UserPlus, Users, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import { CHARACTER_VIEW_SLOTS, groupLockImagesBySlot, setLockImageSlot, summarizeCharacterUsage, type CharacterViewSlotId } from "@/lib/canvas/character-studio";
+import { CHARACTER_VIEW_SLOTS, groupLockImagesBySlot, setLockImageSlot, summarizeCharacterUsage, type CharacterSheetKind, type CharacterViewSlotId } from "@/lib/canvas/character-studio";
 import {
     createSubject,
     createSubjectFromTheme,
+    listSubjectFolders,
     loadAvailableSceneThemes,
     loadSubjectLibrary,
     removeSubject,
     saveSubjectLibrary,
+    subjectInFolder,
     subjectReferenceList,
     updateSubject,
     SUBJECT_KINDS,
@@ -24,12 +26,15 @@ import { SUBJECTS_CHANGED_EVENT } from "@/lib/canvas/subject-library-agent";
 import { assetCoverUrl, useAssetStore, type ImageAsset } from "@/stores/use-asset-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 
 type SubjectLibraryPanelProps = {
     /** 点「用于生成」时把主体与拼好的参考图引用清单交出去，集成方决定落点（建参考节点/喂给生成面板）。缺省不渲染该按钮。 */
     onUseSubject?: (subject: Subject, references: SubjectReference[]) => void;
     /** 角色工作室「一键落画布」：把角色（按当前编辑态组装）交出去成套落画布。缺省不渲染该按钮。 */
     onDeployCharacter?: (subject: Subject) => void;
+    /** 表情表/三视图一键派生：把角色（按当前编辑态组装）与设定表类型交出去落生成配置节点。缺省不渲染该入口。 */
+    onDeriveCharacterSheet?: (subject: Subject, kind: CharacterSheetKind) => void;
     /** 受控弹出层：是否展开由外部 chrome（左轨）控制，关闭走 onClose。 */
     open: boolean;
     onClose: () => void;
@@ -38,6 +43,8 @@ type SubjectLibraryPanelProps = {
 type Draft = {
     name: string;
     kind: SubjectKind;
+    /** 素材文件夹嵌套路径（"电商/模特"），空串 = 未分类；新建子菜单选夹即预填这里。 */
+    folder: string;
     appearance: string;
     outfit: string;
     personality: string;
@@ -45,11 +52,12 @@ type Draft = {
     lockImages: SubjectLockImage[];
 };
 
-const emptyDraft = (): Draft => ({ name: "", kind: "character", appearance: "", outfit: "", personality: "", tagsText: "", lockImages: [] });
+const emptyDraft = (folder = ""): Draft => ({ name: "", kind: "character", folder, appearance: "", outfit: "", personality: "", tagsText: "", lockImages: [] });
 
 const draftOf = (subject: Subject): Draft => ({
     name: subject.name,
     kind: subject.kind,
+    folder: subject.folder ?? "",
     appearance: subject.profile.appearance,
     outfit: subject.profile.outfit,
     personality: subject.profile.personality,
@@ -62,11 +70,15 @@ const draftOf = (subject: Subject): Draft => ({
  * 锁定图组从资产库挑图片资产引用（不复制字节）。数据走 subject-library 的
  * localforage 存储；存档损坏时面板转只读，绝不覆盖原文。
  */
-export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onClose }: SubjectLibraryPanelProps) {
+export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, onDeriveCharacterSheet, open, onClose }: SubjectLibraryPanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const assets = useAssetStore((state) => state.assets);
     const projects = useCanvasStore((state) => state.projects);
+    const effectiveConfig = useEffectiveConfig();
+    const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
+    // 设定表派生只组装配置节点、不发生成调用；渠道未配置时在入口处明示（与生成面板同一 isAiConfigReady 口径），不拦组装。
+    const sheetChannelReady = isAiConfigReady(effectiveConfig, effectiveConfig.imageModel || effectiveConfig.model);
     const [subjects, setSubjects] = useState<Subject[] | null>(null);
     const [corrupt, setCorrupt] = useState(false);
     const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
@@ -74,6 +86,10 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
     const [picking, setPicking] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [sceneThemes, setSceneThemes] = useState<SceneThemeLike[]>([]);
+    /** 新建主体子菜单（选素材文件夹）是否展开。 */
+    const [newMenuOpen, setNewMenuOpen] = useState(false);
+    /** 列表文件夹筛选："all" 全部 / "" 未分类 / 具体路径（含子文件夹）。 */
+    const [folderFilter, setFolderFilter] = useState<string>("all");
     const [themeError, setThemeError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -121,6 +137,13 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
     }, []);
 
     const imageAssets = useMemo(() => assets.filter((asset): asset is ImageAsset => asset.kind === "image"), [assets]);
+    const folders = useMemo(() => listSubjectFolders(subjects ?? []), [subjects]);
+    const visibleSubjects = useMemo(() => {
+        if (!subjects) return [];
+        if (folderFilter === "all") return subjects;
+        return subjects.filter((subject) => subjectInFolder(subject, folderFilter || undefined));
+    }, [subjects, folderFilter]);
+    const uncategorizedCount = useMemo(() => (subjects ?? []).filter((subject) => subjectInFolder(subject, undefined)).length, [subjects]);
     const stop = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
     const flatButton = "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10";
     const inputStyle: CSSProperties = { background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text };
@@ -155,6 +178,7 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
         const fields = {
             name: draft.name.trim() || t("subjects.untitled"),
             kind: draft.kind,
+            folder: draft.folder,
             profile: { appearance: draft.appearance, outfit: draft.outfit, personality: draft.personality },
             tags: draft.tagsText.split(/[,，]/),
             lockImages: draft.lockImages,
@@ -182,6 +206,7 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
             id: studio.id ?? "draft",
             name: draft.name.trim() || t("subjects.untitled"),
             kind: "character",
+            folder: draft.folder.trim() || undefined,
             profile: { appearance: draft.appearance, outfit: draft.outfit, personality: draft.personality },
             lockImages: draft.lockImages,
             tags: draft.tagsText.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
@@ -195,7 +220,7 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
 
     const saveStudio = () => {
         if (!studio || !subjects || !studioSubject) return;
-        const fields = { name: studioSubject.name, kind: "character" as SubjectKind, profile: studioSubject.profile, tags: studioSubject.tags, lockImages: studioSubject.lockImages };
+        const fields = { name: studioSubject.name, kind: "character" as SubjectKind, folder: studio.draft.folder, profile: studioSubject.profile, tags: studioSubject.tags, lockImages: studioSubject.lockImages };
         mutate(studio.id ? updateSubject(subjects, studio.id, fields) : [createSubject(fields), ...subjects]);
         setStudio(null);
         setPicking(false);
@@ -231,10 +256,69 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
                                 <UserPlus className="size-3.5" />
                                 {t("subjects.newCharacter")}
                             </button>
-                            <button type="button" className={flatButton} onClick={() => setEditing({ id: null, draft: emptyDraft() })}>
-                                <Plus className="size-3.5" />
-                                {t("subjects.add")}
-                            </button>
+                            <span className="relative">
+                                <button type="button" className={flatButton} aria-haspopup="menu" aria-expanded={newMenuOpen} onClick={() => setNewMenuOpen((value) => !value)}>
+                                    <Plus className="size-3.5" />
+                                    {t("subjects.add")}
+                                    <ChevronDown className="size-3" />
+                                </button>
+                                {newMenuOpen ? (
+                                    <span role="menu" aria-label={t("subjects.newInFolder")} className="absolute right-0 top-full z-10 mt-1 flex w-52 flex-col rounded-lg border py-1 shadow-lg" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
+                                        <span className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium" style={{ color: theme.node.muted }}>
+                                            {t("subjects.newInFolder")}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            role="menuitem"
+                                            className="flex items-center gap-1.5 px-2.5 py-1 text-left text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                                            onClick={() => {
+                                                setNewMenuOpen(false);
+                                                setEditing({ id: null, draft: emptyDraft() });
+                                            }}
+                                        >
+                                            <Folder className="size-3.5 shrink-0" />
+                                            <span className="min-w-0 flex-1 truncate">{t("subjects.uncategorized")}</span>
+                                            <span className="shrink-0 rounded-full border px-1 text-[10px]" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+                                                {uncategorizedCount}
+                                            </span>
+                                        </button>
+                                        {folders.map((folder) => (
+                                            <button
+                                                key={folder.path}
+                                                type="button"
+                                                role="menuitem"
+                                                className="flex items-center gap-1.5 py-1 pr-2.5 text-left text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                                                style={{ paddingLeft: `${10 + folder.depth * 12}px` }}
+                                                title={folder.path}
+                                                aria-label={t("subjects.folderBadge", { name: folder.path, count: folder.count })}
+                                                onClick={() => {
+                                                    setNewMenuOpen(false);
+                                                    setEditing({ id: null, draft: emptyDraft(folder.path) });
+                                                }}
+                                            >
+                                                <Folder className="size-3.5 shrink-0" />
+                                                <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                                                <span className="shrink-0 rounded-full border px-1 text-[10px]" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+                                                    {folder.count}
+                                                </span>
+                                            </button>
+                                        ))}
+                                        <button
+                                            type="button"
+                                            role="menuitem"
+                                            className="flex items-center gap-1.5 border-t px-2.5 py-1 text-left text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                                            style={{ borderColor: theme.node.stroke }}
+                                            onClick={() => {
+                                                setNewMenuOpen(false);
+                                                setEditing({ id: null, draft: emptyDraft() });
+                                            }}
+                                        >
+                                            <Plus className="size-3.5 shrink-0" />
+                                            {t("subjects.newFolder")}
+                                        </button>
+                                    </span>
+                                ) : null}
+                            </span>
                         </>
                     ) : null}
                     <button type="button" className={flatButton} onClick={onClose} aria-label={t("subjects.title")}>
@@ -268,6 +352,12 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
                         {themeError}
                     </p>
                 ) : null}
+
+                <datalist id="subject-folder-options">
+                    {folders.map((folder) => (
+                        <option key={folder.path} value={folder.path} />
+                    ))}
+                </datalist>
 
                 {subjects === null ? (
                     <p className="px-1 py-2 text-[11px]" style={{ color: theme.node.muted }}>
@@ -303,6 +393,7 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
                             </label>
                         ))}
                         <input className={inputClass} style={inputStyle} value={studio.draft.tagsText} placeholder={t("subjects.tagsPlaceholder")} aria-label={t("subjects.tags")} onChange={(event) => setStudio({ ...studio, draft: { ...studio.draft, tagsText: event.target.value } })} />
+                        <input className={inputClass} style={inputStyle} value={studio.draft.folder} placeholder={t("subjects.folderPlaceholder")} aria-label={t("subjects.folder")} list="subject-folder-options" onChange={(event) => setStudio({ ...studio, draft: { ...studio.draft, folder: event.target.value } })} />
 
                         <div className="flex flex-col gap-1.5">
                             <span className="flex items-center justify-between text-[11px]" style={{ color: theme.node.muted }}>
@@ -406,6 +497,46 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
                             </div>
                         ) : null}
 
+                        {onDeriveCharacterSheet ? (
+                            <div className="flex flex-col gap-1 border-t pt-2" style={{ borderColor: theme.node.stroke }}>
+                                <span className="text-[11px] font-medium" style={{ color: theme.node.muted }}>
+                                    {t("subjects.studio.sheetTitle")}
+                                </span>
+                                <p className="text-[11px] leading-relaxed" style={{ color: theme.node.faint }}>
+                                    {t("subjects.studio.sheetHint")}
+                                </p>
+                                <div className="flex items-center gap-1">
+                                    {(
+                                        [
+                                            ["expression", LayoutGrid, "subjects.studio.sheetExpression"],
+                                            ["turnaround", PersonStanding, "subjects.studio.sheetTurnaround"],
+                                        ] as const
+                                    ).map(([kind, Icon, labelKey]) => {
+                                        const hasUsableImage = studioSubject.lockImages.some((image) => image.url || image.storageKey);
+                                        return (
+                                            <button
+                                                key={kind}
+                                                type="button"
+                                                className={flatButton}
+                                                disabled={!hasUsableImage}
+                                                style={!hasUsableImage ? { color: theme.node.faint } : undefined}
+                                                title={hasUsableImage ? undefined : t("subjects.studio.sheetNeedImage")}
+                                                onClick={() => onDeriveCharacterSheet(studioSubject, kind)}
+                                            >
+                                                <Icon className="size-3.5" />
+                                                {t(labelKey)}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                {!sheetChannelReady ? (
+                                    <p className="text-[11px] leading-relaxed" style={{ color: theme.error.text }}>
+                                        {t("subjects.studio.sheetChannelHint")}
+                                    </p>
+                                ) : null}
+                            </div>
+                        ) : null}
+
                         <div className="flex items-center justify-end gap-1 pt-1">
                             {onDeployCharacter ? (
                                 <button
@@ -458,6 +589,7 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
                             </label>
                         ))}
                         <input className={inputClass} style={inputStyle} value={editing.draft.tagsText} placeholder={t("subjects.tagsPlaceholder")} aria-label={t("subjects.tags")} onChange={(event) => setEditing({ ...editing, draft: { ...editing.draft, tagsText: event.target.value } })} />
+                        <input className={inputClass} style={inputStyle} value={editing.draft.folder} placeholder={t("subjects.folderPlaceholder")} aria-label={t("subjects.folder")} list="subject-folder-options" onChange={(event) => setEditing({ ...editing, draft: { ...editing.draft, folder: event.target.value } })} />
 
                         <div className="flex flex-col gap-1.5">
                             <span className="flex items-center justify-between text-[11px]" style={{ color: theme.node.muted }}>
@@ -537,8 +669,57 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
                         </div>
                     </div>
                 ) : subjects.length ? (
-                    <ul className="flex flex-col gap-1 pt-1">
-                        {subjects.map((subject) => (
+                    <div className="flex flex-col gap-1 pt-1">
+                        {folders.length ? (
+                            <div className="flex flex-wrap items-center gap-1 pb-1" role="group" aria-label={t("subjects.folder")}>
+                                <button
+                                    type="button"
+                                    className={flatButton}
+                                    style={folderFilter === "all" ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : undefined}
+                                    onClick={() => setFolderFilter("all")}
+                                >
+                                    {t("common.all")}
+                                    <span className="rounded-full border px-1 text-[10px]" style={{ borderColor: theme.node.stroke }}>
+                                        {subjects.length}
+                                    </span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={flatButton}
+                                    style={folderFilter === "" ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : undefined}
+                                    onClick={() => setFolderFilter("")}
+                                >
+                                    <Folder className="size-3" />
+                                    {t("subjects.uncategorized")}
+                                    <span className="rounded-full border px-1 text-[10px]" style={{ borderColor: theme.node.stroke }}>
+                                        {uncategorizedCount}
+                                    </span>
+                                </button>
+                                {folders.map((folder) => (
+                                    <button
+                                        key={folder.path}
+                                        type="button"
+                                        className={flatButton}
+                                        style={{
+                                            marginLeft: `${folder.depth * 10}px`,
+                                            ...(folderFilter === folder.path ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : {}),
+                                        }}
+                                        title={folder.path}
+                                        aria-label={t("subjects.folderBadge", { name: folder.path, count: folder.count })}
+                                        onClick={() => setFolderFilter(folderFilter === folder.path ? "all" : folder.path)}
+                                    >
+                                        <Folder className="size-3" />
+                                        {folder.name}
+                                        <span className="rounded-full border px-1 text-[10px]" style={{ borderColor: theme.node.stroke }}>
+                                            {folder.count}
+                                        </span>
+                                    </button>
+                                ))}
+                            </div>
+                        ) : null}
+                        {visibleSubjects.length ? (
+                    <ul className="flex flex-col gap-1">
+                        {visibleSubjects.map((subject) => (
                             <li key={subject.id} className="rounded-lg border px-2 py-1.5" style={{ borderColor: theme.node.stroke }}>
                                 <div className="flex items-center justify-between gap-2">
                                     <span className="min-w-0 truncate text-xs font-medium">
@@ -587,6 +768,12 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
                                 </div>
                                 <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px]" style={{ color: theme.node.muted }}>
                                     <span>{t("subjects.lockCount", { count: subject.lockImages.length })}</span>
+                                    {subject.folder ? (
+                                        <span className="flex items-center gap-0.5 rounded border px-1" style={{ borderColor: theme.node.stroke }} title={subject.folder}>
+                                            <Folder className="size-3" />
+                                            {subject.folder}
+                                        </span>
+                                    ) : null}
                                     {subject.tags.map((tag) => (
                                         <span key={tag} className="rounded border px-1" style={{ borderColor: theme.node.stroke }}>
                                             {tag}
@@ -603,6 +790,12 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, open, onC
                             </li>
                         ))}
                     </ul>
+                        ) : (
+                            <p className="px-1 py-2 text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
+                                {t("subjects.folderEmpty")}
+                            </p>
+                        )}
+                    </div>
                 ) : (
                     <p className="px-1 py-2 text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
                         {t("subjects.empty")}

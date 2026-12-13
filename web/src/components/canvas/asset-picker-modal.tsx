@@ -4,6 +4,7 @@ import { Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
+import { ASSET_SORT_ORDERS, sortByCreatedAt, type AssetSortOrder } from "@/lib/asset-sort";
 import { getImagePreviewRevision, subscribeImagePreviews } from "@/services/image-storage";
 import { assetCoverUrl, useAssetStore, type Asset } from "@/stores/use-asset-store";
 
@@ -70,15 +71,16 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
     const assets = useAssetStore((state) => state.assets);
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState("all");
+    const [sortOrder, setSortOrder] = useState<AssetSortOrder>("newest");
     const [page, setPage] = useState(1);
 
     const filtered = useMemo(() => {
         const query = keyword.trim().toLowerCase();
-        return assets
+        return sortByCreatedAt(assets, sortOrder)
             .filter((a) => a.kind === "text" || a.kind === "image" || a.kind === "video" || a.kind === "audio")
             .filter((a) => kindFilter === "all" || a.kind === kindFilter)
             .filter((a) => !query || [a.title, ...(a.tags || [])].join(" ").toLowerCase().includes(query));
-    }, [assets, keyword, kindFilter]);
+    }, [assets, keyword, kindFilter, sortOrder]);
 
     const visible = useMemo(() => filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), [filtered, page]);
 
@@ -116,6 +118,22 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
                             }}
                         >
                             {option === "all" ? t("common.all") : t(`assets.kinds.${option}`)}
+                        </Tag.CheckableTag>
+                    ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                    <span className="text-xs text-stone-500 dark:text-stone-400">{t("assets.sort.label")}</span>
+                    {ASSET_SORT_ORDERS.map((option) => (
+                        <Tag.CheckableTag
+                            key={option}
+                            checked={sortOrder === option}
+                            className={cn("prompt-filter-tag", sortOrder === option && "is-active")}
+                            onChange={() => {
+                                setPage(1);
+                                setSortOrder(option);
+                            }}
+                        >
+                            {t(`assets.sort.${option}`)}
                         </Tag.CheckableTag>
                     ))}
                 </div>

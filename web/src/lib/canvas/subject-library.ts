@@ -47,6 +47,13 @@ export type Subject = {
      * 拒绝纪律处理（见 parseSubject）。
      */
     themeId?: string;
+    /**
+     * 素材文件夹路径（ComfyReel 小项 #4）：以 "/" 分隔的嵌套路径，如 "电商/模特"；
+     * 缺失 = 未分类（根目录）。文件夹不单独落盘成实体，由主体身上的路径派生出树
+     * （见 listSubjectFolders），空文件夹随最后一个主体移走而消失。与 themeId 同口径：
+     * 可选字段、version 保持 1；存在但非字符串视为损坏，整份拒绝（见 parseSubject）。
+     */
+    folder?: string;
     profile: SubjectProfile;
     lockImages: SubjectLockImage[];
     tags: string[];
@@ -58,6 +65,7 @@ export type NewSubject = {
     name: string;
     kind?: SubjectKind;
     themeId?: string;
+    folder?: string;
     profile?: Partial<SubjectProfile>;
     lockImages?: SubjectLockImage[];
     tags?: string[];
@@ -80,6 +88,68 @@ const emptyProfile = (profile?: Partial<SubjectProfile>): SubjectProfile => ({
 
 const cleanTags = (tags: unknown): string[] =>
     Array.isArray(tags) ? [...new Set(tags.filter((tag): tag is string => typeof tag === "string" && !!tag.trim()).map((tag) => tag.trim()))] : [];
+
+/** 规范化文件夹路径：逐段 trim、丢空段（含首尾/连续斜杠），全空返回 undefined（未分类）。 */
+export function normalizeSubjectFolder(folder: unknown): string | undefined {
+    if (typeof folder !== "string") return undefined;
+    const segments = folder.split("/").map((segment) => segment.trim()).filter(Boolean);
+    return segments.length ? segments.join("/") : undefined;
+}
+
+export type SubjectFolderNode = {
+    /** 完整路径，如 "电商/模特"。 */
+    path: string;
+    /** 末段名，如 "模特"。 */
+    name: string;
+    /** 嵌套深度，顶层为 0。 */
+    depth: number;
+    /** 角标计数：本文件夹 + 全部子文件夹里的主体数（ComfyReel 12-04 口径）。 */
+    count: number;
+    /** 直接放在本文件夹（不含子文件夹）的主体数。 */
+    directCount: number;
+};
+
+/**
+ * 由主体身上的 folder 路径派生文件夹树（扁平列表，父在子前、同层按路径字典序）。
+ * 中间层即使没有直属主体也出现（如只有 "电商/模特" 时 "电商" 也在列，计数含嵌套）。
+ */
+export function listSubjectFolders(subjects: readonly Subject[]): SubjectFolderNode[] {
+    const direct = new Map<string, number>();
+    for (const subject of subjects) {
+        const folder = normalizeSubjectFolder(subject.folder);
+        if (!folder) continue;
+        const segments = folder.split("/");
+        for (let depth = 1; depth <= segments.length; depth++) {
+            const path = segments.slice(0, depth).join("/");
+            if (!direct.has(path)) direct.set(path, 0);
+        }
+        direct.set(folder, (direct.get(folder) ?? 0) + 1);
+    }
+    const bySegments = (a: string, b: string) => {
+        const left = a.split("/");
+        const right = b.split("/");
+        for (let index = 0; index < Math.min(left.length, right.length); index++) {
+            if (left[index] !== right[index]) return left[index] < right[index] ? -1 : 1;
+        }
+        return left.length - right.length;
+    };
+    return [...direct.keys()].sort(bySegments).map((path) => {
+        const prefix = `${path}/`;
+        let count = 0;
+        for (const [candidate, directCount] of direct) {
+            if (candidate === path || candidate.startsWith(prefix)) count += directCount;
+        }
+        const segments = path.split("/");
+        return { path, name: segments[segments.length - 1], depth: segments.length - 1, count, directCount: direct.get(path) ?? 0 };
+    });
+}
+
+/** 主体是否落在某文件夹内（含子文件夹）；folder 为 undefined 表示未分类（无 folder 字段）。 */
+export function subjectInFolder(subject: Subject, folder: string | undefined): boolean {
+    const own = normalizeSubjectFolder(subject.folder);
+    if (folder === undefined) return own === undefined;
+    return own === folder || (own?.startsWith(`${folder}/`) ?? false);
+}
 
 const cleanLockImages = (images: unknown): SubjectLockImage[] | null => {
     if (!Array.isArray(images)) return null;
@@ -110,6 +180,7 @@ export function createSubject(input: NewSubject, options?: { id?: string; now?: 
         name: input.name,
         kind: input.kind && SUBJECT_KINDS.includes(input.kind) ? input.kind : "character",
         themeId: typeof input.themeId === "string" && input.themeId ? input.themeId : undefined,
+        folder: normalizeSubjectFolder(input.folder),
         profile: emptyProfile(input.profile),
         lockImages: cleanLockImages(referenced) ?? [],
         tags: cleanTags(input.tags ?? []),
@@ -126,6 +197,8 @@ export function updateSubject(subjects: Subject[], id: string, patch: Partial<Om
             ? {
                   ...subject,
                   ...patch,
+                  // patch 带 folder 键（含 undefined/空串）即按规范化结果落位，空 = 移回未分类；不带键保留原文件夹。
+                  folder: "folder" in patch ? normalizeSubjectFolder(patch.folder) : subject.folder,
                   profile: patch.profile ? emptyProfile(patch.profile) : subject.profile,
                   lockImages: patch.lockImages ? (cleanLockImages(patch.lockImages) ?? subject.lockImages) : subject.lockImages,
                   tags: patch.tags ? cleanTags(patch.tags) : subject.tags,
@@ -180,6 +253,7 @@ function parseSubject(value: unknown): Subject | null {
     if (typeof raw.createdAt !== "string" || typeof raw.updatedAt !== "string") return null;
     // themeId 可选：缺失（version 1 存量数据）正常放行；存在但非字符串视为损坏，整份拒绝。
     if (raw.themeId !== undefined && typeof raw.themeId !== "string") return null;
+    if (raw.folder !== undefined && typeof raw.folder !== "string") return null;
     const profileRaw = (raw.profile && typeof raw.profile === "object" && !Array.isArray(raw.profile) ? raw.profile : {}) as Record<string, unknown>;
     for (const field of ["appearance", "outfit", "personality"] as const) {
         if (profileRaw[field] !== undefined && typeof profileRaw[field] !== "string") return null;
@@ -191,6 +265,7 @@ function parseSubject(value: unknown): Subject | null {
         name: raw.name,
         kind: raw.kind as SubjectKind,
         themeId: typeof raw.themeId === "string" && raw.themeId ? raw.themeId : undefined,
+        folder: normalizeSubjectFolder(raw.folder),
         profile: emptyProfile(profileRaw as Partial<SubjectProfile>),
         lockImages,
         tags: cleanTags(raw.tags ?? []),

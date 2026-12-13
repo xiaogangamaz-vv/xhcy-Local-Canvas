@@ -14,6 +14,7 @@
 import { nanoid } from "nanoid";
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
+import { matchesAnyKeyword } from "@/lib/keyword-match";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 import { subjectReferenceList, type Subject, type SubjectLockImage, type SubjectReference } from "./subject-library";
@@ -38,12 +39,15 @@ const SLOT_KEYWORDS: readonly { slot: Exclude<CharacterViewSlotId, "other">; key
     { slot: "front", keywords: ["正", "front"] },
 ];
 
-/** 由 role 自由文本派生槽位：按 背→侧→特写→正 的顺序匹配关键词（「正面特写」归特写），都不中归 other。 */
+/**
+ * 由 role 自由文本派生槽位：按 背→侧→特写→正 的顺序匹配关键词（「正面特写」归特写），都不中归 other。
+ * 英文关键词整词匹配（#12c 同类口径）：background 不归 back、surface 不归 face、inside 不归 side。
+ */
 export function viewSlotOfRole(role?: string): CharacterViewSlotId {
-    const text = (role ?? "").trim().toLowerCase();
+    const text = (role ?? "").trim();
     if (!text) return "other";
     for (const { slot, keywords } of SLOT_KEYWORDS) {
-        if (keywords.some((keyword) => text.includes(keyword))) return slot;
+        if (matchesAnyKeyword(text, keywords)) return slot;
     }
     return "other";
 }
@@ -135,6 +139,128 @@ export function buildCharacterDeployment(subject: Subject, origin: { x: number; 
         });
     });
     return { nodes, connections: [], imageCount: usable.length };
+}
+
+/* ------------------------------------------------------------------ 表情表 / 三视图派生 */
+
+/**
+ * 角色设定表派生（ComfyReel 小项 #9）：从角色锁定图一键派生一张「表情表」或「三视图」的
+ * 生成配置节点——预填提示词 + 锁定图作参考图连线，生成仍走既有配置节点 dispatch，
+ * 本模块只做组装、不发任何生成调用。用户在配置节点上核对提示词/模型后自行点生成
+ * （渠道未配置时配置节点面板自带 GenerationConfigHint 明示，口径 isAiConfigReady）。
+ */
+export type CharacterSheetKind = "expression" | "turnaround";
+
+/** 设定表预填画幅：表情表 3×3 方格取 1:1，三视图横排全身取 16:9；都是既有画幅选项，用户可在配置节点改。 */
+export const CHARACTER_SHEET_SIZE: Record<CharacterSheetKind, string> = { expression: "1:1", turnaround: "16:9" };
+
+const EXPRESSIONS = {
+    zh: "平静、微笑、大笑、惊讶、生气、难过、害羞、疑惑、坚定",
+    en: "calm, smiling, laughing, surprised, angry, sad, shy, puzzled, determined",
+} as const;
+
+/**
+ * 设定表提示词组装（纯函数）：身份锁定句 + 角色设定（外观/服装/性格，非空才拼）+ 版式规格。
+ * 版式明确要求无文字/标签/水印（对标 ComfyReel「无乱码文字版」三视图），避免模型在设定表上
+ * 画出乱码标注。语言口径与导演后缀一致：英文界面用英文，其余用中文，由调用方传入。
+ */
+export function buildCharacterSheetPrompt(subject: Subject, kind: CharacterSheetKind, lang: "zh" | "en" = "zh"): string {
+    const profile = [subject.profile.appearance, subject.profile.outfit, subject.profile.personality].map((line) => line?.trim()).filter(Boolean);
+    if (lang === "en") {
+        const lines = [
+            `Character sheet of the exact same character as in the reference images: keep the same face, hairstyle, outfit and art style, do not redesign the character.`,
+            ...(profile.length ? [`Character notes: ${profile.join("; ")}`] : []),
+            kind === "expression"
+                ? `Layout: a 3x3 grid of head-and-shoulders portraits of this character, one expression per cell in order: ${EXPRESSIONS.en}. Same camera angle, lighting and plain light background in every cell; only the facial expression changes.`
+                : `Layout: a full-body turnaround sheet with three views of this character side by side in order: front view, side profile view, back view. Same height, neutral standing pose, arms relaxed at the sides, plain light background, even spacing between the views.`,
+            `No text, no labels, no numbers, no watermark anywhere in the image.`,
+        ];
+        return lines.join("\n");
+    }
+    const lines = [
+        `以参考图中的同一角色为准生成角色设定表：面部、发型、服装与画风必须与参考图一致，不要重新设计角色。`,
+        ...(profile.length ? [`角色设定：${profile.join("；")}`] : []),
+        kind === "expression"
+            ? `版式：3×3 九宫格表情表，每格一张该角色的头肩像，依次为：${EXPRESSIONS.zh}。每格机位、光线与纯色浅背景保持一致，只改变面部表情。`
+            : `版式：全身三视图，同一角色的正面、侧面、背面三张全身像横排并列，身高一致，中性站姿、双臂自然下垂，纯色浅背景，间距均匀。`,
+        `画面中不要出现任何文字、标签、编号或水印。`,
+    ];
+    return lines.join("\n");
+}
+
+export type CharacterSheetDeployment = {
+    nodes: CanvasNodeData[];
+    connections: CanvasConnection[];
+    /** 派生出的生成配置节点 id（调用方选中并打开它，让用户核对后自行生成）。 */
+    configNodeId: string;
+    /** 实际连上的参考图张数（可用锁定图数）。 */
+    referenceCount: number;
+    prompt: string;
+};
+
+export type CharacterSheetOptions = {
+    /** 配置节点标题（调用方按界面语言给）；缺省用角色名 + 中文设定表名。 */
+    title?: string;
+    /** 预填的图像模型（调用方给当前默认图像模型）；缺省不写，配置节点回退全局配置。 */
+    model?: string;
+    lang?: "zh" | "en";
+    createId?: () => string;
+};
+
+/**
+ * 设定表派生编排（纯函数）：锁定图逐张落图片节点成行（主锁定图排第一，作身份锚点），
+ * 其下左对齐落一个生成配置节点，参考图逐张连线进配置节点，并写 referenceOrder +
+ * referenceRoles（全标 character），生成定稿时既有参考角色清单会随上下文下发。
+ * origin 是参考图行左上角。无任何可用锁定图时返回 null（与一键落画布同口径），
+ * 调用方据此显形失败，不静默无事发生。
+ */
+export function buildCharacterSheetDeployment(subject: Subject, kind: CharacterSheetKind, origin: { x: number; y: number }, options: CharacterSheetOptions = {}): CharacterSheetDeployment | null {
+    const usable = subjectReferenceList(subject).filter((reference) => reference.url || reference.storageKey);
+    if (!usable.length) return null;
+    const primary = primaryLockReference(subject);
+    const primaryIndex = primary ? usable.findIndex((reference) => reference.assetId === primary.assetId && reference.storageKey === primary.storageKey && reference.url === primary.url && reference.role === primary.role) : -1;
+    const ordered = primaryIndex > 0 ? [usable[primaryIndex], ...usable.filter((_, index) => index !== primaryIndex)] : usable;
+    const createId = options.createId ?? nanoid;
+    const prompt = buildCharacterSheetPrompt(subject, kind, options.lang ?? "zh");
+    const imageSize = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+    const configSize = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
+    const nodes: CanvasNodeData[] = ordered.map((reference, index) => ({
+        id: createId(),
+        type: CanvasNodeType.Image,
+        title: reference.label,
+        position: { x: origin.x + index * (imageSize.width + 24), y: origin.y },
+        width: imageSize.width,
+        height: imageSize.height,
+        metadata: { content: reference.url, storageKey: reference.storageKey, mimeType: "image/png" },
+    }));
+    const referenceIds = nodes.map((node) => node.id);
+    const configNode: CanvasNodeData = {
+        id: createId(),
+        type: CanvasNodeType.Config,
+        title: options.title ?? `${subject.name} ${kind === "expression" ? "表情表" : "三视图"}`,
+        position: { x: origin.x, y: origin.y + imageSize.height + 56 },
+        width: configSize.width,
+        height: configSize.height,
+        metadata: {
+            content: "",
+            status: "idle",
+            generationMode: "image",
+            composerContent: prompt,
+            ...(options.model ? { model: options.model } : {}),
+            size: CHARACTER_SHEET_SIZE[kind],
+            count: 1,
+            referenceOrder: referenceIds,
+            referenceRoles: Object.fromEntries(referenceIds.map((id) => [id, "character" as const])),
+        },
+    };
+    nodes.push(configNode);
+    return {
+        nodes,
+        connections: referenceIds.map((fromNodeId) => ({ id: createId(), fromNodeId, toNodeId: configNode.id })),
+        configNodeId: configNode.id,
+        referenceCount: ordered.length,
+        prompt,
+    };
 }
 
 /* ------------------------------------------------------------------ 一致性检查 */

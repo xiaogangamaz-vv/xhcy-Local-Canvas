@@ -29,6 +29,7 @@ export type SubjectSaveInput = {
     name: string;
     kind?: SubjectKind;
     themeId?: string;
+    folder?: string;
     profile?: Partial<SubjectProfile>;
     lockImages?: SubjectLockImage[];
     tags?: string[];
@@ -53,6 +54,7 @@ export function validateSubjectSaveInput(input: unknown): string | null {
     if (typeof data.name !== "string" || !data.name.trim()) return "subjects_save 缺少主体名称 name";
     if (data.kind !== undefined && !SUBJECT_KINDS.includes(data.kind as SubjectKind)) return `subjects_save 的 kind 不合法：${String(data.kind)}（仅 character / scene / prop / other）`;
     if (data.themeId !== undefined && typeof data.themeId !== "string") return "subjects_save 的 themeId 必须是字符串";
+    if (data.folder !== undefined && typeof data.folder !== "string") return "subjects_save 的 folder 必须是字符串（嵌套路径，如 电商/模特）";
     if (data.profile !== undefined) {
         if (!data.profile || typeof data.profile !== "object" || Array.isArray(data.profile)) return "subjects_save 的 profile 必须是对象";
         for (const field of ["appearance", "outfit", "personality"] as const) {
@@ -106,6 +108,7 @@ export async function executeSubjectSave(input: SubjectSaveInput, deps: SubjectS
                 name,
                 kind,
                 themeId: input.themeId !== undefined ? input.themeId : existing.themeId,
+                folder: input.folder !== undefined ? input.folder : existing.folder,
                 profile,
                 lockImages: input.lockImages !== undefined ? input.lockImages : existing.lockImages,
                 tags: input.tags !== undefined ? input.tags : existing.tags,
@@ -118,7 +121,7 @@ export async function executeSubjectSave(input: SubjectSaveInput, deps: SubjectS
         return { subject, action: "updated" };
     }
     const subject = createSubject(
-        { name, kind, themeId: input.themeId, profile: input.profile, lockImages: input.lockImages, tags: input.tags },
+        { name, kind, themeId: input.themeId, folder: input.folder, profile: input.profile, lockImages: input.lockImages, tags: input.tags },
         { id: deps.id, now: deps.now },
     );
     await save([subject, ...loaded.subjects]);
@@ -148,7 +151,7 @@ export async function executeSubjectSaveOps(entries: SubjectSaveOpEntry[], deps:
     return outcome;
 }
 
-export type SubjectSummary = { id: string; name: string; kind: SubjectKind; themeId?: string; lockImageCount: number };
+export type SubjectSummary = { id: string; name: string; kind: SubjectKind; themeId?: string; folder?: string; lockImageCount: number };
 
 /** canvas_subjects_list 的回答：只给条目元信息与锁定图数量，不含任何图片字节。存储损坏时抛错（原文不读不写）。 */
 export async function listSubjectSummaries(deps: { loadLibrary?: () => Promise<SubjectLibraryLoad> } = {}): Promise<{ subjects: SubjectSummary[] }> {
@@ -160,6 +163,7 @@ export async function listSubjectSummaries(deps: { loadLibrary?: () => Promise<S
             name: subject.name,
             kind: subject.kind,
             ...(subject.themeId ? { themeId: subject.themeId } : {}),
+            ...(subject.folder ? { folder: subject.folder } : {}),
             lockImageCount: subject.lockImages.length,
         })),
     };

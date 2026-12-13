@@ -18,22 +18,33 @@ import {
 } from "@/lib/canvas/voice-library";
 
 /**
- * 音色库的读写 hook：加载一次、变更即落盘（损坏态只读、绝不覆盖原文，与主体库同一纪律）。
+ * 音色库的读写 hook：先加载已保存音色、加载完成前不许写（#12b），变更即落盘
+ * （损坏态只读、绝不覆盖原文，与主体库同一纪律）。
  * 预设条与配音弹窗共用这一个状态源，避免两处列表各自漂移。
+ * 加载完成前 presets 是空占位：此时 create/update/remove 若放行，commit 会把
+ * 已保存的整份音色库覆盖成空基线上的新列表——故写操作一律等 loaded；
+ * 加载本身失败（存储读不到）显形为 loadError 并同样禁写，不静默当空库。
  */
 export function useVoiceLibrary() {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const [state, setState] = useState<VoiceLibraryLoad>({ presets: [], corrupt: false });
     const [loaded, setLoaded] = useState(false);
+    const [loadError, setLoadError] = useState<string | null>(null);
 
     useEffect(() => {
         let live = true;
-        void loadVoiceLibrary().then((next) => {
-            if (!live) return;
-            setState(next);
-            setLoaded(true);
-        });
+        void loadVoiceLibrary().then(
+            (next) => {
+                if (!live) return;
+                setState(next);
+                setLoaded(true);
+            },
+            (error: unknown) => {
+                if (!live) return;
+                setLoadError(error instanceof Error ? error.message : String(error));
+            },
+        );
         return () => {
             live = false;
         };
@@ -49,33 +60,33 @@ export function useVoiceLibrary() {
 
     const create = useCallback(
         (input: Parameters<typeof createVoicePreset>[0]) => {
-            if (state.corrupt) return null;
+            if (!loaded || loadError || state.corrupt) return null;
             const preset = createVoicePreset(input);
             commit([preset, ...state.presets]);
             return preset;
         },
-        [commit, state.corrupt, state.presets],
+        [commit, loaded, loadError, state.corrupt, state.presets],
     );
 
     const update = useCallback(
         (id: string, patch: Partial<Omit<VoicePreset, "id" | "createdAt">>) => {
-            if (state.corrupt) return;
+            if (!loaded || loadError || state.corrupt) return;
             const next = updateVoicePreset(state.presets, id, patch);
             if (next !== state.presets) commit(next);
         },
-        [commit, state.corrupt, state.presets],
+        [commit, loaded, loadError, state.corrupt, state.presets],
     );
 
     const remove = useCallback(
         (id: string) => {
-            if (state.corrupt) return;
+            if (!loaded || loadError || state.corrupt) return;
             const next = removeVoicePreset(state.presets, id);
             if (next !== state.presets) commit(next);
         },
-        [commit, state.corrupt, state.presets],
+        [commit, loaded, loadError, state.corrupt, state.presets],
     );
 
-    return { presets: state.presets, corrupt: state.corrupt, loaded, create, update, remove };
+    return { presets: state.presets, corrupt: state.corrupt, loaded, loadError, create, update, remove };
 }
 
 export type VoiceLibraryApi = ReturnType<typeof useVoiceLibrary>;
@@ -103,6 +114,8 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
     const [renamingId, setRenamingId] = useState<string | null>(null);
     const [renameText, setRenameText] = useState("");
     const muted = theme.node.muted;
+    // 已保存音色加载完成前整条只读（#12b）：空占位列表不许被当成真空库操作。
+    const unavailable = !library.loaded || Boolean(library.loadError) || library.corrupt;
 
     const applyPreset = (id: string) => {
         const preset = library.presets.find((item) => item.id === id);
@@ -130,16 +143,18 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                     {t("settingsPanels.audio.presets.title")}
                 </div>
                 <div className="flex items-center gap-1">
-                    <Button type="text" size="small" icon={<Plus className="size-3.5" />} disabled={library.corrupt} onClick={() => setSaving((value) => !value)}>
+                    <Button type="text" size="small" icon={<Plus className="size-3.5" />} disabled={unavailable} onClick={() => setSaving((value) => !value)}>
                         {t("settingsPanels.audio.presets.saveAs")}
                     </Button>
-                    <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => setManaging((value) => !value)}>
+                    <Button type="text" size="small" icon={<Pencil className="size-3.5" />} disabled={unavailable} onClick={() => setManaging((value) => !value)}>
                         {t("settingsPanels.audio.presets.manage")}
                     </Button>
                 </div>
             </div>
             <Select
                 className="w-full"
+                disabled={unavailable}
+                loading={!library.loaded && !library.loadError}
                 value={selectedId}
                 placeholder={t("settingsPanels.audio.presets.selectPlaceholder")}
                 options={library.presets.map((preset) => ({ value: preset.id, label: `${preset.name} · ${audioVoiceLabel(preset.voice)}` }))}
@@ -174,9 +189,9 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                                         <span className="shrink-0 text-xs" style={{ color: muted }}>
                                             {audioVoiceLabel(preset.voice)} · {preset.model || t("settingsPanels.audio.presets.modelCurrent")}
                                         </span>
-                                        <Button type="text" size="small" icon={<Pencil className="size-3.5" />} disabled={library.corrupt} onClick={() => { setRenamingId(preset.id); setRenameText(preset.name); }} />
+                                        <Button type="text" size="small" icon={<Pencil className="size-3.5" />} disabled={unavailable} onClick={() => { setRenamingId(preset.id); setRenameText(preset.name); }} />
                                         <Popconfirm title={t("settingsPanels.audio.presets.deleteConfirm")} onConfirm={() => library.remove(preset.id)} okText={t("settingsPanels.audio.presets.delete")} cancelText={t("canvas.dubbing.close")}>
-                                            <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} disabled={library.corrupt} />
+                                            <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} disabled={unavailable} />
                                         </Popconfirm>
                                     </>
                                 )}
@@ -186,6 +201,12 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                         <div className="text-xs" style={{ color: muted }}>{t("settingsPanels.audio.presets.empty")}</div>
                     )}
                 </div>
+            ) : null}
+            {!library.loaded && !library.loadError ? (
+                <div className="text-xs" style={{ color: muted }}>{t("settingsPanels.audio.presets.loading")}</div>
+            ) : null}
+            {library.loadError ? (
+                <div className="text-xs" style={{ color: theme.error.strong }}>{t("settingsPanels.audio.presets.loadFailed", { error: library.loadError })}</div>
             ) : null}
             {library.corrupt ? (
                 <div className="text-xs" style={{ color: theme.error.strong }}>{t("settingsPanels.audio.presets.corrupt")}</div>

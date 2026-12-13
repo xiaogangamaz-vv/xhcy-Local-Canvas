@@ -22,7 +22,7 @@ export type CanvasAgentOp =
     | { type: "select_nodes"; ids: string[] }
     | { type: "run_generation"; nodeId: string; mode?: "text" | "image" | "video" | "audio"; prompt?: string }
     /** 主体存档：不落画布节点，由面板层摘出后直调主体库执行（见 subject-library-agent），这里只登记为已知类型。 */
-    | { type: "subjects_save"; name: string; kind?: SubjectKind; themeId?: string; profile?: Partial<SubjectProfile>; lockImages?: SubjectLockImage[]; tags?: string[] }
+    | { type: "subjects_save"; name: string; kind?: SubjectKind; themeId?: string; folder?: string; profile?: Partial<SubjectProfile>; lockImages?: SubjectLockImage[]; tags?: string[] }
     /** 文档写入（M4）：不落画布节点，由面板层摘出后直调文档执行层（见 document-agent），这里只登记为已知类型。 */
     | { type: "docs_write"; docId?: string; parentId?: string | null; title?: string; kind?: DocumentKind; content?: string; baseRevision?: number }
     /** 文档删除（M4）：同 docs_write，连同整棵子树删除。 */

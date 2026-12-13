@@ -103,8 +103,8 @@ export function buildCanvasToolRequest(name: ToolName, input: Record<string, unk
     if (name === "canvas_subjects_save") {
         // 主体存档翻译成单个 subjects_save op 随 canvas_apply_ops 转发网页：网页侧不走节点分发，
         // 由面板摘出后直调主体库执行（查建/查改、损坏拒写都在那一层），回执再并回这一批。
-        const data = input as { name: string; kind?: string; themeId?: string; profile?: Record<string, unknown>; lockImages?: unknown[]; tags?: string[] };
-        return applyOps([{ type: "subjects_save", name: data.name, kind: data.kind, themeId: data.themeId, profile: data.profile, lockImages: data.lockImages, tags: data.tags }]);
+        const data = input as { name: string; kind?: string; themeId?: string; folder?: string; profile?: Record<string, unknown>; lockImages?: unknown[]; tags?: string[] };
+        return applyOps([{ type: "subjects_save", name: data.name, kind: data.kind, themeId: data.themeId, folder: data.folder, profile: data.profile, lockImages: data.lockImages, tags: data.tags }]);
     }
     if (name === "canvas_docs_write") {
         // 文档写入与主体存档同路：翻译成单个 docs_write op 随 canvas_apply_ops 转发网页，

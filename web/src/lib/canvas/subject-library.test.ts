@@ -6,10 +6,13 @@ import {
     createSubjectFromTheme,
     findSubject,
     loadAvailableSceneThemes,
+    listSubjectFolders,
     loadSubjectLibrary,
+    normalizeSubjectFolder,
     parseSubjectLibrary,
     removeSubject,
     serializeSubjectLibrary,
+    subjectInFolder,
     subjectReferenceList,
     updateSubject,
     type CreateSubjectFromThemeDeps,
@@ -228,6 +231,64 @@ describe("createSubjectFromTheme", () => {
 
     test("a non-string themeId in storage is rejected as corrupt", () => {
         const bad = JSON.stringify({ version: 1, subjects: [{ id: "s", name: "x", kind: "scene", themeId: 42, createdAt: NOW, updatedAt: NOW }] });
+        expect(parseSubjectLibrary(bad)).toBeNull();
+    });
+});
+
+describe("subject folders (#4)", () => {
+    const inFolder = (id: string, folder?: string) => createSubject({ name: id, folder }, { id, now: NOW });
+
+    test("normalizeSubjectFolder trims segments and drops empties; blank means uncategorized", () => {
+        expect(normalizeSubjectFolder(" 电商 / 模特 ")).toBe("电商/模特");
+        expect(normalizeSubjectFolder("/电商//模特/")).toBe("电商/模特");
+        expect(normalizeSubjectFolder("")).toBeUndefined();
+        expect(normalizeSubjectFolder("  /  ")).toBeUndefined();
+        expect(normalizeSubjectFolder(undefined)).toBeUndefined();
+        expect(normalizeSubjectFolder(42)).toBeUndefined();
+    });
+
+    test("createSubject stores the normalized folder; update can move or clear it", () => {
+        const created = inFolder("s1", " 电商/模特 ");
+        expect(created.folder).toBe("电商/模特");
+        const moved = updateSubject([created], "s1", { folder: "短剧" }, LATER);
+        expect(moved[0].folder).toBe("短剧");
+        const cleared = updateSubject(moved, "s1", { folder: "" }, LATER);
+        expect(cleared[0].folder).toBeUndefined();
+        const untouched = updateSubject([created], "s1", { name: "改名" }, LATER);
+        expect(untouched[0].folder).toBe("电商/模特");
+    });
+
+    test("listSubjectFolders derives intermediate folders and badge counts include nested subjects", () => {
+        const subjects = [inFolder("a", "电商/模特"), inFolder("b", "电商/模特/夏装"), inFolder("c", "电商"), inFolder("d", "短剧"), inFolder("e")];
+        expect(listSubjectFolders(subjects)).toEqual([
+            { path: "电商", name: "电商", depth: 0, count: 3, directCount: 1 },
+            { path: "电商/模特", name: "模特", depth: 1, count: 2, directCount: 1 },
+            { path: "电商/模特/夏装", name: "夏装", depth: 2, count: 1, directCount: 1 },
+            { path: "短剧", name: "短剧", depth: 0, count: 1, directCount: 1 },
+        ]);
+        expect(listSubjectFolders([])).toEqual([]);
+        expect(listSubjectFolders([inFolder("x")])).toEqual([]);
+    });
+
+    test("a folder with only nested subjects still appears with the nested count", () => {
+        expect(listSubjectFolders([inFolder("a", "电商/模特")])).toEqual([
+            { path: "电商", name: "电商", depth: 0, count: 1, directCount: 0 },
+            { path: "电商/模特", name: "模特", depth: 1, count: 1, directCount: 1 },
+        ]);
+    });
+
+    test("subjectInFolder matches the folder itself and descendants, not prefix lookalikes", () => {
+        expect(subjectInFolder(inFolder("a", "电商/模特"), "电商")).toBe(true);
+        expect(subjectInFolder(inFolder("a", "电商/模特"), "电商/模特")).toBe(true);
+        expect(subjectInFolder(inFolder("a", "电商城"), "电商")).toBe(false);
+        expect(subjectInFolder(inFolder("a"), undefined)).toBe(true);
+        expect(subjectInFolder(inFolder("a", "电商"), undefined)).toBe(false);
+    });
+
+    test("folder survives a serialize/parse round trip; legacy payloads without it parse as uncategorized", () => {
+        const parsed = parseSubjectLibrary(serializeSubjectLibrary([inFolder("a", "电商/模特"), inFolder("b")]));
+        expect(parsed?.map((subject) => subject.folder)).toEqual(["电商/模特", undefined]);
+        const bad = JSON.stringify({ version: 1, subjects: [{ id: "s", name: "x", kind: "scene", folder: 42, createdAt: NOW, updatedAt: NOW }] });
         expect(parseSubjectLibrary(bad)).toBeNull();
     });
 });
