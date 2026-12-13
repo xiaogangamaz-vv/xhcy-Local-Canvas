@@ -5,11 +5,13 @@ import { Lock, Puzzle, RefreshCw, Star, TriangleAlert, X } from "lucide-react";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
 import { IMAGE_INFO_AUTO_SHOW_MIN_ZOOM, type CanvasLodTier } from "@/lib/canvas/canvas-lod";
+import { sanitizeGroupColor } from "@/lib/canvas/group-actions";
 import { videoPosterKey } from "@/lib/canvas/video-poster";
 import { previewUrlFor, videoPosterUrlFor } from "@/services/image-storage";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { computeKeyboardMoveIds, setKeyboardMovePreview, useKeyboardMovePreview } from "@/lib/canvas/keyboard-move-preview";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
+import type { ConnectionDragTargetState } from "@/lib/canvas/canvas-node-geometry";
 import { getSandboxNodeFields } from "@/lib/canvas/plugin-sandbox-bridge";
 import { SandboxNodeFrame } from "@/components/canvas/nodes/sandbox-node-frame";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -41,6 +43,8 @@ type CanvasNodeProps = {
     isAgentTouched?: boolean;
     isConnectionTarget: boolean;
     isConnecting: boolean;
+    /** 拖线期全局分类（#13）：connectable 描边提示可连、blocked 置灰；非拖线期 undefined。 */
+    connectionDragState?: ConnectionDragTargetState;
     referenceSelectionState?: "target" | "disabled" | "available";
     showPanel: boolean;
     showImageInfo: boolean;
@@ -75,6 +79,7 @@ type CanvasNodeProps = {
     onSetBatchPrimary?: (nodeId: string, itemId: string) => void;
     onDuplicateBatchImage?: (node: CanvasNodeData, imageId: string) => void;
     onDownloadBatchImage?: (node: CanvasNodeData, imageId: string) => void;
+    onDownloadBatchText?: (node: CanvasNodeData, textId: string) => void;
     onRetryBatchImage?: (node: CanvasNodeData, imageId: string) => void;
     onDeleteBatchImage?: (nodeId: string, imageId: string) => void;
     onRetry?: (node: CanvasNodeData) => void;
@@ -95,6 +100,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     isAgentTouched = false,
     isConnectionTarget,
     isConnecting,
+    connectionDragState,
     referenceSelectionState,
     showPanel,
     showImageInfo,
@@ -125,6 +131,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onSetBatchPrimary,
     onDuplicateBatchImage,
     onDownloadBatchImage,
+    onDownloadBatchText,
     onRetryBatchImage,
     onDeleteBatchImage,
     onRetry,
@@ -144,6 +151,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
     const isGroup = data.type === CanvasNodeType.Group;
+    const groupColor = isGroup ? sanitizeGroupColor(data.metadata?.groupColor) : undefined;
     const batchCount = data.type === CanvasNodeType.Image ? data.metadata?.images?.length || 0 : data.type === CanvasNodeType.Text ? data.metadata?.texts?.length || 0 : 0;
     const isBatchRoot = batchCount > 1;
     // Nodes with the interaction/move toggle ignore content pointer events in move mode and allow interaction in interactive mode.
@@ -403,15 +411,17 @@ export const CanvasNode = React.memo(function CanvasNode({
     return (
         <div
             data-node-id={data.id}
+            data-connection-drag-state={connectionDragState}
             tabIndex={referenceSelectionState ? -1 : 0}
             role="article"
             aria-label={data.title || t("canvas.node.untitled")}
-            className={`node-element group/node absolute flex select-none flex-col transition-shadow duration-200 ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"} ${referenceSelectionState === "available" ? "cursor-pointer" : referenceSelectionState ? "cursor-not-allowed" : ""}`}
+            className={`node-element group/node absolute flex select-none flex-col transition-shadow duration-200 ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"} ${referenceSelectionState === "available" ? "cursor-pointer" : referenceSelectionState || connectionDragState === "blocked" ? "cursor-not-allowed" : ""}`}
             style={{
                 transform: `translate(${data.position.x + (previewOffset?.x || 0)}px, ${data.position.y + (previewOffset?.y || 0)}px)`,
                 width: data.width,
                 height: data.height,
-                transition: "box-shadow 200ms ease",
+                transition: "box-shadow 200ms ease, opacity 150ms ease",
+                opacity: connectionDragState === "blocked" ? 0.45 : undefined,
                 contain: "layout style",
                 outline: keyboardFocused ? `2px solid ${theme.selection.stroke}` : undefined,
                 outlineOffset: keyboardFocused ? 3 : undefined,
@@ -476,10 +486,17 @@ export const CanvasNode = React.memo(function CanvasNode({
             <div
                 className="relative h-full w-full overflow-visible rounded-3xl border-2"
                 style={{
-                    background: isGroup ? "transparent" : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
-                    borderColor: isGroup ? (isGroupDropTarget || isActive ? theme.selection.stroke : theme.node.stroke) : hasImageContent ? imageBorderColor : isActive ? theme.selection.stroke : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
+                    background: isGroup ? (groupColor ? `${groupColor}14` : "transparent") : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
+                    borderColor: isGroup ? (isGroupDropTarget || isActive ? theme.selection.stroke : groupColor || theme.node.stroke) : hasImageContent ? imageBorderColor : isActive ? theme.selection.stroke : connectionDragState === "connectable" ? theme.node.activeStroke : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
                     borderStyle: isGroup ? "dashed" : "solid",
-                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${theme.selection.stroke}66, inset 0 0 0 999px ${theme.selection.stroke}10` : isActive ? `0 0 0 1px ${theme.selection.stroke}55` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
+                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${theme.selection.stroke}66, inset 0 0 0 999px ${theme.selection.stroke}10` : isActive ? `0 0 0 1px ${theme.selection.stroke}55` : connectionDragState === "connectable" ? `0 0 0 2px ${theme.node.activeStroke}66` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
+                }}
+                onPointerDown={(event) => {
+                    // 触摸/笔拖节点（#13）：兼容 mousedown 在触摸期不触发移动，转发同一入口并
+                    // preventDefault 抑制兼容鼠标事件防双启动；鼠标指针仍走 onMouseDown。
+                    if (event.pointerType === "mouse" || referenceSelectionState) return;
+                    event.preventDefault();
+                    onMouseDown(event, data.id);
                 }}
                 onMouseDown={(event) => {
                     if (!referenceSelectionState) onMouseDown(event, data.id);
@@ -541,6 +558,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onSetBatchPrimary={(itemId) => onSetBatchPrimary?.(data.id, itemId)}
                         onDuplicateBatchImage={(imageId) => onDuplicateBatchImage?.(data, imageId)}
                         onDownloadBatchImage={(imageId) => onDownloadBatchImage?.(data, imageId)}
+                        onDownloadBatchText={(textId) => onDownloadBatchText?.(data, textId)}
                         onRetryBatchImage={(imageId) => onRetryBatchImage?.(data, imageId)}
                         onDeleteBatchImage={(imageId) => onDeleteBatchImage?.(data.id, imageId)}
                         onViewBatchImage={(imageId) => onViewImage?.(data, imageId)}
@@ -804,6 +822,11 @@ function ConnectionHandleDot({ side, visible, onMouseDown }: { side: "left" | "r
                 side === "left" ? "-left-6" : "-right-6"
             } ${visible ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"}`}
             onMouseDown={onMouseDown}
+            onPointerDown={(event) => {
+                if (event.pointerType === "mouse") return;
+                event.preventDefault();
+                onMouseDown(event);
+            }}
         >
             <div className="size-3 rounded-full border-2 transition-all hover:scale-125" style={{ background: theme.node.panel, borderColor: theme.node.muted }} />
         </div>

@@ -21,7 +21,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentProviderDiagnostics, type AgentPendingAsk, type AgentPendingToolCall, type AgentPermissionMode, type AgentQueuedMessage, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
-import { decodeChannelModel, encodeChannelModel, resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
+import { decodeChannelModel, encodeChannelModel, resolveAgentModelValue, resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
 import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
 import { type CanvasAgentOp, type CanvasAgentOpReceipt, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { executeDocsOps, getDocumentTreeForAgent, notifyDocsChanged, readDocumentForAgent, validateDocsDeleteInput, validateDocsWriteInput, type DocsOpEntry } from "@/lib/canvas/document-agent";
@@ -306,7 +306,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             ),
         [aiConfig],
     );
-    const effectiveNativeModelValue = nativeModelValue || aiConfig.textModel;
+    const effectiveNativeModelValue = resolveAgentModelValue(aiConfig, nativeModelValue);
     const effectiveNativeModelName = decodeChannelModel(effectiveNativeModelValue)?.model || effectiveNativeModelValue;
     // 通用 provider 的模型选择器取值（F3）：选项 = diagnostics 清单；已存选择不在清单内时仍显示该值一项（清单未就绪时不假装只有默认）。
     const genericProviderModels = isGenericRuntime(runtime) ? findProvider(providers, runtime)?.models || [] : [];
@@ -1125,7 +1125,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const sendNativePrompt = async (requestPrompt: string, rawPrompt: string, files: AgentAttachment[], canvasReferences: CanvasResourceReference[], skillNameOverride?: string): Promise<boolean> => {
         const currentState = useAgentStore.getState();
         if (!currentState.connected || !requestPrompt || currentState.sending || currentState.waiting) return false;
-        let resolved = resolveModelRequestConfig(useConfigStore.getState().config, nativeModelValue || useConfigStore.getState().config.textModel);
+        let resolved = resolveModelRequestConfig(useConfigStore.getState().config, resolveAgentModelValue(useConfigStore.getState().config, nativeModelValue));
         if (!resolved.baseUrl.trim() || !resolved.apiKey.trim() || !resolved.model) {
             addMessage({ role: "error", title: rt("nativeConfigMissing"), text: rt("nativeConfigMissingDescription") });
             useConfigStore.getState().openConfigDialog();

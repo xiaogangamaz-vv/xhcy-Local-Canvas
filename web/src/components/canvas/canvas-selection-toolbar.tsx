@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import { Group, Ungroup } from "lucide-react";
+import { Group, Plus, Ungroup } from "lucide-react";
 import { Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -18,6 +18,8 @@ export function CanvasSelectionToolbar({
     canUngroup,
     onGroup,
     onUngroup,
+    onFrameDragStart,
+    onConnectStart,
 }: {
     nodes: CanvasNodeData[];
     viewport: ViewportTransform;
@@ -26,6 +28,10 @@ export function CanvasSelectionToolbar({
     canUngroup: boolean;
     onGroup: () => void;
     onUngroup: () => void;
+    /** 整选区按框移动：拖选区框边缘移动全部选中节点（#17）。 */
+    onFrameDragStart?: (event: React.MouseEvent) => void;
+    /** 拖加号连整个选区：从加号拖到目标节点，选区逐节点连线（#17）。 */
+    onConnectStart?: (event: React.MouseEvent) => void;
 }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -38,6 +44,16 @@ export function CanvasSelectionToolbar({
     const height = (bounds.bottom - bounds.top) * viewport.k + SELECTION_PAD * 2;
     const showActions = showToolbar && (canGroup || canUngroup);
 
+    const edgeClass = "absolute cursor-move";
+    const edgeProps = onFrameDragStart
+        ? {
+              title: t("canvas.nodeToolbar.selectionDragTitle"),
+              onMouseDown: (event: React.MouseEvent) => {
+                  event.stopPropagation();
+                  onFrameDragStart(event);
+              },
+          }
+        : {};
     return (
         <>
             <svg className="pointer-events-none absolute z-[65] overflow-visible" style={{ left, top, width, height }}>
@@ -56,6 +72,30 @@ export function CanvasSelectionToolbar({
                     strokeLinecap="round"
                 />
             </svg>
+            {onFrameDragStart ? (
+                <div className="absolute z-[66]" style={{ left, top, width, height }} data-selection-frame>
+                    <div {...edgeProps} className={edgeClass} style={{ left: 0, top: -5, width: "100%", height: 10 }} />
+                    <div {...edgeProps} className={edgeClass} style={{ left: 0, bottom: -5, width: "100%", height: 10 }} />
+                    <div {...edgeProps} className={edgeClass} style={{ left: -5, top: 0, width: 10, height: "100%" }} />
+                    <div {...edgeProps} className={edgeClass} style={{ right: -5, top: 0, width: 10, height: "100%" }} />
+                </div>
+            ) : null}
+            {onConnectStart ? (
+                <button
+                    type="button"
+                    data-selection-connect
+                    title={t("canvas.nodeToolbar.selectionConnectTitle")}
+                    aria-label={t("canvas.nodeToolbar.selectionConnectTitle")}
+                    className="absolute z-[67] flex size-6 -translate-y-1/2 cursor-crosshair items-center justify-center rounded-full border shadow-sm transition hover:scale-110"
+                    style={{ left: left + width + 6, top: top + height / 2, background: theme.toolbar.surface, color: theme.toolbar.surfaceText, borderColor: theme.toolbar.surfaceBorder }}
+                    onMouseDown={(event) => {
+                        event.stopPropagation();
+                        onConnectStart(event);
+                    }}
+                >
+                    <Plus className="size-4" />
+                </button>
+            ) : null}
             {showActions ? (
                 <div
                     className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border text-[15px]"

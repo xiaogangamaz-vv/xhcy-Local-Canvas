@@ -1,5 +1,5 @@
 import React from "react";
-import { ChevronRight, Star } from "lucide-react";
+import { ChevronRight, Download, Star } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -9,7 +9,7 @@ import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
 import { CanvasResourceMentionTextarea } from "../canvas-resource-mention-textarea";
 import { BatchFrame } from "./image-node-content";
 
-export function TextContent({ node, theme, isEditingContent, textareaRef, mentionReferences, batchExpanded, onContentChange, onStopEditing, onToggleBatch, onSetBatchPrimary }: CanvasNodeContentProps) {
+export function TextContent({ node, theme, isEditingContent, textareaRef, mentionReferences, batchExpanded, onContentChange, onStopEditing, onToggleBatch, onSetBatchPrimary, onDownloadBatchText }: CanvasNodeContentProps) {
     const { t } = useTranslation();
     const fontSize = node.metadata?.fontSize || 14;
     const textStyle = { fontSize: `${fontSize}px`, lineHeight: `${Math.round(fontSize * 1.65)}px`, color: theme.node.text, boxSizing: "border-box" } as React.CSSProperties;
@@ -26,7 +26,7 @@ export function TextContent({ node, theme, isEditingContent, textareaRef, mentio
             {batchExpanded
                 ? texts
                       .filter((text) => text.id !== primaryTextId)
-                      .map((text, index) => <ExpandedTextCard key={text.id} node={node} text={text} index={index} onSetPrimary={() => onSetBatchPrimary?.(text.id)} />)
+                      .map((text, index) => <ExpandedTextCard key={text.id} node={node} text={text} index={index} onSetPrimary={() => onSetBatchPrimary?.(text.id)} onDownload={() => onDownloadBatchText?.(text.id)} />)
                 : null}
             <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl">
                 {isEditingContent ? (
@@ -79,7 +79,7 @@ export function TextContent({ node, theme, isEditingContent, textareaRef, mentio
     );
 }
 
-function ExpandedTextCard({ node, text, index, onSetPrimary }: { node: CanvasNodeData; text: CanvasNodeText; index: number; onSetPrimary: () => void }) {
+function ExpandedTextCard({ node, text, index, onSetPrimary, onDownload }: { node: CanvasNodeData; text: CanvasNodeText; index: number; onSetPrimary: () => void; onDownload: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const count = node.metadata?.texts?.length || 0;
@@ -115,10 +115,16 @@ function ExpandedTextCard({ node, text, index, onSetPrimary }: { node: CanvasNod
                     <div className="thin-scrollbar h-full overflow-y-auto whitespace-pre-wrap break-words px-4 pb-4 pt-14 font-mono text-sm leading-6" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
                         {text.content}
                     </div>
-                    <button type="button" className="pointer-events-none absolute right-2.5 top-2.5 flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium opacity-0 transition duration-150 hover:bg-black/5 group-hover/node:pointer-events-auto group-hover/node:opacity-100 dark:hover:bg-white/10" style={{ color: theme.node.text }} onClick={(event) => (event.stopPropagation(), onSetPrimary())}>
-                        <Star className="size-3.5" style={{ color: theme.selection.stroke }} />
-                        {t("canvas.node.setPrimaryText")}
-                    </button>
+                    <div className="pointer-events-none absolute right-2.5 top-2.5 flex items-center gap-1 opacity-0 transition duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
+                        <button type="button" className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} title={t("canvas.nodeToolbar.downloadText")} onClick={(event) => (event.stopPropagation(), onDownload())}>
+                            <Download className="size-3.5" />
+                            {t("common.download")}
+                        </button>
+                        <button type="button" className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} onClick={(event) => (event.stopPropagation(), onSetPrimary())}>
+                            <Star className="size-3.5" style={{ color: theme.selection.stroke }} />
+                            {t("canvas.node.setPrimaryText")}
+                        </button>
+                    </div>
                 </>
             ) : (
                 <TextSlotStatus text={text} />

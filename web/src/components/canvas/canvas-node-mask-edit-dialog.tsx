@@ -8,6 +8,10 @@ import { readImageMeta } from "@/lib/image-utils";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useImageEditorViewport } from "@/components/canvas/use-image-editor-viewport";
+import { SliderNumberInput } from "@/components/canvas/slider-number-input";
+
+import { sanitizeMaskStrokes } from "@/lib/canvas/mask-strokes";
+import type { CanvasMaskStroke } from "@/types/canvas";
 
 export type CanvasImageMaskEditPayload = {
     prompt: string;
@@ -17,14 +21,14 @@ export type CanvasImageMaskEditPayload = {
 
 type DrawMode = "paint" | "erase";
 type Point = { x: number; y: number };
-type MaskStroke = { mode: DrawMode; size: number; points: Point[] };
+type MaskStroke = CanvasMaskStroke;
 type BrushPreview = { x: number; y: number; size: number; adjusting: boolean };
 
 const defaultBrushSize = 100;
 const maskOverlayColor = "#2563eb";
 const maskOverlayAlpha = 0.4;
 
-export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: { dataUrl: string; open: boolean; onClose: () => void; onConfirm: (payload: CanvasImageMaskEditPayload) => void }) {
+export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm, initialStrokes, onStrokesChange }: { dataUrl: string; open: boolean; onClose: () => void; onConfirm: (payload: CanvasImageMaskEditPayload) => void; initialStrokes?: CanvasMaskStroke[]; onStrokesChange?: (strokes: CanvasMaskStroke[]) => void }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const maskCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -50,10 +54,11 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
         setBrushSize(defaultBrushSize);
         setMode("paint");
         setError("");
-        setHistorySize(0);
+        const restored = sanitizeMaskStrokes(initialStrokes);
+        setHistorySize(restored.length);
         setRedoSize(0);
         setBrushPreview(null);
-        historyRef.current = [];
+        historyRef.current = restored;
         redoRef.current = [];
         brushAdjustRef.current = null;
         drawingRef.current = { active: false, stroke: null };
@@ -63,6 +68,8 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
     useEffect(() => {
         clearCanvas(maskCanvasRef.current);
         clearCanvas(previewCanvasRef.current);
+        // 恢复的标注笔触重放为可编辑层（撤销/续画都作用在同一份笔触上）。
+        if (image && historyRef.current.length) replayMask(historyRef.current, maskCanvasRef.current, previewCanvasRef.current);
     }, [image]);
 
     const draw = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -150,6 +157,7 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
         drawingRef.current = { active: false, stroke: null };
         if (stroke?.points.length) {
             historyRef.current.push(stroke);
+            onStrokesChange?.([...historyRef.current]);
             setHistorySize(historyRef.current.length);
             redoRef.current = [];
             setRedoSize(0);
@@ -163,8 +171,9 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
         setHistorySize(historyRef.current.length);
         setRedoSize(redoRef.current.length);
         replayMask(historyRef.current, maskCanvasRef.current, previewCanvasRef.current);
+        onStrokesChange?.([...historyRef.current]);
         setError("");
-    }, []);
+    }, [onStrokesChange]);
 
     const redoMask = useCallback(() => {
         if (drawingRef.current.active || !redoRef.current.length) return;
@@ -173,11 +182,13 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
         setHistorySize(historyRef.current.length);
         setRedoSize(redoRef.current.length);
         replayMask(historyRef.current, maskCanvasRef.current, previewCanvasRef.current);
+        onStrokesChange?.([...historyRef.current]);
         setError("");
-    }, []);
+    }, [onStrokesChange]);
 
     const resetMask = () => {
         historyRef.current = [];
+        onStrokesChange?.([]);
         redoRef.current = [];
         setHistorySize(0);
         setRedoSize(0);
@@ -304,7 +315,7 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
                     <div className="space-y-2">
                         <div className="flex items-center justify-between text-sm">
                             <span className="font-medium opacity-75">{t("canvas.editors.brushSize")}</span>
-                            <span className="font-semibold">{brushSize}px</span>
+                            <SliderNumberInput value={brushSize} min={8} max={160} step={2} suffix="px" ariaLabel={t("canvas.editors.brushSize")} onCommit={setBrushSize} />
                         </div>
                         <Slider min={8} max={160} step={2} value={brushSize} onChange={setBrushSize} />
                     </div>

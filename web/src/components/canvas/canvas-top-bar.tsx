@@ -189,6 +189,8 @@ export function CanvasTopBar({
                     <Shortcut keys={["Ctrl", "J"]} value={t("canvas.openAgent")} />
                     <Shortcut keys={["Delete / Backspace"]} value={t("canvas.shortcut.delete")} />
                     <Shortcut keys={["Esc"]} value={t("canvas.shortcut.escape")} />
+                    <Shortcut keys={["↑ ↓ ← →"]} value={t("canvas.shortcut.moveSelected")} />
+                    <Shortcut keys={["Enter"]} value={t("canvas.shortcut.openNodePanel")} />
                     <Shortcut keys={[t("canvas.shortcut.dropMedia")]} value={t("canvas.shortcut.upload")} />
                 </div>
             </Modal>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { Button, Image } from "antd";
-import { FileText, Group, Image as ImageIcon, Music2, Video, X } from "lucide-react";
+import { FileText, Group, Image as ImageIcon, Music2, Search, Video, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
@@ -12,6 +12,9 @@ import { CONFIG_REFERENCE_PATTERN } from "@/lib/canvas/reference-usage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 import { CanvasNodeReferenceBar, type CanvasReferenceAnnotation } from "./canvas-node-reference-bar";
+import { AudioAuditionButton } from "./canvas-prompt-chip-input";
+import { copyChipSelection, dropChip, makeChipDraggable } from "@/lib/canvas/prompt-chip-dom";
+import { createPromptHistory, filterMentionCandidates, pushPromptHistory, redoPromptHistory, undoPromptHistory } from "@/lib/canvas/prompt-editor-history";
 import { DirectorPicker } from "./director-picker";
 import type { CanvasConnection, CanvasGenerationMode, CanvasNodeData } from "@/types/canvas";
 
@@ -57,8 +60,15 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
     const [mention, setMention] = useState<MentionState | null>(null);
+    const [mentionSearch, setMentionSearch] = useState("");
     const [activeIndex, setActiveIndex] = useState(0);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
+    const historyRef = useRef(createPromptHistory());
+    const lastEmittedRef = useRef(value);
+    const forceRebuildRef = useRef(false);
+    const draggedChipRef = useRef<HTMLElement | null>(null);
+    const [editorHeight, setEditorHeight] = useState(112);
+    const savedRangeRef = useRef<Range | null>(null);
     const tokens = useMemo(() => parseComposerTokens(value), [value]);
     const cleanDirectorSelections = useMemo(() => sanitizeDirectorSelections(directorSelections), [directorSelections]);
     // 参考图标注的消毒口径与生成侧一致：只认当前输入里真实存在的资源节点（组展开到子节点）。
@@ -76,13 +86,12 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
     const referenceById = useMemo(() => new Map(inputs.map((input) => [input.nodeId, input])), [inputs]);
     const candidates = useMemo(() => {
         if (!mention) return [];
-        const query = (mention.query || "").trim().toLowerCase();
-        if (!query) return inputs;
-        return inputs.filter((input) => `${resourceLabel(input, inputs)} ${input.title} ${input.type === "group" ? "" : input.text || ""}`.toLowerCase().includes(query));
-    }, [inputs, mention]);
+        return filterMentionCandidates(inputs, [mention.query || "", mentionSearch], (input) => `${resourceLabel(input, inputs)} ${input.title} ${input.type === "group" ? "" : input.text || ""}`);
+    }, [inputs, mention, mentionSearch]);
 
     useEffect(() => {
-        if (document.activeElement === editorRef.current) return;
+        if (document.activeElement === editorRef.current && !forceRebuildRef.current) return;
+        forceRebuildRef.current = false;
         const editor = editorRef.current;
         if (!editor) return;
         editor.textContent = "";
@@ -92,16 +101,33 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                 return;
             }
             const input = referenceById.get(token.nodeId);
-            if (input) editor.append(createReferenceChip(input, inputs, theme, setImagePreview));
+            if (input) editor.append(createReferenceChip(input, inputs, theme, setImagePreview, (chip) => (draggedChipRef.current = chip)));
         });
     }, [inputs, referenceById, theme, tokens]);
 
-    const syncFromEditor = () => {
+    const emit = (next: string, structural = false) => {
+        if (next !== lastEmittedRef.current) pushPromptHistory(historyRef.current, lastEmittedRef.current, Date.now(), structural);
+        lastEmittedRef.current = next;
+        onChange(next);
+    };
+    const syncFromEditor = (structural = false) => {
         const editor = editorRef.current;
         if (!editor) return;
-        const next = serializeEditor(editor);
-        onChange(next);
+        emit(serializeEditor(editor), structural);
         syncMention();
+    };
+    const applyHistory = (direction: "undo" | "redo") => {
+        const editor = editorRef.current;
+        if (!editor) return;
+        const next = direction === "undo" ? undoPromptHistory(historyRef.current, lastEmittedRef.current) : redoPromptHistory(historyRef.current, lastEmittedRef.current);
+        if (next === null) return;
+        lastEmittedRef.current = next;
+        forceRebuildRef.current = true;
+        onChange(next);
+        requestAnimationFrame(() => {
+            editor.focus();
+            placeCaretAtEnd(editor);
+        });
     };
 
     const syncMention = () => {
@@ -111,20 +137,29 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
             closeMention();
             return;
         }
+        const selection = window.getSelection();
+        if (selection?.rangeCount) savedRangeRef.current = selection.getRangeAt(0).cloneRange();
         setMention({ query: match[1] || "" });
         setActiveIndex(0);
     };
 
     const closeMention = () => {
         setMention(null);
+        setMentionSearch("");
         setActiveIndex(0);
     };
 
     const insertReference = (input: NodeGenerationInput) => {
         const editor = editorRef.current;
         if (!editor) return;
+        if (document.activeElement !== editor && savedRangeRef.current) {
+            editor.focus();
+            const selection = window.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(savedRangeRef.current);
+        }
         removeActiveMention();
-        const chip = createReferenceChip(input, inputs, theme, setImagePreview);
+        const chip = createReferenceChip(input, inputs, theme, setImagePreview, (element) => (draggedChipRef.current = element));
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -140,7 +175,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
             placeCaretAtEnd(editor);
         }
         closeMention();
-        onChange(serializeEditor(editor));
+        emit(serializeEditor(editor), true);
     };
 
     const stopCanvasInteraction = (event: PointerEvent | MouseEvent) => event.stopPropagation();
@@ -168,8 +203,8 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                     ref={editorRef}
                     contentEditable
                     suppressContentEditableWarning
-                    className="thin-scrollbar min-h-28 max-h-72 w-full overflow-y-auto overscroll-contain whitespace-pre-wrap break-words px-3 py-2 text-sm leading-7 outline-none"
-                    style={{ color: theme.node.text }}
+                    className="thin-scrollbar w-full overflow-y-auto overscroll-contain whitespace-pre-wrap break-words px-3 py-2 text-sm leading-7 outline-none"
+                    style={{ color: theme.node.text, height: editorHeight }}
                     onInput={() => {
                         if (!composingRef.current) syncFromEditor();
                     }}
@@ -180,8 +215,34 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                         composingRef.current = false;
                         syncFromEditor();
                     }}
+                    onCopy={(event) => copyChipSelection(event, (chip) => (chip.dataset.referenceNodeId ? `@[node:${chip.dataset.referenceNodeId}]` : null), false)}
+                    onCut={(event) => {
+                        if (copyChipSelection(event, (chip) => (chip.dataset.referenceNodeId ? `@[node:${chip.dataset.referenceNodeId}]` : null), true)) requestAnimationFrame(() => syncFromEditor(true));
+                    }}
+                    onDragOver={(event) => {
+                        if (draggedChipRef.current) event.preventDefault();
+                    }}
+                    onDrop={(event) => {
+                        const editor = editorRef.current;
+                        if (!editor || !draggedChipRef.current) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (dropChip(editor, draggedChipRef.current, event, "[data-reference-node-id]")) syncFromEditor(true);
+                        draggedChipRef.current = null;
+                    }}
+                    onDragEnd={() => (draggedChipRef.current = null)}
                     onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
                         event.stopPropagation();
+                        if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "z") {
+                            event.preventDefault();
+                            applyHistory(event.shiftKey ? "redo" : "undo");
+                            return;
+                        }
+                        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+                            event.preventDefault();
+                            applyHistory("redo");
+                            return;
+                        }
                         if (mention && candidates.length) {
                             if (event.key === "ArrowDown") {
                                 event.preventDefault();
@@ -206,15 +267,38 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                         }
                         if ((event.key === "Backspace" || event.key === "Delete") && deleteAdjacentReference(event.key)) {
                             event.preventDefault();
-                            requestAnimationFrame(syncFromEditor);
+                            requestAnimationFrame(() => syncFromEditor(true));
                             return;
                         }
                         requestAnimationFrame(syncMention);
                     }}
-                    onBlur={() => window.setTimeout(closeMention, 120)}
+                    onBlur={(event) => {
+                        if ((event.relatedTarget as HTMLElement | null)?.closest("[data-canvas-composer-mention-menu]")) return;
+                        window.setTimeout(closeMention, 120);
+                    }}
                 />
-                {mention && candidates.length ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} /> : null}
+                {mention ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, Math.max(0, candidates.length - 1))} theme={theme} search={mentionSearch} onSearchChange={(value) => (setMentionSearch(value), setActiveIndex(0))} onSearchKeyDown={(key) => { if (key === "ArrowDown") setActiveIndex((index) => (candidates.length ? (index + 1) % candidates.length : 0)); else if (key === "ArrowUp") setActiveIndex((index) => (candidates.length ? (index - 1 + candidates.length) % candidates.length : 0)); else if (key === "Enter" && candidates.length) insertReference(candidates[Math.min(activeIndex, candidates.length - 1)]); else if (key === "Escape") closeMention(); }} onSelect={insertReference} /> : null}
             </div>
+            <div
+                role="separator"
+                aria-label={t("canvas.promptPanel.resizeEditor")}
+                title={t("canvas.promptPanel.resizeEditor")}
+                data-composer-resize-handle="true"
+                className="mx-auto mt-0.5 h-2 w-16 cursor-ns-resize rounded-full opacity-35 transition hover:opacity-80"
+                style={{ background: theme.toolbar.border }}
+                onPointerDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const startY = event.clientY;
+                    const startHeight = editorHeight;
+                    const controller = new AbortController();
+                    const move = (moveEvent: { clientY: number }) => setEditorHeight(Math.min(560, Math.max(72, startHeight + moveEvent.clientY - startY)));
+                    const stop = () => controller.abort();
+                    document.addEventListener("pointermove", move, { signal: controller.signal });
+                    document.addEventListener("pointerup", stop, { signal: controller.signal });
+                    document.addEventListener("pointercancel", stop, { signal: controller.signal });
+                }}
+            />
             {onDirectorSelectionsChange ? <DirectorPicker selections={cleanDirectorSelections} onSelectionsChange={onDirectorSelectionsChange} /> : null}
             {imagePreview ? <Image src={imagePreview} alt={t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>
@@ -222,7 +306,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
 
 }
 
-function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inputs: NodeGenerationInput[]; allInputs: NodeGenerationInput[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (input: NodeGenerationInput) => void }) {
+function MentionMenu({ inputs, allInputs, activeIndex, theme, search, onSearchChange, onSearchKeyDown, onSelect }: { inputs: NodeGenerationInput[]; allInputs: NodeGenerationInput[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; search: string; onSearchChange: (value: string) => void; onSearchKeyDown: (key: string) => void; onSelect: (input: NodeGenerationInput) => void }) {
     const selectedRef = useRef(false);
     const activeItemRef = useRef<HTMLButtonElement | null>(null);
 
@@ -237,7 +321,25 @@ function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inpu
     };
 
     return (
-        <div className="absolute left-2 top-[calc(100%+6px)] z-[90] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
+        <div data-canvas-composer-mention-menu="true" className="absolute left-2 top-[calc(100%+6px)] z-[90] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
+            <div className="flex items-center gap-1.5 px-2 py-1.5">
+                <Search className="size-3.5 shrink-0 opacity-50" />
+                <input
+                    value={search}
+                    placeholder={i18n.t("canvas.composer.mentionSearch")}
+                    aria-label={i18n.t("canvas.composer.mentionSearch")}
+                    className="min-w-0 flex-1 bg-transparent text-xs outline-none"
+                    onChange={(event) => onSearchChange(event.target.value)}
+                    onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key)) {
+                            event.preventDefault();
+                            onSearchKeyDown(event.key);
+                        }
+                    }}
+                />
+            </div>
+            {!inputs.length ? <div className="px-2 py-2 text-xs opacity-55">{i18n.t("canvas.composer.mentionNoMatch")}</div> : null}
             {inputs.map((input, index) => (
                 <button
                     key={input.nodeId}
@@ -252,6 +354,7 @@ function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inpu
                     }}
                 >
                     <ResourcePreview input={input} />
+                    {input.type === "audio" && input.audio?.url ? <AudioAuditionButton src={input.audio.url} /> : null}
                     <span className="min-w-0 flex-1">
                         <span className="block font-medium">{resourceLabel(input, allInputs)}</span>
                         <span className="block truncate opacity-65">{input.type === "group" ? i18n.t("canvas.node.nodeCount", { count: input.children.length }) : input.text || input.title}</span>
@@ -274,7 +377,7 @@ function ResourcePreview({ input }: { input: NodeGenerationInput }) {
     );
 }
 
-function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
+function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void, onDragStart: (chip: HTMLElement) => void) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.referenceNodeId = input.nodeId;
@@ -299,6 +402,7 @@ function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationI
         text.textContent = input.type === "text" ? input.text || input.title : input.title;
         wrapper.appendChild(text);
     }
+    makeChipDraggable(wrapper, `@[node:${input.nodeId}]`, onDragStart);
     return wrapper;
 }
 

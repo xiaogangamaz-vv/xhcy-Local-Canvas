@@ -22,6 +22,7 @@ const TOPBAR = read("./canvas-top-bar.tsx");
 const ZOOM = read("./canvas-zoom-controls.tsx");
 const PAGE = read("../../pages/canvas/project.tsx");
 const XHCY = read("./xhcy-canvas.tsx");
+const NODE = read("./canvas-node.tsx");
 
 // 画布页主快捷键处理函数体（从定义到注册监听之间），守卫与分支都在这一段里。
 const HANDLER = PAGE.slice(PAGE.indexOf("const handleKeyDown = (event: KeyboardEvent)"), PAGE.indexOf('window.addEventListener("keydown", handleKeyDown)'));
@@ -155,13 +156,32 @@ const ROWS: Row[] = [
         bindings: [["page", /event\.shiftKey \|\| event\.metaKey \|\| event\.ctrlKey/]],
     },
     {
+        // TG-SC1 (closed 2026-12-13): arrow-key move was bound in canvas-node.tsx
+        // but declared in neither table; now declared in the top-bar table.
+        name: "arrow keys move the selected nodes (TG-SC1)",
+        declaration: 'keys={["↑ ↓ ← →"]} value={t("canvas.shortcut.moveSelected")}',
+        bindings: [
+            ["canvas node", /ARROW_DELTAS/],
+            ["canvas node", /const delta = ARROW_DELTAS\[event\.key\]/],
+        ],
+    },
+    {
+        // TG-SC2 (closed 2026-12-13): Enter-to-open-panel, same drift, same fix.
+        name: "enter opens the focused node's panel (TG-SC2)",
+        declaration: 'keys={["Enter"]} value={t("canvas.shortcut.openNodePanel")}',
+        bindings: [
+            ["canvas node", /event\.key === "Enter"/],
+            ["canvas node", /pluginContext\?\.openPanel\(\)/],
+        ],
+    },
+    {
         name: "dropping media files uploads them as nodes",
         declaration: 'keys={[t("canvas.shortcut.dropMedia")]}',
         bindings: [["page", /event\.dataTransfer\.files/]],
     },
 ];
 
-const SOURCES: Record<string, string> = { "page handler": HANDLER, "chrome effect": CHROME, page: PAGE, "xhcy-canvas": XHCY, "zoom controls": ZOOM };
+const SOURCES: Record<string, string> = { "page handler": HANDLER, "chrome effect": CHROME, page: PAGE, "xhcy-canvas": XHCY, "zoom controls": ZOOM, "canvas node": NODE };
 
 describe("every shortcut declared in the top-bar table has a real binding", () => {
     for (const row of ROWS) {
@@ -220,17 +240,5 @@ describe("keyboard shortcuts never fire while the user is typing", () => {
         const spaceHandler = XHCY.slice(XHCY.indexOf("const handleKeyDown"), XHCY.indexOf('window.addEventListener("keydown", handleKeyDown)'));
         expect(spaceHandler).toContain("HTMLInputElement");
         expect(spaceHandler).toContain("contenteditable='true'");
-    });
-});
-
-// 已知漂移（绑定存在但两张快捷键表都没声明）：以下两条以 skip 形式登记，
-// 等产品侧决定「补进快捷键表」或「撤下绑定」后把 skip 去掉即可转正。
-describe("known drift: bindings missing from both shortcut tables", () => {
-    test.skip("TG-SC1: arrow keys move the selected node (canvas-node.tsx ARROW_DELTAS) but are declared in neither shortcut table", () => {
-        expect(TOPBAR + ZOOM).toContain("Arrow");
-    });
-
-    test.skip("TG-SC2: Enter opens the selected node's panel (canvas-node.tsx) but is declared in neither shortcut table", () => {
-        expect(TOPBAR + ZOOM).toContain("Enter");
     });
 });

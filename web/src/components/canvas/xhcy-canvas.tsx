@@ -211,7 +211,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         <div
             ref={containerRef}
             data-canvas-container
-            className="relative h-full w-full select-none overflow-hidden"
+            className="relative h-full w-full touch-none select-none overflow-hidden"
             style={{ background: theme.canvas.background, cursor }}
             onPointerDown={handlePointerDown}
             onDoubleClick={handleDoubleClick}

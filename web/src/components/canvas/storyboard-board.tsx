@@ -1,8 +1,9 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
-import { Clapperboard, Crosshair, Film, Image as ImageIcon, X } from "lucide-react";
+import { Clapperboard, Crosshair, Film, History, Image as ImageIcon, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
+import { fillStoryboardShotFromHistory, listStoryboardHistoryCandidates, renameStoryboardBoard, reorderStoryboardShots, type StoryboardEditResult } from "@/lib/canvas/storyboard-board-edit";
 import { buildStoryboardBoards, STORYBOARD_SHOT_STATES, type StoryboardBoardModel, type StoryboardCardModel } from "@/lib/canvas/storyboard-view-model";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -13,6 +14,8 @@ import type { CanvasNodeData } from "@/types/canvas";
 type StoryboardBoardProps = {
     /** 当前画布的节点列表（页面本地状态，与 project.tsx 的 nodes 同源）。 */
     nodes: CanvasNodeData[];
+    /** 重排/填充/改名后把新节点列表交回页面写回（与阶段面板同口径，走既有历史/持久化）。 */
+    onNodesChange?: (nodes: CanvasNodeData[]) => void;
     /** 可选：定位到节点（卡片优先定位产物节点，无产物时定位分镜表节点）。 */
     onFocusNode?: (nodeId: string) => void;
     /** 受控弹出层：是否展开由外部 chrome（左轨）控制，关闭走 onClose。 */
@@ -21,20 +24,67 @@ type StoryboardBoardProps = {
 };
 
 /**
- * 分镜故事板：把分镜表节点的镜像渲染成镜头卡片墙（缩略图 + 镜号/景别/时长/状态）加顶部总览，
- * 只读不写——确认、改稿仍走阶段面板与 Agent。画布上没有有效镜像节点时不渲染。
+ * 分镜故事板：把分镜表节点的镜像渲染成镜头卡片墙（缩略图 + 镜号/景别/时长/状态）加顶部总览。
+ * 编辑（ComfyReel #19）：卡片拖拽实时重排（拖动中卡片墙按预览序让位，松手才落盘，
+ * 取消拖拽不写）、双击组名改名（重排/填充保留自定义组名）、空格从历史产物填充。
+ * 写回全部走 storyboard-board-edit 纯函数，失败原因在面板内显形，不静默吞掉。
+ * 画布上没有有效镜像节点时不渲染。
  */
-export function StoryboardBoard({ nodes, onFocusNode, open, onClose }: StoryboardBoardProps) {
+export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClose }: StoryboardBoardProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+    const [dragKey, setDragKey] = useState<string | null>(null);
+    const [previewOrder, setPreviewOrder] = useState<string[] | null>(null);
+    const [editError, setEditError] = useState<string | null>(null);
+    const [renaming, setRenaming] = useState(false);
+    const [renameDraft, setRenameDraft] = useState("");
+    const [fillShotKey, setFillShotKey] = useState<string | null>(null);
 
     const boards = useMemo(() => buildStoryboardBoards(nodes), [nodes]);
     const board = boards.find((item) => item.nodeId === selectedNodeId) || boards[0];
+    const historyCandidates = useMemo(() => (fillShotKey ? listStoryboardHistoryCandidates(nodes) : []), [fillShotKey, nodes]);
 
     if (!open) return null;
     if (!board) return null;
     const stop = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
+    const editable = Boolean(onNodesChange);
+
+    const applyEdit = (result: StoryboardEditResult) => {
+        if (result.error) {
+            setEditError(result.error);
+            return false;
+        }
+        setEditError(null);
+        if (result.nodes !== nodes) onNodesChange?.(result.nodes);
+        return true;
+    };
+
+    const cardsByKey = new Map(board.cards.map((card) => [card.key, card]));
+    const displayCards = previewOrder ? previewOrder.map((key) => cardsByKey.get(key)).filter((card): card is StoryboardCardModel => Boolean(card)) : board.cards;
+
+    const handleDragOverCard = (targetKey: string) => {
+        if (!dragKey || dragKey === targetKey) return;
+        const order = previewOrder || board.cards.map((card) => card.key);
+        const from = order.indexOf(dragKey);
+        const to = order.indexOf(targetKey);
+        if (from < 0 || to < 0 || from === to) return;
+        const next = [...order];
+        next.splice(from, 1);
+        next.splice(to, 0, dragKey);
+        setPreviewOrder(next);
+    };
+
+    const finishDrag = (commit: boolean) => {
+        if (commit && previewOrder) applyEdit(reorderStoryboardShots(nodes, board.nodeId, previewOrder));
+        setDragKey(null);
+        setPreviewOrder(null);
+    };
+
+    const commitRename = () => {
+        setRenaming(false);
+        applyEdit(renameStoryboardBoard(nodes, board.nodeId, renameDraft));
+    };
 
     const { summary } = board;
     const stateLine = STORYBOARD_SHOT_STATES.filter((state) => summary.stateCounts[state] > 0)
@@ -47,9 +97,34 @@ export function StoryboardBoard({ nodes, onFocusNode, open, onClose }: Storyboar
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
                     <Clapperboard className="size-3.5 shrink-0" />
                     {t("storyboard.board.title")}
-                    <span className="truncate font-normal" style={{ color: theme.node.muted }}>
-                        {board.title}
-                    </span>
+                    {renaming ? (
+                        <input
+                            autoFocus
+                            className="min-w-0 rounded-md border bg-transparent px-1.5 py-0.5 text-xs outline-none"
+                            style={{ borderColor: theme.toolbar.border, color: theme.node.text }}
+                            value={renameDraft}
+                            onChange={(event) => setRenameDraft(event.target.value)}
+                            onBlur={commitRename}
+                            onKeyDown={(event) => {
+                                if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+                                if (event.key === "Escape") setRenaming(false);
+                            }}
+                            aria-label={t("storyboard.board.renameHint")}
+                        />
+                    ) : (
+                        <span
+                            className="truncate font-normal"
+                            style={{ color: theme.node.muted }}
+                            title={editable ? t("storyboard.board.renameHint") : board.title}
+                            onDoubleClick={() => {
+                                if (!editable) return;
+                                setRenameDraft(board.title);
+                                setRenaming(true);
+                            }}
+                        >
+                            {board.title}
+                        </span>
+                    )}
                 </span>
                 <span className="flex shrink-0 items-center">
                     {onFocusNode ? (
@@ -86,7 +161,42 @@ export function StoryboardBoard({ nodes, onFocusNode, open, onClose }: Storyboar
                 </div>
                 {stateLine ? <div>{stateLine}</div> : null}
                 {summary.missingProductShots > 0 ? <div style={{ color: theme.error.strong }}>{t("storyboard.board.summaryMissing", { count: summary.missingProductShots })}</div> : null}
+                {editable && board.cards.length > 1 ? <div>{t("storyboard.board.dragHint")}</div> : null}
+                {editError ? (
+                    <div role="alert" style={{ color: theme.error.strong }}>
+                        {editError}
+                    </div>
+                ) : null}
             </div>
+
+            {fillShotKey ? (
+                <div className="px-3 pb-2" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
+                    <div className="flex items-center justify-between py-1.5 text-[11px] font-medium" style={{ color: theme.node.text }}>
+                        {t("storyboard.board.fillTitle")}
+                        <button type="button" className="rounded-md px-1.5 py-0.5 transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => setFillShotKey(null)}>
+                            {t("storyboard.board.fillCancel")}
+                        </button>
+                    </div>
+                    {historyCandidates.length === 0 ? (
+                        <div className="pb-1 text-[11px]" style={{ color: theme.error.strong }}>
+                            {t("storyboard.board.fillEmpty")}
+                        </div>
+                    ) : (
+                        <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pb-1">
+                            {historyCandidates.map((candidate) => (
+                                <HistoryCandidateButton
+                                    key={candidate.id}
+                                    candidate={candidate}
+                                    theme={theme}
+                                    onPick={() => {
+                                        if (applyEdit(fillStoryboardShotFromHistory(nodes, board.nodeId, fillShotKey, candidate.id))) setFillShotKey(null);
+                                    }}
+                                />
+                            ))}
+                        </div>
+                    )}
+                </div>
+            ) : null}
 
             <div className="max-h-[min(560px,62vh)] overflow-y-auto" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
                 {board.cards.length === 0 ? (
@@ -95,8 +205,26 @@ export function StoryboardBoard({ nodes, onFocusNode, open, onClose }: Storyboar
                     </div>
                 ) : (
                     <div className="grid grid-cols-3 gap-2 p-3">
-                        {board.cards.map((card) => (
-                            <StoryboardCard key={card.key} card={card} board={board} theme={theme} onFocusNode={onFocusNode} />
+                        {displayCards.map((card, index) => (
+                            <StoryboardCard
+                                key={card.key}
+                                card={card}
+                                displayNo={previewOrder ? index + 1 : card.no}
+                                board={board}
+                                theme={theme}
+                                onFocusNode={onFocusNode}
+                                draggable={editable}
+                                dragging={card.key === dragKey}
+                                onDragStart={() => {
+                                    setDragKey(card.key);
+                                    setPreviewOrder(board.cards.map((item) => item.key));
+                                    setEditError(null);
+                                }}
+                                onDragOver={() => handleDragOverCard(card.key)}
+                                onDrop={() => finishDrag(true)}
+                                onDragEnd={() => finishDrag(false)}
+                                onFill={editable && !card.hasImage && !card.hasVideo ? () => setFillShotKey(card.key) : undefined}
+                            />
                         ))}
                     </div>
                 )}
@@ -105,7 +233,55 @@ export function StoryboardBoard({ nodes, onFocusNode, open, onClose }: Storyboar
     );
 }
 
-function StoryboardCard({ card, board, theme, onFocusNode }: { card: StoryboardCardModel; board: StoryboardBoardModel; theme: CanvasTheme; onFocusNode?: (nodeId: string) => void }) {
+function HistoryCandidateButton({ candidate, theme, onPick }: { candidate: CanvasNodeData; theme: CanvasTheme; onPick: () => void }) {
+    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const isVideo = candidate.type === "video";
+    const imageUrl = !isVideo ? previewUrlFor(candidate.metadata?.storageKey) || candidate.metadata?.content : undefined;
+    return (
+        <button
+            type="button"
+            className="flex w-24 flex-col gap-1 rounded-lg border p-1 text-left transition hover:bg-black/5 dark:hover:bg-white/10"
+            style={{ borderColor: theme.toolbar.border }}
+            title={candidate.title}
+            onClick={onPick}
+        >
+            <span className="grid aspect-video w-full place-items-center overflow-hidden rounded-md">
+                {imageUrl ? <img src={imageUrl} alt="" className="size-full object-cover" draggable={false} /> : isVideo ? <Film className="size-5" style={{ color: theme.node.faint }} /> : <ImageIcon className="size-5" style={{ color: theme.node.faint }} />}
+            </span>
+            <span className="w-full truncate text-[11px]" style={{ color: theme.node.text }}>
+                {candidate.title}
+            </span>
+        </button>
+    );
+}
+
+function StoryboardCard({
+    card,
+    displayNo,
+    board,
+    theme,
+    onFocusNode,
+    draggable,
+    dragging,
+    onDragStart,
+    onDragOver,
+    onDrop,
+    onDragEnd,
+    onFill,
+}: {
+    card: StoryboardCardModel;
+    displayNo: number;
+    board: StoryboardBoardModel;
+    theme: CanvasTheme;
+    onFocusNode?: (nodeId: string) => void;
+    draggable: boolean;
+    dragging: boolean;
+    onDragStart: () => void;
+    onDragOver: () => void;
+    onDrop: () => void;
+    onDragEnd: () => void;
+    onFill?: () => void;
+}) {
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const thumbnail = card.thumbnail;
@@ -116,13 +292,12 @@ function StoryboardCard({ card, board, theme, onFocusNode }: { card: StoryboardC
     const meta = [card.shotSize, card.durationSec !== undefined ? t("storyboard.board.duration", { seconds: card.durationSec }) : undefined].filter(Boolean).join(" · ");
     // 台词行文案就是镜头数据本身（说话人：台词），不走 i18n；冒号为中文全角，与氛围标签同理属数据呈现而非界面文案。
     const dialogueLine = card.dialogue ? (card.speaker ? `${card.speaker}：${card.dialogue}` : card.dialogue) : undefined;
-    const clickable = !!onFocusNode;
 
     const body = (
         <>
             <span className="relative grid aspect-video w-full place-items-center overflow-hidden rounded-md">
                 {imageUrl ? (
-                    <img src={imageUrl} alt="" className="size-full object-cover" />
+                    <img src={imageUrl} alt="" className="size-full object-cover" draggable={false} />
                 ) : videoUrl ? (
                     <video src={videoUrl} className="size-full object-cover" muted preload="metadata" />
                 ) : (
@@ -134,7 +309,7 @@ function StoryboardCard({ card, board, theme, onFocusNode }: { card: StoryboardC
             </span>
             <span className="flex w-full items-center gap-1.5 text-xs" style={{ color: theme.node.text }}>
                 <span className="shrink-0 tabular-nums" style={{ color: theme.node.muted }}>
-                    {String(card.no).padStart(2, "0")}
+                    {String(displayNo).padStart(2, "0")}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{card.title || t("canvas.storyboardPanel.untitledShot")}</span>
             </span>
@@ -161,20 +336,56 @@ function StoryboardCard({ card, board, theme, onFocusNode }: { card: StoryboardC
                     {t("storyboard.board.productMissing")}
                 </span>
             ) : null}
+            {onFill ? (
+                <span
+                    role="button"
+                    tabIndex={0}
+                    className="flex w-full items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                    style={{ color: theme.toolbar.item }}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onFill();
+                    }}
+                    onKeyDown={(event) => {
+                        if (event.key === "Enter") onFill();
+                    }}
+                >
+                    <History className="size-3" />
+                    {t("storyboard.board.fillFromHistory")}
+                </span>
+            ) : null}
         </>
     );
 
     const className = "flex flex-col gap-1.5 rounded-lg border p-1.5 text-left";
-    const cardStyle = { borderColor: theme.toolbar.border };
-    if (!clickable) {
+    const cardStyle = { borderColor: theme.toolbar.border, opacity: dragging ? 0.45 : 1 };
+    const dragProps = draggable
+        ? {
+              draggable: true,
+              onDragStart: (event: React.DragEvent) => {
+                  event.dataTransfer.effectAllowed = "move";
+                  onDragStart();
+              },
+              onDragOver: (event: React.DragEvent) => {
+                  event.preventDefault();
+                  onDragOver();
+              },
+              onDrop: (event: React.DragEvent) => {
+                  event.preventDefault();
+                  onDrop();
+              },
+              onDragEnd,
+          }
+        : {};
+    if (!onFocusNode) {
         return (
-            <div className={className} style={cardStyle}>
+            <div className={className} style={cardStyle} {...dragProps}>
                 {body}
             </div>
         );
     }
     return (
-        <button type="button" className={`${className} transition hover:bg-black/5 dark:hover:bg-white/10`} style={cardStyle} title={card.title || board.title} onClick={() => onFocusNode(card.focusNodeId || board.nodeId)}>
+        <button type="button" className={`${className} transition hover:bg-black/5 dark:hover:bg-white/10`} style={cardStyle} title={card.title || board.title} onClick={() => onFocusNode(card.focusNodeId || board.nodeId)} {...dragProps}>
             {body}
         </button>
     );

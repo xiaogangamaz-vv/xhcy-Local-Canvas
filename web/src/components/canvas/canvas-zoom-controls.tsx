@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { SliderNumberInput } from "./slider-number-input";
 
 type CanvasZoomControlsProps = {
     scale: number;
@@ -54,11 +55,16 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
                         aria-label={t("canvas.zoom")}
                     />
                 </Tooltip>
-                <span className="w-10 text-right text-xs tabular-nums" style={{ color: theme.node.muted }}>
-                    {Math.round(scale * 100)}%
-                </span>
+                <SliderNumberInput value={Math.round(scale * 100)} min={5} max={500} suffix="%" ariaLabel={t("canvas.zoom")} className="w-[68px]" onCommit={(percent) => onScaleChange(percent / 100)} />
                 <Tooltip title={t("canvas.shortcuts")}>
-                    <Button type="text" className="!h-8 !w-8 !min-w-8 !p-0" style={shortcutsOpen ? activeStyle : { color: theme.toolbar.item }} icon={<HelpCircle className="size-4" />} onClick={() => setShortcutsOpen(true)} aria-label={t("canvas.shortcuts")} />
+                    <Button
+                        type="text"
+                        className="!h-8 !w-8 !min-w-8 !p-0"
+                        style={shortcutsOpen ? activeStyle : { color: theme.toolbar.item }}
+                        icon={<HelpCircle className="size-4" />}
+                        onClick={() => setShortcutsOpen(true)}
+                        aria-label={t("canvas.shortcuts")}
+                    />
                 </Tooltip>
             </div>
             <Modal title={t("canvas.shortcuts")} open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>

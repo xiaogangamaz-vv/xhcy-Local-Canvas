@@ -11,6 +11,7 @@ import { exportCanvasNodes } from "@/lib/canvas/canvas-export";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { cn } from "@/lib/utils";
 import { sortByCreatedAt, type AssetSortOrder } from "@/lib/asset-sort";
+import { reorderGroupChildren } from "@/lib/canvas/storyboard-board-edit";
 import { PromptDetailDialog } from "@/pages/prompts/components/prompt-detail-dialog";
 import { fetchSourcePrompts, type Prompt } from "@/services/api/prompts";
 import { uploadMediaFile } from "@/services/file-storage";
@@ -39,6 +40,8 @@ type Props = {
     onPreviewNode: (nodeId: string) => void;
     onHoverNode: (nodeId: string | null) => void;
     onInsertAsset: (payload: InsertAssetPayload) => void;
+    /** 组内拖图让位后把新节点列表交回页面写回（可选；不传则组内行不可拖）。 */
+    onNodesChange?: (nodes: CanvasNodeData[]) => void;
 };
 
 const NODE_TYPE_ICON: Record<string, typeof Square> = {
@@ -58,7 +61,7 @@ const STATUS_COLOR: Record<string, string> = {
     idle: "transparent",
 };
 
-export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset }: Props) {
+export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onNodesChange }: Props) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [tab, setTab] = useState<PanelTab>("canvas");
@@ -114,7 +117,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                 </div>
                 <div className="mt-2 min-h-0 flex-1 overflow-hidden">
                     {tab === "canvas" ? (
-                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} theme={theme} />
+                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} onNodesChange={onNodesChange} theme={theme} />
                     ) : tab === "assets" ? (
                         <CanvasAssetsTab onInsert={onInsertAsset} theme={theme} />
                     ) : (
@@ -147,7 +150,7 @@ function nodePreviewText(node: CanvasNodeData) {
     return getNodeDefinition(node.type)?.title || node.type;
 }
 
-function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; theme: CanvasTheme }) {
+function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onNodesChange, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; onNodesChange?: (nodes: CanvasNodeData[]) => void; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
@@ -156,6 +159,25 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
     const [selectMode, setSelectMode] = useState(false);
     const [checked, setChecked] = useState<Set<string>>(new Set());
     const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+    const [groupDragId, setGroupDragId] = useState<string | null>(null);
+    // 故事板组内拖图让位：子行拖到同组另一行上，按阅读序重排位置槽（组名/成员不变），失败显形。
+    const handleGroupChildDrop = (target: CanvasNodeData) => {
+        const groupId = target.metadata?.groupId;
+        if (!groupDragId || !groupId || !onNodesChange || groupDragId === target.id) return;
+        const siblings = nodes
+            .filter((node) => node.metadata?.groupId === groupId)
+            .sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x)
+            .map((node) => node.id);
+        const from = siblings.indexOf(groupDragId);
+        const to = siblings.indexOf(target.id);
+        if (from < 0 || to < 0) return;
+        const ordered = [...siblings];
+        ordered.splice(from, 1);
+        ordered.splice(to, 0, groupDragId);
+        const result = reorderGroupChildren(nodes, groupId, ordered);
+        if (result.error) message.error(result.error);
+        else if (result.nodes !== nodes) onNodesChange(result.nodes);
+    };
     const [exporting, setExporting] = useState(false);
     const [jianyingOpen, setJianyingOpen] = useState(false);
     const params = useParams<{ id: string }>();
@@ -226,8 +248,9 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
         setExporting(true);
         const hide = message.loading(t("canvas.sidePanel.exporting"), 0);
         try {
-            await exportCanvasNodes(targets, t("canvas.sidePanel.exportName", { count: targets.length }));
-            message.success(t("canvas.sidePanel.exported", { count: targets.length }));
+            const { missingMedia } = await exportCanvasNodes(targets, t("canvas.sidePanel.exportName", { count: targets.length }));
+            if (missingMedia.length) message.warning(t("canvas.groupActions.zipMissing", { count: missingMedia.length, names: missingMedia.join("、") }));
+            else message.success(t("canvas.sidePanel.exported", { count: targets.length }));
             exitSelect();
         } catch (error) {
             console.error(error);
@@ -318,6 +341,17 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                                 <div
                                     key={node.id}
                                     data-node-item
+                                    draggable={Boolean(onNodesChange && depth && !selectMode)}
+                                    onDragStart={() => setGroupDragId(node.id)}
+                                    onDragEnd={() => setGroupDragId(null)}
+                                    onDragOver={(event) => {
+                                        if (groupDragId && depth) event.preventDefault();
+                                    }}
+                                    onDrop={(event) => {
+                                        event.preventDefault();
+                                        handleGroupChildDrop(node);
+                                        setGroupDragId(null);
+                                    }}
                                     className={cn("group relative flex items-center rounded-lg transition", depth && "ml-5", active ? "" : "hover:bg-black/5 dark:hover:bg-white/5")}
                                     style={active ? { background: theme.toolbar.activeBg } : undefined}
                                     onMouseEnter={() => onHoverNode(node.id)}
@@ -450,7 +484,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onI
                     added += 1;
                 } else if (file.type.startsWith("video/")) {
                     const media = await uploadMediaFile(file, "video");
-                    addAsset({ kind: "video", title: file.name || t("assets.kinds.video"), coverUrl: "", tags: [], data: { url: media.url, storageKey: media.storageKey, width: media.width || 0, height: media.height || 0, bytes: media.bytes, mimeType: media.mimeType } });
+                    addAsset({ kind: "video", title: file.name || t("assets.kinds.video"), coverUrl: "", tags: [], data: { url: media.url, storageKey: media.storageKey, width: media.width || 0, height: media.height || 0, bytes: media.bytes, mimeType: media.mimeType, durationMs: media.durationMs } });
                     added += 1;
                 } else if (file.type.startsWith("audio/")) {
                     const media = await uploadMediaFile(file, "audio");

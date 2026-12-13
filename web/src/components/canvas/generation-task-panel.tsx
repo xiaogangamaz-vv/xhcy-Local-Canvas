@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { App } from "antd";
-import { AudioLines, ChevronUp, Crosshair, FileText, Image as ImageIcon, ListTodo, LoaderCircle, RotateCcw, Trash2, TriangleAlert, Video as VideoIcon, X } from "lucide-react";
+import { AudioLines, ChevronDown, ChevronUp, Crosshair, FileText, Image as ImageIcon, ListTodo, LoaderCircle, RotateCcw, Trash2, TriangleAlert, Video as VideoIcon, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
@@ -12,6 +12,10 @@ import { cancelQueuedGeneration, getGenerationQueuePosition } from "@/lib/canvas
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { isGenerationTaskTerminal, useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { formatDurationMs } from "@/lib/asset-folders";
+import { resolveMediaUrl } from "@/services/file-storage";
+import { resolveImageUrl } from "@/services/image-storage";
+import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
 
 const RECENT_WINDOW_MS = 60 * 60 * 1000;
 // The history section renders at most this many finished tasks; the panel says so in plain text.
@@ -43,6 +47,7 @@ export function GenerationTaskPanel({ onFocusNode, open, onClose }: GenerationTa
     const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
     const [now, setNow] = useState(() => Date.now());
     const [workbenchEntries, setWorkbenchEntries] = useState<WorkbenchHistoryEntry[]>([]);
+    const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
 
     // 统一历史（读模型）：生图/视频工作台的本地日志经 generation-history 归一后并入下方历史区；
     // 进行中与近期问题区仍只认任务记录。任务列表一变就重读，让刚结束的工作台批次及时出现。
@@ -163,10 +168,12 @@ export function GenerationTaskPanel({ onFocusNode, open, onClose }: GenerationTa
                             ))}
                         </div>
                         {visibleHistory.map((entry) => {
-                            if (entry.source !== "task") return <WorkbenchHistoryRow key={`${entry.source}:${entry.id}`} entry={entry} theme={theme} />;
+                            const expanded = expandedHistoryId === `${entry.source}:${entry.id}`;
+                            const onToggleDetail = () => setExpandedHistoryId(expanded ? null : `${entry.source}:${entry.id}`);
+                            if (entry.source !== "task") return <WorkbenchHistoryRow key={`${entry.source}:${entry.id}`} entry={entry} theme={theme} expanded={expanded} onToggleDetail={onToggleDetail} />;
                             const task = taskById.get(entry.id);
                             if (!task) return null;
-                            return <TaskRow key={task.id} task={task} now={now} controls={controls} onFocusNode={onFocusNode} theme={theme} first={false} projectName={task.projectId ? projectNames.get(task.projectId) || task.projectId.slice(0, 8) : undefined} />;
+                            return <TaskRow key={task.id} task={task} now={now} controls={controls} onFocusNode={onFocusNode} theme={theme} first={false} projectName={task.projectId ? projectNames.get(task.projectId) || task.projectId.slice(0, 8) : undefined} entry={entry} expanded={expanded} onToggleDetail={onToggleDetail} />;
                         })}
                         {!visibleHistory.length ? (
                             <div className="px-3 py-2 text-[11px]" style={{ color: theme.node.muted }}>
@@ -180,7 +187,7 @@ export function GenerationTaskPanel({ onFocusNode, open, onClose }: GenerationTa
     );
 }
 
-function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }: { task: GenerationTaskRecord; now: number; controls: GenerationControls | null; onFocusNode?: (nodeId: string) => void; theme: CanvasTheme; first: boolean; projectName?: string }) {
+function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName, entry, expanded, onToggleDetail }: { task: GenerationTaskRecord; now: number; controls: GenerationControls | null; onFocusNode?: (nodeId: string) => void; theme: CanvasTheme; first: boolean; projectName?: string; entry?: UnifiedGenerationHistoryEntry; expanded?: boolean; onToggleDetail?: () => void }) {
     const { t } = useTranslation();
     const { modal } = App.useApp();
     const KindIcon = KIND_ICONS[task.kind];
@@ -196,7 +203,7 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
     const actionButtonClass = "flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10";
 
     return (
-        <div className="flex items-start gap-2 px-3 py-2.5" style={{ borderTop: first ? undefined : `1px solid ${theme.toolbar.border}` }}>
+        <div className="flex flex-wrap items-start gap-2 px-3 py-2.5" style={{ borderTop: first ? undefined : `1px solid ${theme.toolbar.border}` }}>
             <KindIcon className="mt-0.5 size-4 shrink-0" style={{ color: theme.node.muted }} />
             <div className="min-w-0 flex-1">
                 <div className="truncate text-xs font-medium leading-5" style={{ color: theme.node.text }} title={title}>
@@ -232,6 +239,12 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                 ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                {entry && onToggleDetail ? (
+                    <button type="button" className={actionButtonClass} style={{ color: theme.toolbar.item }} onClick={onToggleDetail} aria-expanded={Boolean(expanded)} aria-label={t("canvas.generationTask.detail")}>
+                        {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                        {t("canvas.generationTask.detail")}
+                    </button>
+                ) : null}
                 {task.nodeId && onFocusNode ? (
                     <button type="button" className={actionButtonClass} style={{ color: theme.toolbar.item }} onClick={() => onFocusNode(task.nodeId!)} aria-label={t("canvas.generationTask.locate")}>
                         <Crosshair className="size-3.5" />
@@ -283,6 +296,7 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
                     </button>
                 ) : null}
             </div>
+            {entry && expanded ? <HistoryDetail entry={entry} theme={theme} /> : null}
         </div>
     );
 }
@@ -291,7 +305,7 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName }
  * 工作台日志在统一历史里的只读行：这些记录归工作台页面自己的日志存储所有，任务中心只展示
  * 不操作（无取消/重试/定位）；成败口径来自日志本身，视频 pending 显示为「状态未知」。
  */
-function WorkbenchHistoryRow({ entry, theme }: { entry: UnifiedGenerationHistoryEntry; theme: CanvasTheme }) {
+function WorkbenchHistoryRow({ entry, theme, expanded, onToggleDetail }: { entry: UnifiedGenerationHistoryEntry; theme: CanvasTheme; expanded?: boolean; onToggleDetail?: () => void }) {
     const { t } = useTranslation();
     const KindIcon = KIND_ICONS[entry.kind];
     const title = entry.title || entry.model || t(`canvas.nodeTypes.${entry.kind}`);
@@ -302,8 +316,9 @@ function WorkbenchHistoryRow({ entry, theme }: { entry: UnifiedGenerationHistory
             ? ` · ${t("canvas.generationTask.statusSucceeded")} ${entry.successCount ?? 0} / ${t("canvas.generationTask.statusFailed")} ${entry.failCount ?? 0}`
             : "";
 
+    const durationLabel = formatDurationMs(entry.durationMs);
     return (
-        <div className="flex items-start gap-2 px-3 py-2.5" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
+        <div className="flex flex-wrap items-start gap-2 px-3 py-2.5" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
             <KindIcon className="mt-0.5 size-4 shrink-0" style={{ color: theme.node.muted }} />
             <div className="min-w-0 flex-1">
                 <div className="truncate text-xs font-medium leading-5" style={{ color: theme.node.text }} title={title}>
@@ -313,6 +328,7 @@ function WorkbenchHistoryRow({ entry, theme }: { entry: UnifiedGenerationHistory
                     {statusLabel} · {sourceLabel}
                     {entry.model ? ` · ${entry.model}` : null}
                     {counts}
+                    {durationLabel ? ` · ${t("canvas.generationTask.detailDuration")} ${durationLabel}` : null}
                 </div>
                 {entry.status === "failed" && entry.error ? (
                     <div className="mt-0.5 truncate text-[11px] leading-4" style={{ color: theme.error.strong }} title={entry.error}>
@@ -320,6 +336,104 @@ function WorkbenchHistoryRow({ entry, theme }: { entry: UnifiedGenerationHistory
                     </div>
                 ) : null}
             </div>
+            {onToggleDetail ? (
+                <button type="button" className="flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onToggleDetail} aria-expanded={Boolean(expanded)} aria-label={t("canvas.generationTask.detail")}>
+                    {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                    {t("canvas.generationTask.detail")}
+                </button>
+            ) : null}
+            {expanded ? <HistoryDetail entry={entry} theme={theme} /> : null}
+        </div>
+    );
+}
+
+/**
+ * 历史详情查看器（#16）：展开行内详情——完整提示词、模型、时间、生成耗时、错误原文，
+ * 以及预览媒体：图片直显，视频悬停播放（跟随全局悬停播放偏好，关时用原生 controls）
+ * 并带媒体时长角标。预览 URL 经 storageKey 重新解析（日志里的 blob URL 重载后已死）；
+ * 解析不到就显形「无预览」，不挂破图。任务记录不存媒体，详情明说靠定位看节点。
+ */
+function HistoryDetail({ entry, theme }: { entry: UnifiedGenerationHistoryEntry; theme: CanvasTheme }) {
+    const { t } = useTranslation();
+    const hoverPlayEnabled = useCanvasPreferencesStore((state) => state.videoHoverPlay);
+    const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+    const [previewFailed, setPreviewFailed] = useState(false);
+    const [mediaDurationMs, setMediaDurationMs] = useState<number | undefined>(undefined);
+    const preview = entry.preview;
+
+    useEffect(() => {
+        let cancelled = false;
+        setPreviewUrl(null);
+        setPreviewFailed(false);
+        if (!preview) return;
+        const resolve = preview.kind === "video" ? resolveMediaUrl(preview.storageKey, preview.url || "") : resolveImageUrl(preview.storageKey, preview.url || "");
+        void resolve
+            .then((url) => {
+                if (cancelled) return;
+                if (url) setPreviewUrl(url);
+                else setPreviewFailed(true);
+            })
+            .catch(() => {
+                if (!cancelled) setPreviewFailed(true);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [preview]);
+
+    const durationLabel = formatDurationMs(entry.durationMs);
+    const mediaDurationLabel = formatDurationMs(mediaDurationMs);
+    const row = (label: string, value: string) => (
+        <div className="flex gap-2 text-[11px] leading-4">
+            <span className="w-14 shrink-0" style={{ color: theme.node.faint }}>
+                {label}
+            </span>
+            <span className="min-w-0 whitespace-pre-wrap break-words" style={{ color: theme.node.text }}>
+                {value}
+            </span>
+        </div>
+    );
+    return (
+        <div className="w-full space-y-1.5 rounded-lg border p-2.5" style={{ borderColor: theme.toolbar.border }} data-history-detail={entry.id}>
+            {preview && previewUrl ? (
+                preview.kind === "video" ? (
+                    <div className="relative overflow-hidden rounded-md bg-black">
+                        <video
+                            src={previewUrl}
+                            muted
+                            playsInline
+                            loop
+                            controls={!hoverPlayEnabled}
+                            preload="metadata"
+                            className="aspect-video w-full object-contain"
+                            data-history-video={entry.id}
+                            onLoadedMetadata={(event) => setMediaDurationMs(Math.round(event.currentTarget.duration * 1000))}
+                            onMouseEnter={(event) => {
+                                if (hoverPlayEnabled && !event.buttons) void event.currentTarget.play().catch(() => undefined);
+                            }}
+                            onMouseLeave={(event) => event.currentTarget.pause()}
+                            onError={() => setPreviewFailed(true)}
+                        />
+                        {mediaDurationLabel ? <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">{mediaDurationLabel}</span> : null}
+                    </div>
+                ) : (
+                    <img src={previewUrl} alt={entry.title} className="max-h-48 w-full rounded-md object-contain" onError={() => setPreviewFailed(true)} />
+                )
+            ) : (
+                <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                    {t("canvas.generationTask.detailNoPreview")}
+                </p>
+            )}
+            {previewFailed && preview ? (
+                <p className="text-[11px] leading-4" style={{ color: theme.error.strong }}>
+                    {t("canvas.generationTask.detailNoPreview")}
+                </p>
+            ) : null}
+            {entry.promptSummary ? row(t("canvas.generationTask.detailPrompt"), entry.promptSummary) : null}
+            {entry.model ? row(t("canvas.generationTask.detailModel"), entry.model) : null}
+            {row(t("canvas.generationTask.detailTime"), new Date(entry.createdAt).toLocaleString())}
+            {durationLabel ? row(t("canvas.generationTask.detailDuration"), t("canvas.generationTask.detailDurationValue", { duration: durationLabel })) : null}
+            {entry.error ? row(t("canvas.generationTask.detailError"), entry.error) : null}
         </div>
     );
 }

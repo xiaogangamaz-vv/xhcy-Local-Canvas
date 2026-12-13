@@ -16,7 +16,8 @@ import { syncAppDataToWebdav, type AppSyncDomainKey, type AppSyncProgressEvent }
 import { testWebdavConnection, WEBDAV_MANIFEST_FILE_NAME } from "@/services/webdav-sync";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution } from "@/lib/media-size";
-import { createModelChannel, modelOptionsFromChannels, normalizeModelOptionValue, selectableModelsByCapability, LOCAL_PROXY_PACKAGE, useConfigStore, type AiConfig, type ApiCallFormat, type ConfigTabKey, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { createModelChannel, isSelectableTextModel, modelOptionLabel, modelOptionsFromChannels, normalizeModelOptionValue, selectableModelsByCapability, LOCAL_PROXY_PACKAGE, useConfigStore, type AiConfig, type ApiCallFormat, type ConfigTabKey, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
 
 type ModelGroup = {
     capability: ModelCapability;
@@ -60,6 +61,13 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const [webdavSyncStatus, setWebdavSyncStatus] = useState("");
     const [webdavDomainProgress, setWebdavDomainProgress] = useState(createWebdavDomainProgress);
     const config = useConfigStore((state) => state.config);
+    // 悬停播放/默认工具是用户级观看偏好，与画布工具栏外观设置同一 store，不造第二份。
+    const videoHoverPlay = useCanvasPreferencesStore((state) => state.videoHoverPlay);
+    const setVideoHoverPlay = useCanvasPreferencesStore((state) => state.setVideoHoverPlay);
+    const defaultCanvasTool = useCanvasPreferencesStore((state) => state.defaultCanvasTool);
+    const setDefaultCanvasTool = useCanvasPreferencesStore((state) => state.setDefaultCanvasTool);
+    const agentTextModels = selectableModelsByCapability(config, "text");
+    const agentModelStale = Boolean(config.agentModel) && !isSelectableTextModel(config, config.agentModel);
     const webdav = useConfigStore((state) => state.webdav);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const updateWebdavConfig = useConfigStore((state) => state.updateWebdavConfig);
@@ -237,6 +245,27 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                         </Form.Item>
                                     ))}
                                 </div>
+                                <Form.Item
+                                    label={t("config.preferences.defaultAgentModel")}
+                                    extra={
+                                        agentModelStale
+                                            ? t("config.preferences.defaultAgentModelStale", { model: modelOptionLabel(config, config.agentModel) })
+                                            : !agentTextModels.length
+                                              ? t("config.preferences.defaultAgentModelNone")
+                                              : t("config.preferences.defaultAgentModelDescription")
+                                    }
+                                    className="mb-4 md:max-w-md"
+                                >
+                                    <Select
+                                        value={config.agentModel}
+                                        onChange={(value) => updateConfig("agentModel", value)}
+                                        options={[
+                                            { value: "", label: t("config.preferences.defaultAgentModelFollow", { model: config.textModel ? modelOptionLabel(config, config.textModel) : t("config.preferences.defaultAgentModelUnset") }) },
+                                            ...(agentModelStale ? [{ value: config.agentModel, label: `${modelOptionLabel(config, config.agentModel)} · ${t("config.preferences.defaultAgentModelUnavailable")}`, disabled: true }] : []),
+                                            ...agentTextModels.map((model) => ({ value: model, label: modelOptionLabel(config, model) })),
+                                        ]}
+                                    />
+                                </Form.Item>
                                 <div className="mb-2 text-sm font-semibold">{t("config.preferences.generation")}</div>
                                 <div className="grid gap-4 md:grid-cols-4">
                                     <Form.Item label={t("config.preferences.canvasImageCount")} extra={t("config.preferences.canvasImageCountDescription")} className="mb-4">
@@ -284,6 +313,19 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                             <span className="mt-0.5 block text-xs opacity-60">{t("config.preferences.regenerateBehaviorNewNodeDescription")}</span>
                                         </Radio>
                                     </Radio.Group>
+                                </Form.Item>
+                                <div className="mb-2 text-sm font-semibold">{t("config.preferences.canvas")}</div>
+                                <Form.Item label={t("config.preferences.defaultCanvasTool")} extra={t("config.preferences.defaultCanvasToolDescription")} className="mb-4 md:max-w-md">
+                                    <Radio.Group value={defaultCanvasTool} onChange={(event) => setDefaultCanvasTool(event.target.value)} className="flex gap-4">
+                                        <Radio value="pan">{t("canvas.toolbar.pan")}</Radio>
+                                        <Radio value="select">{t("canvas.toolbar.select")}</Radio>
+                                    </Radio.Group>
+                                </Form.Item>
+                                <Form.Item className="mb-4">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <span className="text-sm">{t("canvas.toolbar.videoHoverPlay")}</span>
+                                        <Switch checked={videoHoverPlay} onChange={setVideoHoverPlay} />
+                                    </div>
                                 </Form.Item>
                                 <Form.Item className="mb-4">
                                     <div className="flex items-center justify-between gap-3">

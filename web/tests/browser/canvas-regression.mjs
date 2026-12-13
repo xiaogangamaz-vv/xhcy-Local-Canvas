@@ -494,9 +494,9 @@ async function suiteSearch(page) {
     await page.locator(`${PANEL} [data-node-item]`).first().click();
     await sleep(1200);
     const f2 = await nodeBox(page, "f2");
-    const cx = f2 ? f2.x + f2.width / 2 : -1;
-    const cy = f2 ? f2.y + f2.height / 2 : -1;
-    check("focus jump centers the far node in the viewport", Boolean(f2 && cx > 500 && cx < 1350 && cy > 200 && cy < 750), `center=(${Math.round(cx)},${Math.round(cy)})`);
+    // #18 统一焦点规则：放得下时只做最小平移把节点带进留边区，不居中跳变；
+    // 断言节点完整落在视口内（留边），不再要求居中。
+    check("focus jump brings the far node fully into the viewport (minimal pan, #18)", Boolean(f2 && f2.x >= 280 && f2.y >= 0 && f2.x + f2.width <= 1600 && f2.y + f2.height <= 950), `box=(${Math.round(f2?.x ?? -1)},${Math.round(f2?.y ?? -1)}) ${Math.round(f2?.width ?? 0)}x${Math.round(f2?.height ?? 0)}`);
     const f2Class = await page.locator('[data-node-id="f2"]').getAttribute("class");
     check("focus jump selects the node", Boolean(f2Class && f2Class.includes("z-50")));
 

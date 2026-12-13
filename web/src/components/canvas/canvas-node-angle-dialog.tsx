@@ -3,6 +3,8 @@ import { Button, Modal, Segmented, Slider } from "antd";
 import { RotateCcw, WandSparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { SliderNumberInput } from "./slider-number-input";
+
 export type CanvasImageAngleParams = {
     horizontalAngle: number;
     pitchAngle: number;
@@ -79,10 +81,7 @@ function AngleSlider({ label, value, min, max, step, suffix = "", onChange }: { 
         <div className="grid grid-cols-[88px_1fr_72px] items-center gap-4">
             <span className="font-medium opacity-75">{label}</span>
             <Slider min={min} max={max} step={step} value={value} onChange={onChange} />
-            <span className="whitespace-nowrap text-right font-semibold">
-                {Number.isInteger(value) ? value : value.toFixed(1)}
-                {suffix}
-            </span>
+            <SliderNumberInput value={value} min={min} max={max} step={step} suffix={suffix || undefined} ariaLabel={label} className="w-[72px]" onCommit={onChange} />
         </div>
     );
 }

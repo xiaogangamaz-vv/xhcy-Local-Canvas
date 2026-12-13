@@ -2,13 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Image } from "antd";
-import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
+import { FileText, Image as ImageIcon, Music2, Pause, Play, Search, Video } from "lucide-react";
 
 import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { isImeComposing, isPlainEnterKey } from "@/lib/keyboard-event";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { copyChipSelection, dropChip, makeChipDraggable } from "@/lib/canvas/prompt-chip-dom";
+import { createPromptHistory, filterMentionCandidates, pushPromptHistory, redoPromptHistory, undoPromptHistory } from "@/lib/canvas/prompt-editor-history";
 
 type Props = {
     value: string;
@@ -39,8 +41,12 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     // so skip rebuilding to preserve the caret and IME. Rebuild external changes even while focused.
     const lastEmittedRef = useRef(value);
     const [mention, setMention] = useState<MentionState | null>(null);
+    const [mentionSearch, setMentionSearch] = useState("");
     const [activeIndex, setActiveIndex] = useState(0);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
+    const historyRef = useRef(createPromptHistory());
+    const draggedChipRef = useRef<HTMLElement | null>(null);
+    const savedRangeRef = useRef<Range | null>(null);
 
     const activeReferences = useMemo(() => references.filter((item) => item.active), [references]);
     const referenceByLabel = useMemo(() => new Map(activeReferences.map((item) => [item.label, item])), [activeReferences]);
@@ -48,12 +54,11 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     const activeLabels = useMemo(() => Array.from(new Set(activeReferences.map((item) => item.label))).sort((a, b) => b.length - a.length), [activeReferences]);
     const tokens = useMemo(() => parseTokens(value, activeLabels), [value, activeLabels]);
 
+    // @ 查询与菜单内独立搜索词同时生效（独立搜索不改提示词文本）。
     const candidates = useMemo(() => {
         if (!mention) return [];
-        const query = mention.query.trim().toLowerCase();
-        if (!query) return activeReferences;
-        return activeReferences.filter((item) => `${item.label} ${item.title} ${item.kind} ${item.text || ""}`.toLowerCase().includes(query));
-    }, [mention, activeReferences]);
+        return filterMentionCandidates(activeReferences, [mention.query, mentionSearch], (item) => `${item.label} ${item.title} ${item.kind} ${item.text || ""}`);
+    }, [mention, mentionSearch, activeReferences]);
 
     // Rebuild the DOM from value when unfocused, or when a focused value is an external change rather than an emitted echo.
     useEffect(() => {
@@ -67,22 +72,38 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                 return;
             }
             const reference = referenceByLabel.get(token.label);
-            if (reference) editor.append(createReferenceChip(reference, theme, setImagePreview));
+            if (reference) editor.append(createReferenceChip(reference, theme, setImagePreview, (chip) => (draggedChipRef.current = chip)));
             else editor.append(document.createTextNode(token.label));
         });
         lastEmittedRef.current = value;
     }, [tokens, referenceByLabel, theme, value]);
 
-    const emit = (next: string) => {
+    const emit = (next: string, structural = false) => {
+        if (next !== lastEmittedRef.current) pushPromptHistory(historyRef.current, lastEmittedRef.current, Date.now(), structural);
         lastEmittedRef.current = next;
         onChange(next);
     };
 
-    const syncFromEditor = () => {
+    const syncFromEditor = (structural = false) => {
         const editor = editorRef.current;
         if (!editor) return;
-        emit(serializeEditor(editor));
+        emit(serializeEditor(editor), structural);
         syncMention();
+    };
+
+    // 提示词内撤销/重做：值快照栈，恢复后强制重建 DOM（绕过 echo 跳过）并把光标放回末尾。
+    const applyHistory = (direction: "undo" | "redo") => {
+        const editor = editorRef.current;
+        if (!editor) return false;
+        const next = direction === "undo" ? undoPromptHistory(historyRef.current, lastEmittedRef.current) : redoPromptHistory(historyRef.current, lastEmittedRef.current);
+        if (next === null) return false;
+        lastEmittedRef.current = "\u0000history";
+        onChange(next);
+        requestAnimationFrame(() => {
+            editor.focus();
+            placeCaretAtEnd(editor);
+        });
+        return true;
     };
 
     const syncMention = () => {
@@ -92,20 +113,30 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
             closeMention();
             return;
         }
+        const selection = window.getSelection();
+        if (selection?.rangeCount) savedRangeRef.current = selection.getRangeAt(0).cloneRange();
         setMention({ query: match[1] || "", rect: caretRect() });
         setActiveIndex(0);
     };
 
     const closeMention = () => {
         setMention(null);
+        setMentionSearch("");
         setActiveIndex(0);
     };
 
     const insertReference = (reference: CanvasResourceReference) => {
         const editor = editorRef.current;
         if (!editor) return;
+        // 从菜单独立搜索框点选时焦点不在编辑器：先恢复打开菜单时保存的光标。
+        if (document.activeElement !== editor && savedRangeRef.current) {
+            editor.focus();
+            const selection = window.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(savedRangeRef.current);
+        }
         removeActiveMention();
-        const chip = createReferenceChip(reference, theme, setImagePreview);
+        const chip = createReferenceChip(reference, theme, setImagePreview, (element) => (draggedChipRef.current = element));
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -121,7 +152,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
             placeCaretAtEnd(editor);
         }
         closeMention();
-        emit(serializeEditor(editor));
+        emit(serializeEditor(editor), true);
     };
 
     const showPlaceholder = !value.trim();
@@ -151,9 +182,35 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                     composingRef.current = false;
                     syncFromEditor();
                 }}
+                onCopy={(event) => copyChipSelection(event, (chip) => chip.dataset.refLabel ?? null, false)}
+                onCut={(event) => {
+                    if (copyChipSelection(event, (chip) => chip.dataset.refLabel ?? null, true)) requestAnimationFrame(() => syncFromEditor(true));
+                }}
+                onDragOver={(event) => {
+                    if (draggedChipRef.current) event.preventDefault();
+                }}
+                onDrop={(event) => {
+                    const editor = editorRef.current;
+                    if (!editor || !draggedChipRef.current) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (dropChip(editor, draggedChipRef.current, event, "[data-ref-label]")) syncFromEditor(true);
+                    draggedChipRef.current = null;
+                }}
+                onDragEnd={() => (draggedChipRef.current = null)}
                 onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
                     event.stopPropagation();
                     if (isImeComposing(event)) return;
+                    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "z") {
+                        event.preventDefault();
+                        applyHistory(event.shiftKey ? "redo" : "undo");
+                        return;
+                    }
+                    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+                        event.preventDefault();
+                        applyHistory("redo");
+                        return;
+                    }
                     if (mention && candidates.length) {
                         if (event.key === "ArrowDown") {
                             event.preventDefault();
@@ -178,7 +235,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                     }
                     if ((event.key === "Backspace" || event.key === "Delete") && deleteAdjacentReference(event.key)) {
                         event.preventDefault();
-                        requestAnimationFrame(syncFromEditor);
+                        requestAnimationFrame(() => syncFromEditor(true));
                         return;
                     }
                     if (isPlainEnterKey(event) && onSubmit) {
@@ -188,17 +245,21 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                     }
                     requestAnimationFrame(syncMention);
                 }}
-                onBlur={() => window.setTimeout(closeMention, 120)}
+                onBlur={(event) => {
+                    // 焦点移到菜单独立搜索框时不关菜单。
+                    if ((event.relatedTarget as HTMLElement | null)?.closest("[data-canvas-resource-mention-menu]")) return;
+                    window.setTimeout(closeMention, 120);
+                }}
             />
-            {mention && candidates.length ? (
-                <MentionMenu rect={mention.rect} references={candidates} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} />
+            {mention ? (
+                <MentionMenu rect={mention.rect} references={candidates} activeIndex={Math.min(activeIndex, Math.max(0, candidates.length - 1))} theme={theme} search={mentionSearch} onSearchChange={(value) => (setMentionSearch(value), setActiveIndex(0))} onSearchKeyDown={(key) => { if (key === "ArrowDown") setActiveIndex((index) => (candidates.length ? (index + 1) % candidates.length : 0)); else if (key === "ArrowUp") setActiveIndex((index) => (candidates.length ? (index - 1 + candidates.length) % candidates.length : 0)); else if (key === "Enter" && candidates.length) insertReference(candidates[Math.min(activeIndex, candidates.length - 1)]); else if (key === "Escape") closeMention(); }} onSelect={insertReference} />
             ) : null}
             {imagePreview ? <Image src={imagePreview} alt={i18n.t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>
     );
 }
 
-function MentionMenu({ rect, references, activeIndex, theme, onSelect }: { rect: DOMRect | null; references: CanvasResourceReference[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (reference: CanvasResourceReference) => void }) {
+function MentionMenu({ rect, references, activeIndex, theme, search, onSearchChange, onSearchKeyDown, onSelect }: { rect: DOMRect | null; references: CanvasResourceReference[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; search: string; onSearchChange: (value: string) => void; onSearchKeyDown: (key: string) => void; onSelect: (reference: CanvasResourceReference) => void }) {
     const selectedRef = useRef(false);
     const activeItemRef = useRef<HTMLButtonElement | null>(null);
 
@@ -231,6 +292,24 @@ function MentionMenu({ rect, references, activeIndex, theme, onSelect }: { rect:
             onMouseDown={stopCanvasInteraction}
             onClick={(event) => event.stopPropagation()}
         >
+            <div className="flex items-center gap-1.5 px-2 py-1.5">
+                <Search className="size-3.5 shrink-0 opacity-50" />
+                <input
+                    value={search}
+                    placeholder={i18n.t("canvas.composer.mentionSearch")}
+                    aria-label={i18n.t("canvas.composer.mentionSearch")}
+                    className="min-w-0 flex-1 bg-transparent text-xs outline-none"
+                    onChange={(event) => onSearchChange(event.target.value)}
+                    onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key)) {
+                            event.preventDefault();
+                            onSearchKeyDown(event.key);
+                        }
+                    }}
+                />
+            </div>
+            {!references.length ? <div className="px-2 py-2 text-xs opacity-55">{i18n.t("canvas.composer.mentionNoMatch")}</div> : null}
             {references.map((reference, index) => (
                 <button
                     key={reference.id}
@@ -250,6 +329,7 @@ function MentionMenu({ rect, references, activeIndex, theme, onSelect }: { rect:
                     }}
                 >
                     <ReferencePreview reference={reference} />
+                    {reference.kind === "audio" && reference.previewUrl ? <AudioAuditionButton src={reference.previewUrl} /> : null}
                     <span className="min-w-0 flex-1">
                         <span className="block font-medium">{reference.label}</span>
                         <span className="block truncate opacity-65">{reference.text || reference.title}</span>
@@ -272,7 +352,7 @@ function ReferencePreview({ reference }: { reference: CanvasResourceReference })
     );
 }
 
-function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
+function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void, onDragStart: (chip: HTMLElement) => void) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.refLabel = reference.label;
@@ -297,7 +377,41 @@ function createReferenceChip(reference: CanvasResourceReference, theme: (typeof 
         text.textContent = reference.kind === "text" ? reference.text || reference.title : reference.label;
         wrapper.appendChild(text);
     }
+    wrapper.title = wrapper.title || reference.label;
+    makeChipDraggable(wrapper, reference.label, onDragStart);
     return wrapper;
+}
+
+/** 提及列表音频试听：点播放/暂停，不触发选中提及。 */
+export function AudioAuditionButton({ src }: { src: string }) {
+    const [playing, setPlaying] = useState(false);
+    const audioRef = useRef<HTMLAudioElement | null>(null);
+    useEffect(() => () => audioRef.current?.pause(), []);
+    return (
+        <span
+            role="button"
+            aria-label={i18n.t(playing ? "canvas.composer.audioPause" : "canvas.composer.audioAudition")}
+            title={i18n.t(playing ? "canvas.composer.audioPause" : "canvas.composer.audioAudition")}
+            className="grid size-6 shrink-0 place-items-center rounded-full bg-black/10 transition hover:bg-black/20"
+            onPointerDown={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!audioRef.current) {
+                    audioRef.current = new Audio(src);
+                    audioRef.current.onended = () => setPlaying(false);
+                }
+                if (playing) {
+                    audioRef.current.pause();
+                    setPlaying(false);
+                } else {
+                    void audioRef.current.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+                }
+            }}
+            onClick={(event) => event.stopPropagation()}
+        >
+            {playing ? <Pause className="size-3" /> : <Play className="size-3" />}
+        </span>
+    );
 }
 
 function serializeEditor(editor: HTMLElement) {

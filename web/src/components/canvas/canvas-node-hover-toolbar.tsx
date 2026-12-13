@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Camera, Copy, Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Plus, RefreshCw, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { Camera, Copy, Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import { GROUP_COLORS, sanitizeGroupColor } from "@/lib/canvas/group-actions";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
 import { useCopyText } from "@/hooks/use-copy-text";
@@ -31,6 +32,7 @@ type CanvasNodeHoverToolbarProps = {
     onSaveAsset: (node: CanvasNodeData) => void;
     onMaskEdit: (node: CanvasNodeData) => void;
     onCrop: (node: CanvasNodeData) => void;
+    onCropVideo: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
     onUpscale: (node: CanvasNodeData) => void;
     onSuperResolve: (node: CanvasNodeData) => void;
@@ -44,6 +46,9 @@ type CanvasNodeHoverToolbarProps = {
     onToggleFreeResize: (node: CanvasNodeData) => void;
     onDelete: (node: CanvasNodeData) => void;
     onUngroup?: (node: CanvasNodeData) => void;
+    onGroupRun?: (node: CanvasNodeData) => void;
+    onGroupZip?: (node: CanvasNodeData) => void;
+    onGroupColor?: (node: CanvasNodeData, color: string | undefined) => void;
     extraTools?: CanvasNodeToolbarItem[];
 };
 
@@ -74,6 +79,7 @@ export function CanvasNodeHoverToolbar({
     onSaveAsset,
     onMaskEdit,
     onCrop,
+    onCropVideo,
     onSplit,
     onUpscale,
     onSuperResolve,
@@ -87,6 +93,9 @@ export function CanvasNodeHoverToolbar({
     onToggleFreeResize,
     onDelete,
     onUngroup,
+    onGroupRun,
+    onGroupZip,
+    onGroupColor,
     extraTools = [],
 }: CanvasNodeHoverToolbarProps) {
     const [quickImageToolIds, setQuickImageToolIds] = useState<ImageQuickToolId[]>(defaultImageQuickToolIds);
@@ -129,6 +138,7 @@ export function CanvasNodeHoverToolbar({
     const hasVideo = isVideo && Boolean(node.metadata?.content);
     const hasAudio = isAudio && Boolean(node.metadata?.content);
     const isText = node.type === CanvasNodeType.Text;
+    const hasText = isText && Boolean(node.metadata?.content || node.metadata?.texts?.some((text) => text.content));
     const isConfig = node.type === CanvasNodeType.Config;
     const canRetry = node.metadata?.status === "error" && !(isVideo && Boolean(node.metadata?.videoTaskId) && !hasVideo);
     const canQueryVideoTask = isVideo && Boolean(node.metadata?.videoTaskId) && !hasVideo && node.metadata?.status !== "loading";
@@ -166,6 +176,8 @@ export function CanvasNodeHoverToolbar({
 
     const baseToolbarTools: ToolbarTool[] = [
         { id: "info", title: t("canvas.nodeToolbar.infoTitle"), label: t("canvas.nodeToolbar.info"), icon: <Info className="size-4" />, onClick: () => onInfo(node) },
+        ...(node.type === CanvasNodeType.Group && onGroupRun ? [{ id: "groupRun", title: t("canvas.nodeToolbar.groupRunTitle"), label: t("canvas.nodeToolbar.groupRun"), icon: <Layers className="size-4" />, onClick: () => onGroupRun(node) }] : []),
+        ...(node.type === CanvasNodeType.Group && onGroupZip ? [{ id: "groupZip", title: t("canvas.nodeToolbar.groupZipTitle"), label: t("canvas.nodeToolbar.groupZip"), icon: <Download className="size-4" />, onClick: () => onGroupZip(node) }] : []),
         ...(node.type === CanvasNodeType.Group && onUngroup ? [{ id: "ungroup", title: t("canvas.nodeToolbar.ungroupTitle"), label: t("canvas.nodeToolbar.ungroup"), icon: <Ungroup className="size-4" />, onClick: () => onUngroup(node) }] : []),
         { id: "delete", title: t("canvas.nodeToolbar.removeTitle"), label: t("common.delete"), icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
     ];
@@ -173,9 +185,10 @@ export function CanvasNodeHoverToolbar({
         ...(canQueryVideoTask ? [{ id: "queryVideoTask", title: t("canvas.nodeToolbar.queryVideoTaskTitle"), label: t("canvas.nodeToolbar.queryVideoTask"), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
         ...(canRetry ? [{ id: "retry", title: t("canvas.nodeToolbar.retryTitle"), label: t("canvas.node.retry"), icon: <RefreshCw className="size-4" />, onClick: handleRetry }] : []),
         ...(hasImage || hasVideo || hasAudio || isText ? [{ id: "saveAsset", title: t("common.addToAssets"), label: t("canvas.nodeToolbar.saveAsset"), icon: <FolderPlus className="size-4" />, onClick: () => onSaveAsset(node) }] : []),
-        ...(hasImage || hasVideo || hasAudio ? [{ id: "download", title: t(hasAudio ? "canvas.nodeToolbar.downloadAudio" : hasVideo ? "canvas.nodeToolbar.downloadVideo" : "canvas.nodeToolbar.downloadImage"), label: t("common.download"), icon: <Download className="size-4" />, onClick: () => onDownload(node) }] : []),
+        ...(hasImage || hasVideo || hasAudio || hasText ? [{ id: "download", title: t(hasText ? "canvas.nodeToolbar.downloadText" : hasAudio ? "canvas.nodeToolbar.downloadAudio" : hasVideo ? "canvas.nodeToolbar.downloadVideo" : "canvas.nodeToolbar.downloadImage"), label: t("common.download"), icon: <Download className="size-4" />, onClick: () => onDownload(node) }] : []),
         ...(hasImage ? [{ id: "copyImage", title: t("canvas.nodeToolbar.copyImageTitle"), label: t("canvas.controls.copyImage"), icon: <Copy className="size-4" />, onClick: () => onCopyImage(node) }] : []),
         ...(hasVideo ? [{ id: "captureFrame", title: t("canvas.videoFrames.current"), label: t("canvas.videoFrames.current"), icon: <Camera className="size-4" />, onClick: () => onCaptureFrame(node) }] : []),
+        ...(hasVideo ? [{ id: "cropVideo", title: t("canvas.videoCrop.toolbarTitle"), label: t("canvas.videoCrop.toolbar"), icon: <Scissors className="size-4" />, onClick: () => onCropVideo(node) }] : []),
         ...(isVideo ? [{ id: "edit", title: t("common.edit"), label: t("common.edit"), icon: <MessageSquare className="size-4" />, onClick: () => onToggleDialog(node) }] : []),
         ...(isText ? [{ id: "generateImage", title: t("canvas.node.generateImage"), label: t("canvas.node.generate"), icon: <ImageIcon className="size-4" />, onClick: () => onGenerateImage(node) }] : []),
         ...(isConfig ? [{ id: "config", title: t("canvas.configNode.title"), label: t("canvas.configNode.title"), icon: <Settings2 className="size-4" />, onClick: () => onToggleDialog(node) }] : []),
@@ -229,6 +242,38 @@ export function CanvasNodeHoverToolbar({
                 ))}
                 {hasImage ? <ToolbarAction id="more" title={t("canvas.imageTools.configure")} label={t("canvas.imageTools.more")} icon={<Ellipsis className="size-4" />} active={imageToolSettingsOpen} onClick={openImageToolSettings} showLabel={showImageToolLabels} /> : null}
             </div>
+            {node.type === CanvasNodeType.Group && onGroupColor ? (
+                <div
+                    className="absolute z-[70] flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-2.5 py-1.5"
+                    style={{ left, top: top + 8, background: theme.toolbar.surface, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow }}
+                    role="group"
+                    aria-label={t("canvas.nodeToolbar.groupColor")}
+                    onMouseEnter={() => onKeep(node.id)}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                >
+                    <button
+                        type="button"
+                        title={t("canvas.nodeToolbar.groupColorClear")}
+                        aria-label={t("canvas.nodeToolbar.groupColorClear")}
+                        className="size-4 rounded-full border border-dashed"
+                        style={{ borderColor: theme.node.muted, outline: sanitizeGroupColor(node.metadata?.groupColor) ? undefined : `2px solid ${theme.selection.stroke}`, outlineOffset: 1 }}
+                        onClick={() => onGroupColor(node, undefined)}
+                    />
+                    {GROUP_COLORS.map((color) => (
+                        <button
+                            key={color}
+                            type="button"
+                            title={color}
+                            aria-label={`${t("canvas.nodeToolbar.groupColor")} ${color}`}
+                            data-group-color={color}
+                            className="size-4 rounded-full"
+                            style={{ background: color, outline: sanitizeGroupColor(node.metadata?.groupColor) === color ? `2px solid ${theme.selection.stroke}` : undefined, outlineOffset: 1 }}
+                            onClick={() => onGroupColor(node, color)}
+                        />
+                    ))}
+                </div>
+            ) : null}
             {hasImage ? (
                 <ImageToolSettingsModal
                     open={imageToolSettingsOpen}

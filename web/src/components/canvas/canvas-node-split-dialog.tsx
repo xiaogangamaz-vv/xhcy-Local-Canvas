@@ -4,10 +4,14 @@ import { Grid2x2, ListRestart, PanelTop, Redo2, Rows3, Trash2, Undo2, ZoomIn, Zo
 import { useTranslation } from "react-i18next";
 
 import { readImageMeta } from "@/lib/image-utils";
-import type { ImageSplitParams } from "@/lib/canvas/canvas-image-data";
+import { UPSCALE_MULTIPLIERS, type ImageSplitCell, type ImageSplitParams } from "@/lib/canvas/canvas-image-data";
 import { useImageEditorViewport } from "@/components/canvas/use-image-editor-viewport";
 
-export type CanvasImageSplitParams = ImageSplitParams;
+/**
+ * 切图确认参数：cell 给定时只送该格到画布（宫格格子送画布）；
+ * hdMultiplier 给定时在该格旁组装 HD 超分配置节点入口（不自动生成，真生成由用户核对后触发）。
+ */
+export type CanvasImageSplitParams = ImageSplitParams & { cell?: ImageSplitCell; hdMultiplier?: number };
 
 const defaultParams: CanvasImageSplitParams = { rows: 2, columns: 2, horizontalLines: [0.5], verticalLines: [0.5] };
 const maxGridSize = 12;
@@ -18,6 +22,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
     const [params, setParams] = useState(defaultParams);
     const [image, setImage] = useState<{ width: number; height: number } | null>(null);
     const [active, setActive] = useState<ActiveLine>(null);
+    const [selectedCell, setSelectedCell] = useState<ImageSplitCell | null>(null);
     const historyRef = useRef<CanvasImageSplitParams[]>([]);
     const redoRef = useRef<CanvasImageSplitParams[]>([]);
     const dragAbortRef = useRef<AbortController | null>(null);
@@ -36,6 +41,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
         if (!open) return;
         setParams(defaultParams);
         setActive(null);
+        setSelectedCell(null);
         setImage(null);
         historyRef.current = [];
         redoRef.current = [];
@@ -146,6 +152,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
         return () => window.removeEventListener("keydown", handleKeyDown, true);
     }, [active, open, params, redoSplit, undoSplit]);
     const confirmParams = { ...params, horizontalLines, verticalLines, rows, columns };
+    const validCell = selectedCell && selectedCell.row < rows && selectedCell.column < columns ? selectedCell : null;
 
     return (
         <Modal title={null} open={open && Boolean(dataUrl)} onCancel={onClose} footer={null} width={780} centered destroyOnHidden transitionName="" maskTransitionName="">
@@ -167,7 +174,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
                                     <div className="absolute left-0 top-0 [backface-visibility:hidden]" style={viewport.mediaStyle}>
                                         <img src={dataUrl} alt="" className="block h-full w-full object-contain" draggable={false} />
                                     </div>
-                                    <SplitGrid horizontalLines={horizontalLines} verticalLines={verticalLines} active={active} onPointerDown={startDrag} />
+                                    <SplitGrid horizontalLines={horizontalLines} verticalLines={verticalLines} active={active} selectedCell={validCell} onPointerDown={startDrag} onSelectCell={setSelectedCell} />
                                 </div>
                             </div>
                         </div>
@@ -222,6 +229,23 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
                         <Button type="primary" size="large" className="w-full" icon={<Grid2x2 className="size-4" />} onClick={() => onConfirm(confirmParams)}>
                             {t("canvas.editors.generateChildren")}
                         </Button>
+                        <div className="space-y-2 rounded-xl border px-4 py-3 text-sm">
+                            <div className="opacity-60">{validCell ? t("canvas.editors.splitSelectedCell", { row: validCell.row + 1, column: validCell.column + 1 }) : t("canvas.editors.splitCellHint")}</div>
+                            <Button className="w-full" disabled={!validCell} onClick={() => validCell && onConfirm({ ...confirmParams, cell: validCell })}>
+                                {t("canvas.editors.sendSelectedCell")}
+                            </Button>
+                            <div className="pt-1">
+                                <div className="font-medium opacity-75">{t("canvas.editors.hdMultiplier")}</div>
+                                <div className="mt-1 flex gap-2">
+                                    {UPSCALE_MULTIPLIERS.map((multiplier) => (
+                                        <Button key={multiplier} className="flex-1" disabled={!validCell} onClick={() => validCell && onConfirm({ ...confirmParams, cell: validCell, hdMultiplier: multiplier })}>
+                                            {t("canvas.editors.multiplierValue", { value: multiplier })}
+                                        </Button>
+                                    ))}
+                                </div>
+                                <div className="mt-1 text-xs opacity-55">{t("canvas.editors.hdAssembleHint")}</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -238,9 +262,44 @@ function NumberField({ label, value, onChange }: { label: string; value: number;
     );
 }
 
-function SplitGrid({ horizontalLines, verticalLines, active, onPointerDown }: { horizontalLines: number[]; verticalLines: number[]; active: ActiveLine; onPointerDown: (axis: "horizontal" | "vertical", index: number, event: ReactPointerEvent) => void }) {
+function SplitGrid({
+    horizontalLines,
+    verticalLines,
+    active,
+    selectedCell,
+    onPointerDown,
+    onSelectCell,
+}: {
+    horizontalLines: number[];
+    verticalLines: number[];
+    active: ActiveLine;
+    selectedCell: ImageSplitCell | null;
+    onPointerDown: (axis: "horizontal" | "vertical", index: number, event: ReactPointerEvent) => void;
+    onSelectCell: (cell: ImageSplitCell) => void;
+}) {
+    const rowCuts = [0, ...horizontalLines, 1];
+    const columnCuts = [0, ...verticalLines, 1];
     return (
         <div className="pointer-events-none absolute inset-0">
+            {rowCuts.slice(0, -1).map((top, row) =>
+                columnCuts.slice(0, -1).map((left, column) => (
+                    <button
+                        key={`cell-${row}-${column}`}
+                        type="button"
+                        aria-label={`${row + 1}-${column + 1}`}
+                        className="pointer-events-auto absolute cursor-pointer"
+                        style={{
+                            left: `${left * 100}%`,
+                            top: `${top * 100}%`,
+                            width: `${(columnCuts[column + 1] - left) * 100}%`,
+                            height: `${(rowCuts[row + 1] - top) * 100}%`,
+                            boxShadow: selectedCell?.row === row && selectedCell?.column === column ? "inset 0 0 0 3px #f59e0b" : undefined,
+                            background: selectedCell?.row === row && selectedCell?.column === column ? "rgba(245,158,11,.14)" : undefined,
+                        }}
+                        onClick={() => onSelectCell({ row, column })}
+                    />
+                )),
+            )}
             {verticalLines.map((line, index) => (
                 <div key={`column-${index}`} className="pointer-events-auto absolute inset-y-0 -ml-2 w-4 cursor-ew-resize" style={{ left: `${line * 100}%` }} onPointerDown={(event) => onPointerDown("vertical", index, event)}>
                     <div className={`absolute left-1/2 top-0 h-full border-l shadow-[0_0_0_1px_rgba(0,0,0,.35)] ${active?.axis === "vertical" && active.index === index ? "border-amber-300" : "border-white/90"}`} />

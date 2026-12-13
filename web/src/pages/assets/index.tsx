@@ -1,4 +1,4 @@
-import { Copy, Download, Music2, PencilLine, Search, Trash2, Upload } from "lucide-react";
+import { Copy, Download, Folder, Music2, PencilLine, Search, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { App, Button, Card, Drawer, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Tag, Typography } from "antd";
 import { saveAs } from "file-saver";
@@ -10,6 +10,8 @@ import { getMediaBlob, uploadMediaFile } from "@/services/file-storage";
 import { getImageBlob, getImagePreviewRevision, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { cn } from "@/lib/utils";
 import { ASSET_SORT_ORDERS, sortByCreatedAt, type AssetSortOrder } from "@/lib/asset-sort";
+import { assetInFolder, formatDurationMs, listAssetFolders, normalizeAssetFolder, resolveAssetRename } from "@/lib/asset-folders";
+import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
 import { assetCoverUrl, findDuplicateAsset, useAssetStore, type Asset, type AssetKind, type AudioAsset, type ImageAsset, type NewAsset } from "@/stores/use-asset-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
 
@@ -18,6 +20,7 @@ type AssetFormValues = {
     title: string;
     coverUrl: string;
     tags: string[];
+    folder?: string;
     source?: string;
     note?: string;
     content?: string;
@@ -44,6 +47,8 @@ export default function AssetsPage() {
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
     const [sortOrder, setSortOrder] = useState<AssetSortOrder>("newest");
+    const [folderFilter, setFolderFilter] = useState<string>("all");
+    const [dropFolder, setDropFolder] = useState<string | null>(null);
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(10);
     const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
@@ -59,14 +64,18 @@ export default function AssetsPage() {
     const content = Form.useWatch("content", form) || "";
     const validAssets = useMemo(() => assets.filter((asset) => asset.kind === "text" || asset.kind === "image" || asset.kind === "video" || asset.kind === "audio"), [assets]);
 
+    const folders = useMemo(() => listAssetFolders(validAssets), [validAssets]);
+    const uncategorizedCount = useMemo(() => validAssets.filter((asset) => assetInFolder(asset, undefined)).length, [validAssets]);
+
     const filteredAssets = useMemo(() => {
         const query = keyword.trim().toLowerCase();
         return sortByCreatedAt(validAssets, sortOrder).filter((asset) => {
             if (kindFilter !== "all" && asset.kind !== kindFilter) return false;
+            if (folderFilter !== "all" && !assetInFolder(asset, folderFilter || undefined)) return false;
             if (!query) return true;
             return assetSearchText(asset).includes(query);
         });
-    }, [validAssets, keyword, kindFilter, sortOrder]);
+    }, [validAssets, keyword, kindFilter, sortOrder, folderFilter]);
 
     const visibleAssets = useMemo(() => {
         const start = (page - 1) * pageSize;
@@ -83,7 +92,7 @@ export default function AssetsPage() {
         setImageDraft(null);
         setAudioDraft(null);
         setFormKind("text");
-        form.setFieldsValue({ kind: "text", title: "", coverUrl: "", tags: [], source: t("assets.manual"), note: "", content: "" });
+        form.setFieldsValue({ kind: "text", title: "", coverUrl: "", tags: [], folder: folderFilter !== "all" ? folderFilter : "", source: t("assets.manual"), note: "", content: "" });
         setIsAssetOpen(true);
     };
 
@@ -97,6 +106,7 @@ export default function AssetsPage() {
             title: asset.title,
             coverUrl: asset.coverUrl,
             tags: asset.tags || [],
+            folder: asset.folder || "",
             source: asset.source,
             note: asset.note,
             content: asset.kind === "text" ? asset.data.content : "",
@@ -110,6 +120,7 @@ export default function AssetsPage() {
             title: values.title.trim(),
             coverUrl: values.coverUrl?.trim() || (values.kind === "image" && imageDraft ? imageDraft.dataUrl : ""),
             tags: values.tags || [],
+            folder: normalizeAssetFolder(values.folder),
             source: values.source?.trim(),
             note: values.note?.trim(),
             metadata: editingAsset?.metadata || { source: "manual" },
@@ -213,6 +224,26 @@ export default function AssetsPage() {
         }
     };
 
+    const moveAssetToFolder = (assetId: string, folder: string) => {
+        const asset = assets.find((item) => item.id === assetId);
+        if (!asset) return;
+        const nextFolder = normalizeAssetFolder(folder);
+        if (normalizeAssetFolder(asset.folder) === nextFolder) return;
+        updateAsset(assetId, { folder: nextFolder });
+        message.success(nextFolder ? t("assets.folderMoved", { folder: nextFolder }) : t("assets.folderMovedOut"));
+    };
+
+    const renameAsset = (asset: Asset, draft: string) => {
+        const next = resolveAssetRename(asset.title, draft);
+        if (next === null) {
+            message.warning(t("assets.renameEmpty"));
+            return;
+        }
+        if (next === asset.title) return;
+        updateAsset(asset.id, { title: next });
+        message.success(t("assets.renamed", { name: next }));
+    };
+
     const confirmDelete = () => {
         if (!deletingAsset) return;
         removeAsset(deletingAsset.id);
@@ -311,10 +342,55 @@ export default function AssetsPage() {
                     </div>
                 </div>
 
+
+                    <div className="mx-auto mt-4 grid max-w-6xl gap-2 text-left">
+                        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("assets.folder")}>
+                            <span className="flex items-center gap-1 text-xs font-medium text-stone-500 dark:text-stone-400">
+                                <Folder className="size-3.5" />
+                                {t("assets.folder")}
+                            </span>
+                            {[{ path: "all", label: t("assets.folderAll"), count: validAssets.length, depth: 0 }, { path: "", label: t("assets.folderUncategorized"), count: uncategorizedCount, depth: 0 }, ...folders.map((folder) => ({ path: folder.path, label: folder.name, count: folder.count, depth: folder.depth }))].map((chip) => (
+                                <button
+                                    key={chip.path || "uncategorized"}
+                                    type="button"
+                                    data-asset-folder={chip.path}
+                                    title={chip.path && chip.path !== "all" ? t("assets.folderBadge", { name: chip.path, count: chip.count }) : undefined}
+                                    className={cn(
+                                        "flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition",
+                                        folderFilter === chip.path ? "border-cyan-700 bg-cyan-700 text-white" : "border-stone-300 text-stone-600 hover:border-stone-500 dark:border-stone-700 dark:text-stone-300",
+                                        dropFolder === chip.path && "ring-2 ring-cyan-600 ring-offset-1",
+                                    )}
+                                    style={{ marginLeft: chip.depth * 10 }}
+                                    onClick={() => {
+                                        setPage(1);
+                                        setFolderFilter(chip.path);
+                                    }}
+                                    onDragOver={(event) => {
+                                        if (chip.path === "all") return;
+                                        event.preventDefault();
+                                        setDropFolder(chip.path);
+                                    }}
+                                    onDragLeave={() => setDropFolder((current) => (current === chip.path ? null : current))}
+                                    onDrop={(event) => {
+                                        event.preventDefault();
+                                        setDropFolder(null);
+                                        if (chip.path === "all") return;
+                                        const assetId = event.dataTransfer.getData("application/x-xhcy-asset-id");
+                                        if (assetId) moveAssetToFolder(assetId, chip.path);
+                                    }}
+                                >
+                                    {chip.label}
+                                    <span className="opacity-60">{chip.count}</span>
+                                </button>
+                            ))}
+                            <span className="text-[11px] text-stone-400">{t("assets.folderDropHint")}</span>
+                        </div>
+                    </div>
+
                 <div className="mx-auto flex max-w-7xl flex-col gap-5">
                     <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                         {visibleAssets.map((asset) => (
-                            <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadImage} onDelete={() => setDeletingAsset(asset)} />
+                            <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadImage} onDelete={() => setDeletingAsset(asset)} onRename={renameAsset} />
                         ))}
                     </div>
 
@@ -363,6 +439,14 @@ export default function AssetsPage() {
                         <Form.Item name="tags" label={t("assets.fields.tags")}>
                             <Select mode="tags" tokenSeparators={[",", "，"]} placeholder={t("assets.fields.tagsPlaceholder")} />
                         </Form.Item>
+                        <Form.Item name="folder" label={t("assets.folder")}>
+                            <Input placeholder={t("assets.folderPlaceholder")} list="asset-folder-options" />
+                        </Form.Item>
+                        <datalist id="asset-folder-options">
+                            {folders.map((folder) => (
+                                <option key={folder.path} value={folder.path} />
+                            ))}
+                        </datalist>
                         <div className="grid gap-4 sm:grid-cols-2">
                             <Form.Item name="source" label={t("assets.fields.source")}>
                                 <Input placeholder={t("assets.fields.sourcePlaceholder")} />
@@ -482,21 +566,57 @@ export default function AssetsPage() {
     );
 }
 
-function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { asset: Asset; onOpen: () => void; onEdit: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void; onDelete: () => void }) {
+function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete, onRename }: { asset: Asset; onOpen: () => void; onEdit: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void; onDelete: () => void; onRename: (asset: Asset, draft: string) => void }) {
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const hoverPlayEnabled = useCanvasPreferencesStore((state) => state.videoHoverPlay);
+    const [renaming, setRenaming] = useState<string | null>(null);
+    const [probedDurationMs, setProbedDurationMs] = useState<number | undefined>(undefined);
     const cover = assetCoverUrl(asset);
     const summary = assetSummary(asset);
+    const storedDurationMs = asset.kind === "video" || asset.kind === "audio" ? asset.data.durationMs : undefined;
+    const durationLabel = formatDurationMs(storedDurationMs ?? probedDurationMs);
+    const commitRename = () => {
+        if (renaming === null) return;
+        onRename(asset, renaming);
+        setRenaming(null);
+    };
     return (
         <Card
             hoverable
+            draggable={renaming === null}
+            onDragStart={(event) => {
+                event.dataTransfer.setData("application/x-xhcy-asset-id", asset.id);
+                event.dataTransfer.effectAllowed = "move";
+            }}
             className="overflow-hidden"
             styles={{ body: { padding: 0 } }}
             cover={
                 asset.kind === "audio" ? (
-                    <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 bg-stone-100 p-5 dark:bg-stone-900">
+                    <div className="relative flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 bg-stone-100 p-5 dark:bg-stone-900">
                         <Music2 className="size-8 text-stone-400" />
-                        <audio src={asset.data.url} controls className="w-full" />
+                        <audio src={asset.data.url} controls className="w-full" onLoadedMetadata={(event) => setProbedDurationMs(Math.round(event.currentTarget.duration * 1000))} />
+                        {durationLabel ? <span className="absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">{durationLabel}</span> : null}
+                    </div>
+                ) : asset.kind === "video" ? (
+                    <div className="relative">
+                        <video
+                            src={asset.data.url}
+                            poster={cover || undefined}
+                            muted
+                            playsInline
+                            loop
+                            preload="metadata"
+                            className="aspect-[4/3] w-full cursor-pointer bg-black object-cover"
+                            data-asset-video={asset.id}
+                            onClick={onOpen}
+                            onLoadedMetadata={(event) => setProbedDurationMs(Math.round(event.currentTarget.duration * 1000))}
+                            onMouseEnter={(event) => {
+                                if (hoverPlayEnabled && !event.buttons) void event.currentTarget.play().catch(() => undefined);
+                            }}
+                            onMouseLeave={(event) => event.currentTarget.pause()}
+                        />
+                        {durationLabel ? <span className="pointer-events-none absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">{durationLabel}</span> : null}
                     </div>
                 ) : (
                     <button type="button" className="block w-full text-left" onClick={onOpen}>
@@ -509,30 +629,48 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
                 )
             }
         >
-            <button type="button" className="block w-full text-left" onClick={onOpen}>
-                <div className="p-4">
-                    <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                            <h2 className="line-clamp-1 text-sm font-semibold text-stone-950 dark:text-stone-100">{asset.title}</h2>
-                            <Typography.Text type="secondary" className="mt-1 block text-xs">
-                                {asset.source || t("assets.unknownSource")}
-                            </Typography.Text>
-                        </div>
-                        <Tag className="m-0 shrink-0 text-[11px]">{t(`assets.kinds.${asset.kind}`)}</Tag>
+            <div className="p-4">
+                <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                        {renaming !== null ? (
+                            <Input
+                                size="small"
+                                autoFocus
+                                value={renaming}
+                                aria-label={t("assets.renameHint")}
+                                onChange={(event) => setRenaming(event.target.value)}
+                                onBlur={commitRename}
+                                onKeyDown={(event) => {
+                                    if (event.key === "Enter") commitRename();
+                                    if (event.key === "Escape") setRenaming(null);
+                                }}
+                            />
+                        ) : (
+                            <h2 className="line-clamp-1 cursor-text text-sm font-semibold text-stone-950 dark:text-stone-100" title={`${asset.title} · ${t("assets.renameHint")}`} onDoubleClick={() => setRenaming(asset.title)}>
+                                {asset.title}
+                            </h2>
+                        )}
+                        <Typography.Text type="secondary" className="mt-1 block text-xs">
+                            {asset.source || t("assets.unknownSource")}
+                            {asset.folder ? ` · ${asset.folder}` : ""}
+                        </Typography.Text>
                     </div>
+                    <Tag className="m-0 shrink-0 text-[11px]">{t(`assets.kinds.${asset.kind}`)}</Tag>
+                </div>
+                <button type="button" className="block w-full text-left" onClick={onOpen}>
                     <Typography.Paragraph type="secondary" ellipsis={{ rows: 3 }} className="!mb-0 !mt-2 !text-xs !leading-5">
                         {summary}
                     </Typography.Paragraph>
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                        {(asset.tags || []).slice(0, 3).map((tag) => (
-                            <Tag key={tag} className="m-0 text-[11px]">
-                                {tag}
-                            </Tag>
-                        ))}
-                        {!asset.tags?.length ? <Tag className="m-0 text-[11px]">{t("assets.noTags")}</Tag> : null}
-                    </div>
+                </button>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                    {(asset.tags || []).slice(0, 3).map((tag) => (
+                        <Tag key={tag} className="m-0 text-[11px]">
+                            {tag}
+                        </Tag>
+                    ))}
+                    {!asset.tags?.length ? <Tag className="m-0 text-[11px]">{t("assets.noTags")}</Tag> : null}
                 </div>
-            </button>
+            </div>
             <div className="flex items-center gap-2 px-4 pb-4">
                 <Button size="small" onClick={onOpen}>
                     {t("common.view")}
@@ -584,6 +722,38 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                             ))}
                         </Space>
                     </div>
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-stone-200 p-4 text-xs dark:border-stone-800">
+                        <div>
+                            <dt className="text-stone-400">{t("assets.detailFolder")}</dt>
+                            <dd className="mt-0.5">{asset.folder || t("assets.folderUncategorized")}</dd>
+                        </div>
+                        <div>
+                            <dt className="text-stone-400">{t("assets.detailSource")}</dt>
+                            <dd className="mt-0.5">{asset.source || t("assets.unknownSource")}</dd>
+                        </div>
+                        <div>
+                            <dt className="text-stone-400">{t("assets.detailCreated")}</dt>
+                            <dd className="mt-0.5">{new Date(asset.createdAt).toLocaleString()}</dd>
+                        </div>
+                        <div>
+                            <dt className="text-stone-400">{t("assets.detailUpdated")}</dt>
+                            <dd className="mt-0.5">{new Date(asset.updatedAt).toLocaleString()}</dd>
+                        </div>
+                        {asset.kind !== "text" ? (
+                            <div>
+                                <dt className="text-stone-400">{t("assets.detailSize")}</dt>
+                                <dd className="mt-0.5">
+                                    {asset.kind === "audio" ? `${formatBytes(asset.data.bytes)} · ${asset.data.mimeType}` : `${asset.data.width}x${asset.data.height} · ${formatBytes(asset.data.bytes)} · ${asset.data.mimeType}`}
+                                </dd>
+                            </div>
+                        ) : null}
+                        {asset.kind === "video" || asset.kind === "audio" ? (
+                            <div>
+                                <dt className="text-stone-400">{t("assets.detailDuration")}</dt>
+                                <dd className="mt-0.5">{formatDurationMs(asset.data.durationMs) || t("assets.durationUnknown")}</dd>
+                            </div>
+                        ) : null}
+                    </dl>
                     <div className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
                         <Typography.Text type="secondary" className="block text-xs">
                             {asset.kind === "audio" ? t("assets.audioContent") : t("assets.fields.textContent")}
@@ -643,5 +813,5 @@ function assetSummary(asset: Asset) {
 }
 
 function assetSearchText(asset: Asset) {
-    return [asset.title, asset.source || "", asset.note || "", (asset.tags || []).join(" "), asset.kind === "text" ? asset.data.content : asset.data.mimeType].join(" ").toLowerCase();
+    return [asset.title, asset.source || "", asset.folder || "", asset.note || "", (asset.tags || []).join(" "), asset.kind === "text" ? asset.data.content : asset.data.mimeType].join(" ").toLowerCase();
 }

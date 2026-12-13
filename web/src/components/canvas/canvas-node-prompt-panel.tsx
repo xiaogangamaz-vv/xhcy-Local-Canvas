@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowUp, Clapperboard, LoaderCircle, Maximize2, Mic, Square } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
@@ -55,6 +55,23 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const isEditingExistingContent = hasTextContent || hasImageContent;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
+    // 生成面板可拉伸成窗（#14）：面板内编辑区高度、展开窗宽高均可拖拽调整（会话内记忆）。
+    const [editorHeight, setEditorHeight] = useState(160);
+    const [expandedSize, setExpandedSize] = useState({ width: 760, height: 520 });
+    const resizeAbortRef = useRef<AbortController | null>(null);
+    const startResize = (event: ReactPointerEvent, apply: (dx: number, dy: number) => void) => {
+        event.preventDefault();
+        event.stopPropagation();
+        resizeAbortRef.current?.abort();
+        const controller = new AbortController();
+        resizeAbortRef.current = controller;
+        const start = { x: event.clientX, y: event.clientY };
+        const move = (moveEvent: PointerEvent) => apply(moveEvent.clientX - start.x, moveEvent.clientY - start.y);
+        const stop = () => controller.abort();
+        document.addEventListener("pointermove", move, { signal: controller.signal });
+        document.addEventListener("pointerup", stop, { signal: controller.signal });
+        document.addEventListener("pointercancel", stop, { signal: controller.signal });
+    };
     const [dubbingOpen, setDubbingOpen] = useState(false);
     // 配音入口（E1）：文本/音频节点的操作面——整段、按行或按分镜台词逐句生成音频节点。
     const canDub = node.type === CanvasNodeType.Text || node.type === CanvasNodeType.Audio;
@@ -115,11 +132,23 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 references={mentionReferences}
                 onChange={updatePrompt}
                 onSubmit={submit}
-                className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
-                style={{ background: "transparent", color: theme.node.text }}
+                className="thin-scrollbar w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
+                style={{ background: "transparent", color: theme.node.text, height: editorHeight }}
                 placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
             />
 
+            <div
+                role="separator"
+                aria-label={t("canvas.promptPanel.resizeEditor")}
+                title={t("canvas.promptPanel.resizeEditor")}
+                data-prompt-resize-handle="true"
+                className="mx-auto -mb-1 mt-0.5 h-2 w-16 cursor-ns-resize rounded-full opacity-35 transition hover:opacity-80"
+                style={{ background: theme.toolbar.border }}
+                onPointerDown={(event) => {
+                    const startHeight = editorHeight;
+                    startResize(event, (_dx, dy) => setEditorHeight(Math.min(520, Math.max(80, startHeight + dy))));
+                }}
+            />
             {node.metadata?.directorStyle && node.metadata?.configNodeId ? (
                 <div className="mt-2">
                     <button
@@ -200,16 +229,33 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 </Button>
             </div>
             {dubbingOpen ? <CanvasDubbingDialog node={node} open={dubbingOpen} onClose={() => setDubbingOpen(false)} /> : null}
-            <Modal title={t("canvas.promptPanel.editorTitle")} open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
+            <Modal title={t("canvas.promptPanel.editorTitle")} open={expanded} centered width={expandedSize.width} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
                     <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
                     <CanvasPromptChipInput
                         value={prompt}
                         references={mentionReferences}
                         onChange={updatePrompt}
-                        className="thin-scrollbar h-[52dvh] min-h-80 w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none"
-                        style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text }}
+                        className="thin-scrollbar w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none"
+                        style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text, height: expandedSize.height }}
                         placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+                    />
+                    <div
+                        role="separator"
+                        aria-label={t("canvas.promptPanel.resizeEditor")}
+                        title={t("canvas.promptPanel.resizeEditor")}
+                        data-expanded-resize-handle="true"
+                        className="ml-auto mt-1 h-4 w-4 cursor-nwse-resize opacity-40 transition hover:opacity-90"
+                        style={{ background: `linear-gradient(135deg, transparent 50%, ${theme.toolbar.border} 50%)` }}
+                        onPointerDown={(event) => {
+                            const startSize = expandedSize;
+                            startResize(event, (dx, dy) =>
+                                setExpandedSize({
+                                    width: Math.min(window.innerWidth - 32, Math.max(420, startSize.width + dx * 2)),
+                                    height: Math.min(window.innerHeight - 220, Math.max(240, startSize.height + dy)),
+                                }),
+                            );
+                        }}
                     />
                 </div>
             </Modal>
