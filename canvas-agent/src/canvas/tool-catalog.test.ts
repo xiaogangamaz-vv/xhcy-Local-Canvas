@@ -5,8 +5,8 @@ import { GENERATION_TOOL_NAMES } from "../agent/cost-ledger.js";
 import { toolNames } from "./schemas.js";
 import { EXTERNAL_GENERATION_REFUSAL, externalGenerationRefusal, isGenerationTool, toolCatalog, toolsForIntent, toolsForProfile, type ToolEffect, type ToolGroup } from "./tool-catalog.js";
 
-test("tool catalog covers exactly the 44 schema tools", () => {
-    assert.equal(toolNames.length, 44);
+test("tool catalog covers exactly the 45 schema tools", () => {
+    assert.equal(toolNames.length, 45);
     assert.deepEqual(new Set(Object.keys(toolCatalog)), new Set(toolNames));
 });
 
@@ -17,10 +17,10 @@ test("only the attachment registry, site navigation, ask_user and run_subagents 
 
 test("toolsForProfile hides internal tools from the external profile only", () => {
     const internal = toolsForProfile("internal");
-    assert.equal(internal.length, 44);
+    assert.equal(internal.length, 45);
     assert.deepEqual(new Set(internal), new Set(toolNames));
     const external = toolsForProfile("external");
-    assert.equal(external.length, 40);
+    assert.equal(external.length, 41);
     assert.ok(!external.includes("canvas_create_attachment_nodes"));
     assert.ok(!external.includes("site_navigate"));
     assert.ok(!external.includes("ask_user"));
@@ -138,4 +138,10 @@ test("toolsForIntent assembles per-intent subsets from group and effect metadata
     assert.ok(ask.includes("ask_user"), "ask_user is readonly and stays available for clarification");
     assert.ok(!ask.includes("run_subagents"), "run_subagents is reversible and must not leak into ask");
     assert.ok(ask.every((name) => toolCatalog[name].effect === "readonly"));
+});
+
+test("edit_timeline tool sits in the edit domain, public and non-generation", () => {
+    assert.deepEqual(toolCatalog.canvas_edit_timeline, { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" });
+    assert.equal(isGenerationTool("canvas_edit_timeline"), false);
+    assert.ok(toolsForProfile("external").includes("canvas_edit_timeline"));
 });

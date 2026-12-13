@@ -49,6 +49,7 @@ export const toolNames = [
     "canvas_docs_read",
     "canvas_docs_write",
     "canvas_docs_delete",
+    "canvas_edit_timeline",
     "project_memory_update",
     "ask_user",
     "run_subagents",
@@ -100,6 +101,20 @@ const subjectSaveShape = {
     tags: z.array(z.string()).optional(),
 };
 
+/**
+ * edit_timeline 的入参形状：op 与专用工具 canvas_edit_timeline 共用一份，避免两处口径漂移。
+ * shotKey 是分镜镜头的稳定键（镜像 shot.id；无 id 时为 no-<镜号>-<序号>），先读画布状态确认。
+ * 语义校验（键是否存在、order 是否为排列）在 web 侧 applyTimelineEdit 整单执行，失败逐条回执。
+ */
+const editTimelineShape = {
+    order: z.array(z.string().min(1)).optional(),
+    durationsSec: z.record(z.union([z.number(), z.null()])).optional(),
+    disabledShotKeys: z.array(z.string().min(1)).optional(),
+    enabledShotKeys: z.array(z.string().min(1)).optional(),
+    transitions: z.record(z.enum(["cut", "dissolve"])).optional(),
+    tracks: z.record(z.number().int().min(0).max(7)).optional(),
+};
+
 export const canvasOpSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("add_node"), nodeType: nodeTypeSchema.optional(), id: z.string().optional(), title: z.string().optional(), x: z.number().optional(), y: z.number().optional(), width: z.number().optional(), height: z.number().optional(), position: positionSchema.optional(), metadata: recordSchema.optional() }).passthrough(),
     z.object({ type: z.literal("update_node"), id: z.string(), patch: recordSchema.optional(), metadata: recordSchema.optional() }).passthrough(),
@@ -115,6 +130,7 @@ export const canvasOpSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("subjects_save"), ...subjectSaveShape }).passthrough(),
     z.object({ type: z.literal("docs_write"), ...docsWriteShape }).passthrough(),
     z.object({ type: z.literal("docs_delete"), docId: z.string().min(1) }).passthrough(),
+    z.object({ type: z.literal("edit_timeline"), ...editTimelineShape }).passthrough(),
 ]);
 
 const textNodeSchema = z.object({
@@ -192,6 +208,7 @@ export const toolInputSchemas = {
     canvas_docs_read: z.object({ docId: z.string().min(1) }),
     canvas_docs_write: z.object(docsWriteShape),
     canvas_docs_delete: z.object({ docId: z.string().min(1) }),
+    canvas_edit_timeline: z.object(editTimelineShape),
     project_memory_update: z.object({ projectId: z.string().min(1), label: z.string().min(1), content: z.string().optional(), invalidate: z.boolean().optional() }),
     // 形状只做宽松校验（选项/问题数量、选择数范围、应答规则等语义校验在 agent/asks.ts 的 validateAskSpec 里，
     // 非法时以可读的工具级错误回给模型修正，而不是 zod 的原始报错）。
@@ -225,7 +242,7 @@ export const toolDescriptions: Record<ToolName, string> = {
     canvas_get_node: "按节点 ID 读取单个节点的内容；图片 dataUrl 只回元信息（类型/字节数），超长文本字段会截断并在回执 truncations 里点名字段与原长；读回《项目状态》、卖点库、分镜表等长文本节点时用它，fields 可只取需要的字段。",
     canvas_get_selection: "读取当前网页画布选中的节点。",
     canvas_export_snapshot: "导出当前画布快照，用于理解布局。",
-    canvas_apply_ops: "批量操作当前网页画布。ops 支持 add_node、update_node、delete_node、delete_connections、connect_nodes、insert_between（在一条已有连线中间插入新节点）、align_nodes（按 left/right/top/bottom/centerX/centerY 对齐一组节点）、distribute_nodes（横向/纵向等距分布一组节点）、set_viewport、select_nodes、run_generation、subjects_save（按 name+kind 把主体存入主体库，同名同类则更新，回执带 subject id 与 created/updated；锁定图只传引用不传图片字节）、docs_write / docs_delete（写/删当前项目文档树里的文档，与 canvas_docs_write / canvas_docs_delete 同口径）。传 validateOnly: true 时只干跑校验并返回逐条回执，不改动画布——大批量改动先干跑再真跑。",
+    canvas_apply_ops: "批量操作当前网页画布。ops 支持 add_node、update_node、delete_node、delete_connections、connect_nodes、insert_between（在一条已有连线中间插入新节点）、align_nodes（按 left/right/top/bottom/centerX/centerY 对齐一组节点）、distribute_nodes（横向/纵向等距分布一组节点）、set_viewport、select_nodes、run_generation、subjects_save（按 name+kind 把主体存入主体库，同名同类则更新，回执带 subject id 与 created/updated；锁定图只传引用不传图片字节）、docs_write / docs_delete（写/删当前项目文档树里的文档，与 canvas_docs_write / canvas_docs_delete 同口径）、edit_timeline（改成片时间线：顺序/时长/停用/转场/轨道，与 canvas_edit_timeline 同口径）。传 validateOnly: true 时只干跑校验并返回逐条回执，不改动画布——大批量改动先干跑再真跑。",
     canvas_create_node: "创建任意类型节点：text、image、config、video、audio、character。适合创建占位图、媒体占位、配置节点或自定义 metadata 节点。",
     canvas_create_attachment_nodes: "把当前对话中用户上传的图片附件创建成真实画布图片节点。attachmentIds 使用本轮附件清单中的 ID；返回的节点 ID 可传给 canvas_create_generation_flow.referenceNodeIds 作为生成参考图。",
     canvas_create_text_node: "在当前画布创建单个文本节点。",
@@ -260,6 +277,7 @@ export const toolDescriptions: Record<ToolName, string> = {
     canvas_docs_read: "按 docId 读当前项目的一篇文档全文（标题、类型、revision、正文）。正文超过 32,000 字时只回前 32,000 字并在 truncated 里注明原长。改一篇文档前先用它读回最新内容与 revision。",
     canvas_docs_write: "写当前画布项目文档树里的一篇文档：不传 docId = 新建（title 必填，可传 parentId 挂到某篇文档下面，缺省顶层）；传 docId = 更新（title / kind / content 传哪个改哪个，传 parentId 移动父级、传 null 移到顶层）。content 单次上限 32,000 字，更长请拆成多篇。改已有文档时建议带上 canvas_docs_read 读到的 baseRevision：文档已被用户或别人改过时 revision 对不上会报冲突而不是覆盖，先读回再改。回执带文档 id 与 created/updated。项目开了「Agent 只读」或文档存储损坏时会被拒绝，按回执原文向用户说明，不要绕道把长文塞进画布文本节点硬顶。",
     canvas_docs_delete: "删除当前项目文档树里的一篇文档，连同它的全部子文档一并删除（不可恢复）。删前先用 canvas_docs_tree 确认它下面有没有子文档，并向用户确认再删。",
+    canvas_edit_timeline: "编辑当前画布的成片时间线（分镜镜头的顺序/时长/停用/转场/轨道），不触发生成、不扣费。shotKey 是镜头稳定键：分镜镜像 shot.id（无 id 时为 no-<镜号>-<序号>），调用前先 canvas_get_state 读分镜表节点确认。order 给定时必须是全部镜头的排列；durationsSec 值为秒数（≥0.5），传 null 清除覆盖恢复推导；disabledShotKeys 是停用清单整表替换，enabledShotKeys 把镜头移出停用；transitions 键为镜头、值 cut/dissolve（该镜到下一镜）；tracks 键为镜头、值 0–7 的轨道号（0 为主轨，轨道只是组织层，不改顺序与导出）。任一键对不上整单拒绝并逐条回执原因，按回执修正后重试，不要绕道改节点硬顶。回执 timeline 摘要写明实际改了什么，据此向用户汇报。",
     project_memory_update: "维护当前画布项目的长期记忆（已确认决策、卖点库、角色设定、风格约束、项目状态等跨会话事实）。projectId 传当前画布项目 id（见 canvas_get_state 返回的 projectId，或开局注入的项目记忆一节里标注的 id），label 用稳定名（如《项目状态》、卖点库、已确认决策、角色设定、风格约束）。传 content 做新增/更新；传 invalidate: true 把该 label 的旧条目标记失效（失效条目保留备查、不再注入，旧条目被推翻时先失效再写新条目）。新会话开局时有效条目会自动注入上下文。关键确认、定版、卖点定稿后应同步调用本工具。由本地 Agent 直接处理，不经过画布网页。",
     ask_user: "暂停当前回合，在画布的 Agent 面板里向用户发一张结构化提问卡，等用户点选作答后才返回（最长等 540 秒）。只在决定确实属于用户、且能列出明确选项时用：创意方向拍板、破坏性操作确认、长耗时生成前的关键选择。不要拿它问开放式问题，也不要问你自己能从画布或上下文查到的事。单问：传 prompt + options（2..12 个，每个 {label, id?, description?}），maxSelections 缺省 1（单选），多选时调大它，minSelections 是最少必选数，allowOther: true 时用户可另填自由文本。多问：改传 questions（1..8 题，每题 {prompt, options?, maxSelections?, allowOther?, required?}，可加顶层 prompt 说明为何发问），一组相关问题一次问完。注意参数形状：questions 必须始终是数组，只问一题也要包成单元素数组 questions: [{…}]，不要把单个问题对象直接当 questions 传，也不要把整个入参序列化成 JSON 字符串再传。返回 {status:\"answered\", selected, otherText} 或多问的 {status:\"answered\", answers:{题id:{selected, otherText}}}。status 为 cancelled（用户跳过）或 expired（超时未答）时表示用户没有作答：不要替用户做这个决定，也不要立即重复提问，基于已有信息保守继续，或结束本轮并说明在等用户确认。",
     run_subagents: "把 2..4 件互相独立的子任务并行分发给子代理执行，收齐结论后汇总（适合多路调研、并行核对、拆开核查这类不需要彼此等待的活；有先后依赖的步骤不要拆）。tasks 每条给 name（短名）与 task（把要做的事、要查的对象、期望产出写清），guide 写所有子任务共用的背景（项目、画布现状、口径）。每个子代理是全新会话：看不到本回合的对话历史，只能靠 guide+task 理解任务；能读写画布，但不能再分发子任务、不能向用户提问、不能调用任何生成工具（生成决策由你汇总后走正常确认流程）。返回 {results:[{name, status:\"done\"|\"error\"|\"aborted\", reply, toolCalls}]}，reply 每条最长 800 字，单条失败不影响其余。仅内置 Agent（原生模式）可用。可传 team 指定团队包（如 storyboard-team），每条 task 可传 preset 指定包内成员（成员自带角色提示词与技能）；查无此 team/preset 会明确报错。",

@@ -104,3 +104,16 @@ test("docs op schemas enforce the shared caps and kinds", () => {
     assert.equal(toolInputSchemas.canvas_docs_write.safeParse({ docId: "d1", baseRevision: 0 }).success, false);
     assert.equal(toolInputSchemas.canvas_docs_write.safeParse({ docId: "d1", baseRevision: 2 }).success, true);
 });
+
+test("edit_timeline tool translates into a single edit_timeline op; op and tool schemas share the shape", () => {
+    assert.ok(toolNames.includes("canvas_edit_timeline"));
+    const ops = opsOf("canvas_edit_timeline", { order: ["s2", "s1"], durationsSec: { s1: 8, s2: null }, transitions: { s2: "cut" }, tracks: { s1: 1 } });
+    assert.equal(ops.length, 1);
+    assert.equal(ops[0].type, "edit_timeline");
+    assert.deepEqual(ops[0].order, ["s2", "s1"]);
+    assert.deepEqual(ops[0].durationsSec, { s1: 8, s2: null });
+    assert.equal(canvasOpSchema.safeParse({ type: "edit_timeline", order: ["s1"], tracks: { s1: 1 } }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "edit_timeline", transitions: { s1: "fade" } }).success, false);
+    assert.equal(toolInputSchemas.canvas_edit_timeline.safeParse({ tracks: { s1: 99 } }).success, false);
+    assert.equal(toolInputSchemas.canvas_edit_timeline.safeParse({ durationsSec: { s1: null } }).success, true);
+});

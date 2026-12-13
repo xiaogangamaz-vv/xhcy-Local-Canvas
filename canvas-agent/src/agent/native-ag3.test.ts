@@ -73,8 +73,8 @@ assert.ok(summaryText.includes(`版本 ${computeCanvasVersion(snapshot)}`));
 assert.ok(summaryText.includes("img-1"));
 assert.ok(summaryText.includes("txt-1"));
 assert.ok(summaryText.includes("锁定"));
-// 工具组装走 toolsForIntent 的默认全量分支：44 个工具一个不少，行为不回退。
-assert.equal(request.body.tools?.length, 44);
+// 工具组装走 toolsForIntent 的默认全量分支：45 个工具一个不少，行为不回退。
+assert.equal(request.body.tools?.length, 45);
 } finally {
 server.close();
 }

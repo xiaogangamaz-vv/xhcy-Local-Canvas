@@ -116,6 +116,12 @@ export function buildCanvasToolRequest(name: ToolName, input: Record<string, unk
         const data = input as { docId: string };
         return applyOps([{ type: "docs_delete", docId: data.docId }]);
     }
+    if (name === "canvas_edit_timeline") {
+        // 时间线编辑翻译成单个 edit_timeline op 随 canvas_apply_ops 转发网页：
+        // 网页侧在 ops 分发层直接校验+应用（整单成败），回执带 timeline 摘要。
+        const data = input as { order?: string[]; durationsSec?: Record<string, number | null>; disabledShotKeys?: string[]; enabledShotKeys?: string[]; transitions?: Record<string, string>; tracks?: Record<string, number> };
+        return applyOps([{ type: "edit_timeline", order: data.order, durationsSec: data.durationsSec, disabledShotKeys: data.disabledShotKeys, enabledShotKeys: data.enabledShotKeys, transitions: data.transitions, tracks: data.tracks }]);
+    }
     throw new Error(`未知工具：${name}`);
 }
 
