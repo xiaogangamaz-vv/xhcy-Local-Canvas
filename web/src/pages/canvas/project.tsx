@@ -20,7 +20,9 @@ import { findDuplicateAsset, useAssetStore, type NewAsset } from "@/stores/use-a
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { copyNodeImageToClipboard, primaryImageSource } from "@/lib/canvas/canvas-copy-image";
-import { readSystemClipboard } from "@/lib/canvas/canvas-clipboard";
+import { loadCopiedNodes, readSystemClipboard, saveCopiedNodes } from "@/lib/canvas/canvas-clipboard";
+import { layoutCanvasTidy, layoutWorkflowTidy } from "@/lib/canvas/canvas-tidy-layout";
+import { computeSnapOffset, type SnapGuide } from "@/lib/canvas/canvas-snap";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { App, Button, Modal } from "antd";
@@ -246,6 +248,7 @@ function InfiniteCanvasPage() {
         // Keyed by node id so drag frames look positions up in O(1) instead of scanning the array per node.
         initialSelectedNodes: Map<string, { x: number; y: number }>;
         movedIds: Set<string>;
+        altKey: boolean;
     }>({
         isDraggingNode: false,
         hasMoved: false,
@@ -253,9 +256,12 @@ function InfiniteCanvasPage() {
         startY: 0,
         initialSelectedNodes: new Map(),
         movedIds: new Set(),
+        altKey: false,
     });
     // 拖动预览：拖动中只更新这份轻量偏移状态驱动渲染层（renderNodes），nodes 正式状态只在松手时提交一次。
     const [dragPreview, setDragPreview] = useState<{ dx: number; dy: number } | null>(null);
+    // 拖拽对齐吸附辅助线（ComfyReel #7）：拖动中与邻近节点边/中心吸附时显示，松手清除。
+    const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
     // rAF 里算好的预览数组缓存：渲染层优先用它（按 nodes 引用命中），避免同一帧重复全量 map。
     const dragPreviewCacheRef = useRef<{ base: CanvasNodeData[]; nodes: CanvasNodeData[]; dx: number; dy: number } | null>(null);
 
@@ -1120,14 +1126,17 @@ function InfiniteCanvasPage() {
 
         if (!copiedNodes.length) return;
 
-        clipboardRef.current = {
-            nodes: copiedNodes,
-            connections: connectionsRef.current.filter((connection) => selectedIds.has(connection.toNodeId)).map((connection) => ({ ...connection })),
-        };
-    }, []);
+        const copiedConnections = connectionsRef.current.filter((connection) => selectedIds.has(connection.toNodeId)).map((connection) => ({ ...connection }));
+        clipboardRef.current = { nodes: copiedNodes, connections: copiedConnections };
+        // 跨画布/跨标签粘贴（ComfyReel #8）：再落一份本地存储；超限/失败明示，不假装已保存。
+        void saveCopiedNodes(copiedNodes, copiedConnections).then((result) => {
+            if (!result.ok) message.warning(t("canvas.projectPage.copyCrossCanvasUnavailable", { reason: result.message }));
+        });
+    }, [message, t]);
 
-    const pasteCopiedNodes = useCallback(() => {
-        const clipboard = clipboardRef.current;
+    const pasteCopiedNodes = useCallback(async () => {
+        // 内存优先（本页刚复制的最新）；内存为空时回读本地存储，跨画布/跨标签/刷新后仍可粘。
+        const clipboard = clipboardRef.current?.nodes.length ? clipboardRef.current : await loadCopiedNodes();
         if (!clipboard?.nodes.length) return false;
 
         const center = getCanvasCenter();
@@ -1185,6 +1194,34 @@ function InfiniteCanvasPage() {
         setDialogNodeId(pastedNodes[0]?.type === CanvasNodeType.Group ? null : pastedNodes[0]?.id || null);
         return true;
     }, [getCanvasCenter]);
+
+    // 一键整理（ComfyReel #7）：工作流成块分层 + 散节点网格；只改位置，进撤销栈（与拖拽同口径）。
+    const applyTidyLayout = useCallback(
+        (placed: Map<string, { x: number; y: number }>, emptyMessage: string) => {
+            let moved = 0;
+            setNodes((prev) =>
+                prev.map((node) => {
+                    const position = placed.get(node.id);
+                    if (!position || (position.x === node.position.x && position.y === node.position.y)) return node;
+                    moved += 1;
+                    return { ...node, position };
+                }),
+            );
+            setContextMenu(null);
+            if (!placed.size) message.info(emptyMessage);
+            else message.success(t("canvas.projectPage.tidyDone", { count: moved }));
+        },
+        [message, t],
+    );
+    const tidyCanvas = useCallback(() => {
+        applyTidyLayout(layoutCanvasTidy(nodesRef.current, connectionsRef.current), t("canvas.projectPage.tidyNothing"));
+    }, [applyTidyLayout, t]);
+    const tidyWorkflow = useCallback(
+        (nodeId: string) => {
+            applyTidyLayout(layoutWorkflowTidy(nodesRef.current, connectionsRef.current, nodeId), t("canvas.projectPage.tidyWorkflowNothing"));
+        },
+        [applyTidyLayout, t],
+    );
 
     const resetViewport = useCallback(() => {
         setViewport({ x: size.width / 2, y: size.height / 2, k: 1 });
@@ -1410,12 +1447,28 @@ function InfiniteCanvasPage() {
             startY: event.clientY,
             initialSelectedNodes,
             movedIds: new Set(initialSelectedNodes.keys()),
+            altKey: event.altKey,
         };
         dragPreviewCacheRef.current = null;
         setDragPreview(null);
         historyPausedRef.current = true;
         nodeDraggingRef.current = true;
         setIsNodeDragging(true);
+    }, []);
+
+    // 拖拽对齐吸附（ComfyReel #7）：移动集合包围盒边/中心与静止节点锚线在 6 屏幕像素内吸附；
+    // 按住 Alt 临时关闭。预览与松手落点共用同一计算，避免松手跳位。
+    const snapDragOffset = useCallback((dx: number, dy: number) => {
+        if (dragRef.current.altKey) return { dx, dy, guides: [] as SnapGuide[] };
+        const initialPositions = dragRef.current.initialSelectedNodes;
+        const moving: Array<{ x: number; y: number; width: number; height: number }> = [];
+        const statics: Array<{ x: number; y: number; width: number; height: number }> = [];
+        for (const node of nodesRef.current) {
+            const initial = initialPositions.get(node.id);
+            if (initial) moving.push({ x: initial.x, y: initial.y, width: node.width, height: node.height });
+            else statics.push({ x: node.position.x, y: node.position.y, width: node.width, height: node.height });
+        }
+        return computeSnapOffset(moving, statics, dx, dy, 6 / viewportRef.current.k);
     }, []);
 
     const finishNodeDrag = useCallback((clientX?: number, clientY?: number) => {
@@ -1432,8 +1485,11 @@ function InfiniteCanvasPage() {
         const wasClick = !dragRef.current.hasMoved && dragRef.current.initialSelectedNodes.size === 1;
         const clickedNodeId = dragRef.current.initialSelectedNodes.keys().next().value;
         const currentViewport = viewportRef.current;
-        const dx = clientX == null ? (lastPreviewOffset?.dx ?? 0) : (clientX - dragRef.current.startX) / currentViewport.k;
-        const dy = clientY == null ? (lastPreviewOffset?.dy ?? 0) : (clientY - dragRef.current.startY) / currentViewport.k;
+        const rawDx = clientX == null ? (lastPreviewOffset?.dx ?? 0) : (clientX - dragRef.current.startX) / currentViewport.k;
+        const rawDy = clientY == null ? (lastPreviewOffset?.dy ?? 0) : (clientY - dragRef.current.startY) / currentViewport.k;
+        // 松手落点按同一吸附口径现算（Alt 状态由拖动中记录），与预览辅助线一致、不跳位。
+        const { dx, dy } = snapDragOffset(rawDx, rawDy);
+        setSnapGuides([]);
         const initialPositions = dragRef.current.initialSelectedNodes;
         const movedIds = dragRef.current.movedIds;
 
@@ -1476,15 +1532,17 @@ function InfiniteCanvasPage() {
                 }
             }
         }
-    }, []);
+    }, [snapDragOffset]);
 
     const handleGlobalMouseMove = useCallback(
         (event: MouseEvent) => {
             const currentViewport = viewportRef.current;
 
             if (dragRef.current.isDraggingNode) {
-                const dx = (event.clientX - dragRef.current.startX) / currentViewport.k;
-                const dy = (event.clientY - dragRef.current.startY) / currentViewport.k;
+                dragRef.current.altKey = event.altKey;
+                const rawDx = (event.clientX - dragRef.current.startX) / currentViewport.k;
+                const rawDy = (event.clientY - dragRef.current.startY) / currentViewport.k;
+                const { dx, dy, guides } = snapDragOffset(rawDx, rawDy);
                 const initialPositions = dragRef.current.initialSelectedNodes;
                 const movedIds = dragRef.current.movedIds;
                 if (Math.abs(event.clientX - dragRef.current.startX) > 3 || Math.abs(event.clientY - dragRef.current.startY) > 3) {
@@ -1499,6 +1557,7 @@ function InfiniteCanvasPage() {
                     const previewNodes = applyDragOffset(base, initialPositions, dx, dy);
                     dragPreviewCacheRef.current = { base, nodes: previewNodes, dx, dy };
                     setDropTargetGroupId(findGroupDropTarget(movedIds, previewNodes)?.id || null);
+                    setSnapGuides(guides);
                     setDragPreview({ dx, dy });
                     rafRef.current = null;
                 });
@@ -1524,7 +1583,7 @@ function InfiniteCanvasPage() {
                 }
             }
         },
-        [finishNodeDrag, getConnectionDropTarget, getReconnectHandle, screenToCanvas],
+        [finishNodeDrag, getConnectionDropTarget, getReconnectHandle, screenToCanvas, snapDragOffset],
     );
 
     const handleGlobalPointerMove = useCallback(
@@ -1631,66 +1690,96 @@ function InfiniteCanvasPage() {
         };
     }, [finishNodeDrag, handleGlobalMouseMove, handleGlobalMouseUp, handleGlobalPointerMove]);
 
-    const createImageFileNode = useCallback(async (file: File, position: Position) => {
-        const image = await uploadImage(file);
-        const size = fitNodeSize(image.width, image.height);
-        const id = `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const newNode: CanvasNodeData = {
-            id,
-            type: CanvasNodeType.Image,
-            title: file.name,
-            position: { x: position.x - size.width / 2, y: position.y - size.height / 2 },
-            width: size.width,
-            height: size.height,
-            metadata: imageMetadata(image),
-        };
-
-        setNodes((prev) => [...prev, newNode]);
-        setSelectedNodeIds(new Set([id]));
-        setSelectedConnectionId(null);
-        setDialogNodeId(id);
-    }, []);
-
-    const createVideoFileNode = useCallback(async (file: File, position: Position) => {
-        const video = await uploadMediaFile(file, "video");
-        const size = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-        const id = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    // 上传立即占位（ComfyReel #8）：文件一选定就落 loading 节点（标题=文件名、面上「上传中」），
+    // 上传完成原地替换内容/尺寸（中心不变），失败节点转 error 态带原文 + toast，不再静默无节点。
+    const insertUploadPlaceholder = useCallback((type: CanvasNodeType.Image | CanvasNodeType.Video | CanvasNodeType.Audio, file: File, position: Position) => {
+        const spec = NODE_DEFAULT_SIZE[type];
+        const id = `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         setNodes((prev) => [
             ...prev,
             {
                 id,
-                type: CanvasNodeType.Video,
-                title: file.name,
-                position: { x: position.x - size.width / 2, y: position.y - size.height / 2 },
-                width: size.width,
-                height: size.height,
-                metadata: videoMetadata(video),
-            },
-        ]);
-        setSelectedNodeIds(new Set([id]));
-        setSelectedConnectionId(null);
-        setDialogNodeId(id);
-    }, []);
-
-    const createAudioFileNode = useCallback(async (file: File, position: Position) => {
-        const audio = await uploadMediaFile(file, "audio");
-        const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
-        const id = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        setNodes((prev) => [
-            ...prev,
-            {
-                id,
-                type: CanvasNodeType.Audio,
+                type,
                 title: file.name,
                 position: { x: position.x - spec.width / 2, y: position.y - spec.height / 2 },
                 width: spec.width,
                 height: spec.height,
-                metadata: audioMetadata(audio),
+                metadata: { status: NODE_STATUS_LOADING, uploading: true },
             },
         ]);
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
+        return id;
     }, []);
+    const failUploadPlaceholder = useCallback(
+        (id: string, file: File, error: unknown) => {
+            const detail = scrubPresentedErrorText(error instanceof Error ? error.message : String(error));
+            setNodes((prev) => prev.map((node) => (node.id === id ? { ...node, metadata: { ...node.metadata, status: node.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, uploading: undefined, errorDetails: detail } } : node)));
+            message.error(t("canvas.projectPage.uploadFailed", { name: file.name, error: detail }));
+        },
+        [message, t],
+    );
+
+    const createImageFileNode = useCallback(
+        async (file: File, position: Position) => {
+            const id = insertUploadPlaceholder(CanvasNodeType.Image, file, position);
+            try {
+                const image = await uploadImage(file);
+                const size = fitNodeSize(image.width, image.height);
+                setNodes((prev) =>
+                    prev.map((node) =>
+                        node.id === id
+                            ? { ...node, position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 }, width: size.width, height: size.height, metadata: imageMetadata(image) }
+                            : node,
+                    ),
+                );
+                setDialogNodeId(id);
+                return true;
+            } catch (error) {
+                failUploadPlaceholder(id, file, error);
+                return false;
+            }
+        },
+        [failUploadPlaceholder, insertUploadPlaceholder],
+    );
+
+    const createVideoFileNode = useCallback(
+        async (file: File, position: Position) => {
+            const id = insertUploadPlaceholder(CanvasNodeType.Video, file, position);
+            try {
+                const video = await uploadMediaFile(file, "video");
+                const size = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                setNodes((prev) =>
+                    prev.map((node) =>
+                        node.id === id
+                            ? { ...node, position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 }, width: size.width, height: size.height, metadata: videoMetadata(video) }
+                            : node,
+                    ),
+                );
+                setDialogNodeId(id);
+                return true;
+            } catch (error) {
+                failUploadPlaceholder(id, file, error);
+                return false;
+            }
+        },
+        [failUploadPlaceholder, insertUploadPlaceholder],
+    );
+
+    const createAudioFileNode = useCallback(
+        async (file: File, position: Position) => {
+            const id = insertUploadPlaceholder(CanvasNodeType.Audio, file, position);
+            try {
+                const audio = await uploadMediaFile(file, "audio");
+                setNodes((prev) => prev.map((node) => (node.id === id ? { ...node, metadata: audioMetadata(audio) } : node)));
+                return true;
+            } catch (error) {
+                failUploadPlaceholder(id, file, error);
+                return false;
+            }
+        },
+        [failUploadPlaceholder, insertUploadPlaceholder],
+    );
 
     const createTextNodeFromClipboard = useCallback(
         (text: string) => {
@@ -1716,8 +1805,8 @@ function InfiniteCanvasPage() {
         // 读取失败（权限被拒等）由 readSystemClipboard 落成 denied 结果，这里给可见提示，不留未捕获异常。
         const result = await readSystemClipboard();
         if (result.kind === "image") {
-            void createImageFileNode(result.file, getCanvasCenter());
-            message.success(t("canvas.projectPage.clipboardImageAdded"));
+            // 占位节点立即上画布；成功提示等上传真完成，失败由占位节点 error 态 + toast 显形。
+            if (await createImageFileNode(result.file, getCanvasCenter())) message.success(t("canvas.projectPage.clipboardImageAdded"));
             return;
         }
         if (result.kind === "text") {
@@ -1782,7 +1871,9 @@ function InfiniteCanvasPage() {
 
             if (isModifierShortcut && !event.altKey && key === "v") {
                 event.preventDefault();
-                if (!pasteCopiedNodes()) void pasteSystemClipboard();
+                void pasteCopiedNodes().then((pasted) => {
+                    if (!pasted) void pasteSystemClipboard();
+                });
                 return;
             }
 
@@ -2715,6 +2806,9 @@ function InfiniteCanvasPage() {
             if (target?.nodeId) {
                 const [first, ...rest] = files;
 
+                // 替换上传同样立即占位显形：目标节点先转「上传中」，失败 toast + errorDetails 带原文（旧内容保留）。
+                setNodes((prev) => prev.map((node) => (node.id === target.nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, uploading: true } } : node)));
+                try {
                 // Replace the target node with the first file.
                 if (isAudioFile(first)) {
                     const audio = await uploadMediaFile(first, "audio");
@@ -2729,7 +2823,7 @@ function InfiniteCanvasPage() {
                                       position: { x: node.position.x + node.width / 2 - spec.width / 2, y: node.position.y + node.height / 2 - spec.height / 2 },
                                       width: spec.width,
                                       height: spec.height,
-                                      metadata: { ...node.metadata, ...audioMetadata(audio), errorDetails: undefined },
+                                      metadata: { ...node.metadata, ...audioMetadata(audio), errorDetails: undefined, uploading: undefined },
                                   }
                                 : node,
                         ),
@@ -2749,7 +2843,7 @@ function InfiniteCanvasPage() {
                                       position: { x: node.position.x + node.width / 2 - nextSize.width / 2, y: node.position.y + node.height / 2 - nextSize.height / 2 },
                                       width: nextSize.width,
                                       height: nextSize.height,
-                                      metadata: { ...node.metadata, ...videoMetadata(video), errorDetails: undefined },
+                                      metadata: { ...node.metadata, ...videoMetadata(video), errorDetails: undefined, uploading: undefined },
                                   }
                                 : node,
                         ),
@@ -2772,6 +2866,7 @@ function InfiniteCanvasPage() {
                                           ...node.metadata,
                                           ...imageMetadata(image),
                                           errorDetails: undefined,
+                                          uploading: undefined,
                                           freeResize: false,
                                           images: undefined,
                                           generationType: undefined,
@@ -2788,6 +2883,9 @@ function InfiniteCanvasPage() {
                     );
                     setSelectedNodeIds(new Set([target.nodeId]));
                     setSelectedConnectionId(null);
+                }
+                } catch (error) {
+                    failUploadPlaceholder(target.nodeId, first, error);
                 }
 
                 // Create the remaining files near the target node.
@@ -2820,7 +2918,7 @@ function InfiniteCanvasPage() {
             uploadTargetRef.current = null;
             event.target.value = "";
         },
-        [createAudioFileNode, createImageFileNode, createVideoFileNode, screenToCanvas, size.height, size.width],
+        [createAudioFileNode, createImageFileNode, createVideoFileNode, failUploadPlaceholder, screenToCanvas, size.height, size.width],
     );
 
     const handleDrop = useCallback(
@@ -3213,6 +3311,13 @@ function InfiniteCanvasPage() {
                         {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} invalid={Boolean(connectionInvalidTarget)} /> : null}
                         {reconnectHandle ? <ActiveConnectionPath node={nodeById.get(reconnectHandle.nodeId)} handle={reconnectHandle} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} invalid={Boolean(connectionInvalidTarget)} /> : null}
                         {dragFeedbackAnchor ? <ConnectionPortRing x={dragFeedbackAnchor.x} y={dragFeedbackAnchor.y} radius={10 / viewport.k} invalid={Boolean(connectionInvalidTarget)} /> : null}
+                        {snapGuides.map((guide, index) =>
+                            guide.orientation === "vertical" ? (
+                                <line key={index} data-snap-guide="vertical" x1={guide.position} y1={guide.from} x2={guide.position} y2={guide.to} stroke="#0891b2" strokeWidth={1 / viewport.k} strokeDasharray={`${6 / viewport.k} ${4 / viewport.k}`} />
+                            ) : (
+                                <line key={index} data-snap-guide="horizontal" x1={guide.from} y1={guide.position} x2={guide.to} y2={guide.position} stroke="#0891b2" strokeWidth={1 / viewport.k} strokeDasharray={`${6 / viewport.k} ${4 / viewport.k}`} />
+                            ),
+                        )}
                     </svg>
 
                     {visibleNodes.map((node) => (
@@ -3406,6 +3511,7 @@ function InfiniteCanvasPage() {
                     onUpload={() => handleUploadRequest()}
                     onDelete={() => deleteNodes(new Set(selectedNodeIds))}
                     onClear={() => setClearConfirmOpen(true)}
+                    onTidyCanvas={tidyCanvas}
                     onCanvasToolChange={setCanvasTool}
                     onBackgroundModeChange={setBackgroundMode}
                     onShowImageInfoChange={setShowImageInfo}
@@ -3450,6 +3556,10 @@ function InfiniteCanvasPage() {
                             if (contextMenu.type !== "node") return;
                             duplicateNode(contextMenu.nodeId);
                             setContextMenu(null);
+                        }}
+                        onTidyWorkflow={() => {
+                            if (contextMenu.type !== "node") return;
+                            tidyWorkflow(contextMenu.nodeId);
                         }}
                         onCopyImage={() => {
                             if (contextMenu.type !== "node" || !contextMenuNode) return;

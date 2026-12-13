@@ -27,6 +27,7 @@ import { assetCoverUrl, useAssetStore, type ImageAsset } from "@/stores/use-asse
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { useAgentStore } from "@/stores/use-agent-store";
 
 type SubjectLibraryPanelProps = {
     /** 点「用于生成」时把主体与拼好的参考图引用清单交出去，集成方决定落点（建参考节点/喂给生成面板）。缺省不渲染该按钮。 */
@@ -76,6 +77,12 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, onDeriveC
     const assets = useAssetStore((state) => state.assets);
     const projects = useCanvasStore((state) => state.projects);
     const effectiveConfig = useEffectiveConfig();
+    // 主体弹窗打开时加载 Agent 状态（ComfyReel #10）：直接订阅 store，连接变化实时反映；
+    // 智能描述按钮在 Agent 未连接时禁用并明示原因，连接时只预填指令、不自动发送。
+    const agentConnected = useAgentStore((state) => state.connected);
+    const agentEnabled = useAgentStore((state) => state.enabled);
+    const openAgentPanel = useAgentStore((state) => state.openPanel);
+    const setAgentState = useAgentStore((state) => state.setAgentState);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     // 设定表派生只组装配置节点、不发生成调用；渠道未配置时在入口处明示（与生成面板同一 isAiConfigReady 口径），不拦组装。
     const sheetChannelReady = isAiConfigReady(effectiveConfig, effectiveConfig.imageModel || effectiveConfig.model);
@@ -240,6 +247,31 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, onDeriveC
         return asset ? assetCoverUrl(asset) : image.url || "";
     };
 
+    const smartDescribeRow = (name: string) => (
+        <span className="flex items-center gap-1.5">
+            <button
+                type="button"
+                data-smart-describe
+                className={flatButton}
+                disabled={!agentConnected || !name.trim()}
+                style={!agentConnected || !name.trim() ? { color: theme.node.faint } : undefined}
+                title={agentConnected ? t("subjects.smartDescribeHint") : t("subjects.smartDescribeNeedAgent")}
+                onClick={() => {
+                    setAgentState({ prompt: t("subjects.smartDescribePrompt", { name: name.trim() }) });
+                    openAgentPanel();
+                }}
+            >
+                <Sparkles className="size-3.5" />
+                {t("subjects.smartDescribe")}
+            </button>
+            {!agentConnected ? (
+                <span className="text-[11px]" style={{ color: theme.node.faint }}>
+                    {t("subjects.smartDescribeNeedAgent")}
+                </span>
+            ) : null}
+        </span>
+    );
+
     if (!open) return null;
 
     return (
@@ -327,6 +359,11 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, onDeriveC
                 </span>
             </div>
 
+            <div data-agent-status={agentConnected ? "connected" : agentEnabled ? "connecting" : "off"} className="flex items-center gap-1.5 px-3 pb-1 text-[11px]" style={{ color: theme.node.muted }}>
+                <span className="size-1.5 rounded-full" style={{ background: agentConnected ? "#16a34a" : agentEnabled ? "#d97706" : theme.node.faint }} />
+                {t(agentConnected ? "subjects.agentConnected" : agentEnabled ? "subjects.agentConnecting" : "subjects.agentOff")}
+            </div>
+
             <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
                 {corrupt ? (
                     <p className="rounded-md px-2 py-1.5 text-[11px] leading-relaxed" style={{ color: theme.error.strong }}>
@@ -380,6 +417,7 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, onDeriveC
                             <span className="text-xs font-medium">{t("subjects.studio.title")}</span>
                         </span>
                         <input className={inputClass} style={inputStyle} value={studio.draft.name} placeholder={t("subjects.namePlaceholder")} aria-label={t("subjects.name")} onChange={(event) => setStudio({ ...studio, draft: { ...studio.draft, name: event.target.value } })} />
+                        {smartDescribeRow(studio.draft.name)}
                         {(
                             [
                                 ["appearance", "subjects.appearance", "subjects.appearancePlaceholder"],
@@ -569,6 +607,7 @@ export function SubjectLibraryPanel({ onUseSubject, onDeployCharacter, onDeriveC
                 ) : editing ? (
                     <div className="flex flex-col gap-2 pt-1">
                         <input className={inputClass} style={inputStyle} value={editing.draft.name} placeholder={t("subjects.namePlaceholder")} aria-label={t("subjects.name")} onChange={(event) => setEditing({ ...editing, draft: { ...editing.draft, name: event.target.value } })} />
+                        {smartDescribeRow(editing.draft.name)}
                         <select className={inputClass} style={inputStyle} value={editing.draft.kind} aria-label={t("subjects.kindLabel")} onChange={(event) => setEditing({ ...editing, draft: { ...editing.draft, kind: event.target.value as SubjectKind } })}>
                             {SUBJECT_KINDS.map((kind) => (
                                 <option key={kind} value={kind}>

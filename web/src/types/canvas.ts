@@ -57,6 +57,8 @@ export type CanvasNodeMetadata = {
     prompt?: string;
     status?: CanvasNodeStatus;
     errorDetails?: string;
+    // 上传占位（ComfyReel #8）：文件选定即落节点 status=loading，uploading 区分「上传中」与「生成中」文案；上传完成/失败后清除。
+    uploading?: boolean;
     fontSize?: number;
     generationMode?: CanvasGenerationMode;
     generationType?: CanvasImageGenerationType;

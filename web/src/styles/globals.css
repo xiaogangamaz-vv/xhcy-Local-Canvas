@@ -517,6 +517,72 @@ body {
     margin-bottom: 0;
 }
 
+/* Agent 回复 Markdown 引用与强调（ComfyReel #10）：不依赖 Streamdown 自带工具类是否
+   被扫描到，引用块/强调/标题/列表在此显式定样式，颜色走 currentColor 混色适配双主题。 */
+.agent-streamdown blockquote {
+    margin-block: 0.5rem;
+    padding: 0.25rem 0 0.25rem 0.75rem;
+    border-left: 3px solid color-mix(in srgb, currentColor 35%, transparent);
+    color: color-mix(in srgb, currentColor 78%, transparent);
+    font-style: italic;
+}
+
+.agent-streamdown blockquote > :first-child {
+    margin-top: 0;
+}
+
+.agent-streamdown blockquote > :last-child {
+    margin-bottom: 0;
+}
+
+.agent-streamdown strong {
+    font-weight: 700;
+}
+
+.agent-streamdown em {
+    font-style: italic;
+}
+
+.agent-streamdown h1,
+.agent-streamdown h2,
+.agent-streamdown h3,
+.agent-streamdown h4 {
+    margin-block: 0.75rem 0.35rem;
+    font-weight: 700;
+    line-height: 1.35;
+}
+
+.agent-streamdown h1 {
+    font-size: 1.15em;
+}
+
+.agent-streamdown h2 {
+    font-size: 1.08em;
+}
+
+.agent-streamdown h3,
+.agent-streamdown h4 {
+    font-size: 1em;
+}
+
+.agent-streamdown ul {
+    margin-block: 0.35rem;
+    padding-left: 1.25rem;
+    list-style: disc;
+}
+
+.agent-streamdown ol {
+    margin-block: 0.35rem;
+    padding-left: 1.25rem;
+    list-style: decimal;
+}
+
+.agent-streamdown hr {
+    margin-block: 0.75rem;
+    border: 0;
+    border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+
 .agent-streamdown [data-streamdown="code-block"] {
     position: relative;
     display: block;

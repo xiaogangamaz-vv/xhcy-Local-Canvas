@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { ReactNode } from "react";
-import { BetweenHorizontalStart, Copy, GalleryHorizontalEnd, GalleryHorizontal, Group, Lock, LockOpen, Plus, Star, Trash2, Ungroup, Zap } from "lucide-react";
+import { BetweenHorizontalStart, Copy, LayoutDashboard, GalleryHorizontalEnd, GalleryHorizontal, Group, Lock, LockOpen, Plus, Star, Trash2, Ungroup, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -8,7 +8,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { ContextMenuState } from "@/types/canvas";
 import type { VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 
-export function CanvasNodeContextMenu({ menu, canCaptureVideoFrame, canCopyImage, canGroup, canUngroup, nodeLocked, nodeFinalized, customActions, onRunCustomAction, onClose, onCaptureVideoFrame, onDuplicate, onCopyImage, onGroup, onUngroup, onToggleLock, onToggleFinalized, onDelete }: { menu: ContextMenuState; canCaptureVideoFrame: boolean; canCopyImage?: boolean; canGroup?: boolean; canUngroup?: boolean; nodeLocked?: boolean; nodeFinalized?: boolean; customActions?: Array<{ id: string; name: string }>; onRunCustomAction?: (id: string) => void; onClose: () => void; onCaptureVideoFrame: (position: VideoFramePosition) => void; onDuplicate: () => void; onCopyImage?: () => void; onGroup?: () => void; onUngroup?: () => void; onToggleLock?: () => void; onToggleFinalized?: () => void; onDelete: () => void }) {
+export function CanvasNodeContextMenu({ menu, canCaptureVideoFrame, canCopyImage, canGroup, canUngroup, nodeLocked, nodeFinalized, customActions, onRunCustomAction, onClose, onCaptureVideoFrame, onDuplicate, onTidyWorkflow, onCopyImage, onGroup, onUngroup, onToggleLock, onToggleFinalized, onDelete }: { menu: ContextMenuState; canCaptureVideoFrame: boolean; canCopyImage?: boolean; canGroup?: boolean; canUngroup?: boolean; nodeLocked?: boolean; nodeFinalized?: boolean; customActions?: Array<{ id: string; name: string }>; onRunCustomAction?: (id: string) => void; onClose: () => void; onCaptureVideoFrame: (position: VideoFramePosition) => void; onDuplicate: () => void; onTidyWorkflow?: () => void; onCopyImage?: () => void; onGroup?: () => void; onUngroup?: () => void; onToggleLock?: () => void; onToggleFinalized?: () => void; onDelete: () => void }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
@@ -39,6 +39,7 @@ export function CanvasNodeContextMenu({ menu, canCaptureVideoFrame, canCopyImage
             {menu.type === "node" && canGroup ? <MenuButton icon={<Group className="size-4" />} label={t("canvas.nodeToolbar.group")} onClick={() => onGroup?.()} /> : null}
             {menu.type === "node" && canUngroup ? <MenuButton icon={<Ungroup className="size-4" />} label={t("canvas.nodeToolbar.ungroup")} onClick={() => onUngroup?.()} /> : null}
             {menu.type === "node" ? <MenuButton icon={<Plus className="size-4" />} label={t("canvas.controls.duplicate")} onClick={onDuplicate} /> : null}
+            {menu.type === "node" && onTidyWorkflow ? <MenuButton icon={<LayoutDashboard className="size-4" />} label={t("canvas.controls.tidyWorkflow")} onClick={onTidyWorkflow} /> : null}
             {menu.type === "node" && canCopyImage && onCopyImage ? <MenuButton icon={<Copy className="size-4" />} label={t("canvas.controls.copyImage")} onClick={onCopyImage} /> : null}
             {menu.type === "node" && onToggleLock ? <MenuButton icon={nodeLocked ? <LockOpen className="size-4" /> : <Lock className="size-4" />} label={t(nodeLocked ? "canvas.nodeToolbar.unlock" : "canvas.nodeToolbar.lock")} onClick={onToggleLock} /> : null}
             {menu.type === "node" && onToggleFinalized ? <MenuButton icon={<Star className="size-4" />} label={t(nodeFinalized ? "canvas.nodeToolbar.unfinalize" : "canvas.nodeToolbar.finalize")} onClick={onToggleFinalized} /> : null}
