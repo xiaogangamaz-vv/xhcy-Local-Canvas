@@ -51,6 +51,10 @@ export type CanvasNodeText = {
     content: string;
 };
 
+// 图片标注（mask 编辑）笔触：持久化在节点 metadata，重开标注弹窗恢复为可撤销/续画的笔触（不压平）。
+// 坐标为源图像素坐标；读出时经 lib/canvas/mask-strokes 消毒。
+export type CanvasMaskStroke = { mode: "paint" | "erase"; size: number; points: { x: number; y: number }[] };
+
 export type CanvasNodeMetadata = {
     content?: string;
     composerContent?: string;
@@ -129,12 +133,15 @@ export type CanvasNodeMetadata = {
     voicePresetId?: string;
     voicePresetName?: string;
     groupId?: string;
+    // 分组节点自身的颜色（调色板色值，读出时经 sanitizeGroupColor 消毒）；成员节点不记。
+    groupColor?: string;
     // 3D 导演台节点的场景状态（物体/机位/当前机位）；读出时经 sanitizeDirectorScene 消毒，见 lib/canvas/director3d/scene。
     directorScene?: DirectorSceneState;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
     // 用户手动标记：locked 后 Agent 的写改类操作会被拒绝（用户本人仍可编辑）；finalized 表示已定稿，Agent 删除/覆盖前需强确认。
     locked?: boolean;
     finalized?: boolean;
+    maskStrokes?: CanvasMaskStroke[];
 };
 
 export type CanvasNodeData = {

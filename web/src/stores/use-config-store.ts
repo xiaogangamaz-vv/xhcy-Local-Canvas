@@ -37,6 +37,8 @@ export type AiConfig = {
     imageModel: string;
     videoModel: string;
     textModel: string;
+    /** 内置 Agent 默认模型（渠道编码值）；空 = 跟随默认文本模型。只认 text 能力模型，失效时回退文本模型并在设置里明示。 */
+    agentModel: string;
     audioModel: string;
     audioVoice: string;
     audioFormat: string;
@@ -115,6 +117,7 @@ export const defaultConfig: AiConfig = {
     imageModel: "default::gpt-image-2",
     videoModel: "default::grok-imagine-video",
     textModel: "default::gpt-5.5",
+    agentModel: "",
     audioModel: "default::gpt-4o-mini-tts",
     audioVoice: "alloy",
     audioFormat: "mp3",
@@ -218,6 +221,24 @@ export function selectableModelsByCapability(config: AiConfig, capability?: Mode
     return config.channels.flatMap((channel) => channel.models.filter((model) => model.capability === capability).map((model) => encodeChannelModel(channel.id, model.name)));
 }
 
+/** 该值当前是否仍是渠道里可选的文本模型（设置页失效明示与 Agent 解析共用同一判定）。 */
+export function isSelectableTextModel(config: AiConfig, value: string) {
+    const normalized = normalizeModelOptionValue(value, config.channels);
+    return Boolean(normalized) && selectableModelsByCapability(config, "text").includes(normalized);
+}
+
+/**
+ * 内置 Agent 生效模型唯一口径：本会话选择 > 设置里的默认 Agent 模型 > 默认文本模型。
+ * 前两级只认仍可选的文本模型（渠道删改后失效不假装可用，静默回退下一级，失效本身在设置页明示）；
+ * 文本模型原样返回（与此前行为一致，配置缺失由发送前就绪检查显形拦截）。
+ */
+export function resolveAgentModelValue(config: AiConfig, sessionValue = "") {
+    for (const candidate of [sessionValue, config.agentModel]) {
+        if (candidate && isSelectableTextModel(config, candidate)) return normalizeModelOptionValue(candidate, config.channels);
+    }
+    return config.textModel;
+}
+
 /** The user script (if any) attached to a model; empty string means use the system default call. */
 export function resolveModelScript(config: AiConfig, value: string) {
     return findChannelModel(config, value)?.model.script?.trim() || "";
@@ -284,6 +305,7 @@ export const useConfigStore = create<ConfigStore>()(
                         imageModel: normalizeModelOptionValue(config.imageModel || config.model, channels),
                         videoModel: normalizeModelOptionValue(config.videoModel, channels),
                         textModel: normalizeModelOptionValue(config.textModel || config.model, channels),
+                        agentModel: config.agentModel || "",
                         audioModel: normalizeModelOptionValue(config.audioModel || defaultConfig.audioModel, channels),
                         audioVoice: config.audioVoice || defaultConfig.audioVoice,
                         audioFormat: config.audioFormat || defaultConfig.audioFormat,

@@ -56,3 +56,32 @@ describe("mergeGenerationHistory", () => {
         expect(taskToHistoryEntry(task({ status: "cancelled" })).status).toBe("failed");
     });
 });
+
+describe("history detail fields (#16)", () => {
+    test("image log carries generation duration and first-image preview", () => {
+        const entry = imageLogToHistoryEntry({
+            id: "log-3",
+            createdAt: 1764756000000,
+            status: "success",
+            durationMs: 42000,
+            images: [{ id: "i1", dataUrl: "blob:img", storageKey: "image:k1" }],
+        });
+        expect(entry?.durationMs).toBe(42000);
+        expect(entry?.preview).toEqual({ kind: "image", url: "blob:img", storageKey: "image:k1" });
+    });
+
+    test("video log carries duration and video preview; missing media stays undefined, never invented", () => {
+        const entry = videoLogToHistoryEntry({ id: "vlog-3", createdAt: 1764756000000, status: "success", durationMs: 90000, video: { url: "blob:v", storageKey: "video:k1" } });
+        expect(entry?.durationMs).toBe(90000);
+        expect(entry?.preview).toEqual({ kind: "video", url: "blob:v", storageKey: "video:k1" });
+        const bare = videoLogToHistoryEntry({ id: "vlog-4", createdAt: 1764756000000, status: "failed", error: "x" });
+        expect(bare?.preview).toBeUndefined();
+        expect(bare?.durationMs).toBeUndefined();
+    });
+
+    test("task entry derives duration from createdAt to finishedAt only when both are sane", () => {
+        expect(taskToHistoryEntry(task({ finishedAt: "2026-12-03T10:01:30.000Z" })).durationMs).toBe(90000);
+        expect(taskToHistoryEntry(task({})).durationMs).toBeUndefined();
+        expect(taskToHistoryEntry(task({ finishedAt: "2026-12-03T09:00:00.000Z" })).durationMs).toBeUndefined();
+    });
+});

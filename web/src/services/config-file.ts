@@ -32,6 +32,6 @@ export async function importAppConfig(file: File) {
         throw new Error(i18n.t("config.invalidFile"));
     }
     if (data.app !== "xhcy-canvas" || data.version !== 1 || !data.config || !data.webdav || !data.promptSources) throw new Error(i18n.t("config.invalidFile"));
-    useConfigStore.setState({ config: data.config, webdav: data.webdav });
+    useConfigStore.setState({ config: { ...data.config, agentModel: data.config.agentModel || "" }, webdav: data.webdav });
     usePromptSourceStore.setState(data.promptSources);
 }

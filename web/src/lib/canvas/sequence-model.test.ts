@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { assembleFilmSequence, sanitizeSequenceEdits, sequenceShotKey, withSequenceShotDuration, withSequenceShotEnabled, withSequenceShotOrder, withSequenceTransition, SEQUENCE_DEFAULT_SHOT_DURATION_SEC, type SequenceEdits } from "./sequence-model";
+import { applyTimelineEdit, assembleFilmSequence, sanitizeSequenceEdits, sequenceShotKey, snapTrimDuration, withSequenceShotDuration, withSequenceShotEnabled, withSequenceShotOrder, withSequenceShotTrack, withSequenceShotsDurationReset, withSequenceShotsEnabled, withSequenceTransition, SEQUENCE_DEFAULT_SHOT_DURATION_SEC, type SequenceEdits } from "./sequence-model";
 import type { StoryboardMirror, StoryboardShotMirror } from "./storyboard-mirror";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
@@ -45,6 +45,7 @@ describe("sanitizeSequenceEdits", () => {
             durationOverridesSec: { a: 7.25, b: -1, c: Number.NaN, d: "9", e: 3 },
             disabledShotKeys: ["x", "x", ""],
             transitions: { a: "cut", b: "fade", c: "dissolve" },
+            tracks: { a: 1, b: 0, c: 99, d: 1.5, e: "2" },
         });
         expect(clean).toEqual({
             version: 1,
@@ -52,6 +53,7 @@ describe("sanitizeSequenceEdits", () => {
             durationOverridesSec: { a: 7.3, e: 3 },
             disabledShotKeys: ["x"],
             transitions: { a: "cut", c: "dissolve" },
+            tracks: { a: 1 },
         });
     });
 });
@@ -193,5 +195,86 @@ describe("assembleFilmSequence", () => {
         const nodes = [storyboardNode([shot({ no: 1, id: "s1", duration: 5, videoNodeId: "v1" })]), videoNode("v1", { content: "blob:v1" })];
         expect(assembleFilmSequence(nodes)?.frame).toEqual({ width: 0, height: 0 });
         expect(assembleFilmSequence([storyboardNode([shot({ no: 1, id: "s1", duration: 5 })])])?.frame).toEqual({ width: 0, height: 0 });
+    });
+});
+
+describe("timeline tracks / batch / trim snap (ComfyReel #20)", () => {
+    const nodes = () => [storyboardNode([shot({ no: 1, id: "s1", duration: 5 }), shot({ no: 2, id: "s2", duration: 6 }), shot({ no: 3, id: "s3", duration: 7 })])];
+
+    test("shot track assignment opens a new track without changing order or timing", () => {
+        const edits = withSequenceShotTrack(undefined, "s2", 1);
+        expect(edits.tracks).toEqual({ s2: 1 });
+        const film = assembleFilmSequence(nodes(), edits)!;
+        expect(film.trackCount).toBe(2);
+        expect(film.shots.map((item) => [item.key, item.track, item.startSec])).toEqual([
+            ["s1", 0, 0],
+            ["s2", 1, 5],
+            ["s3", 0, 11],
+        ]);
+        expect(film.totalDurationSec).toBe(18);
+        // 回主轨删键；越界夹到上限。
+        expect(withSequenceShotTrack(edits, "s2", 0).tracks).toEqual({});
+        expect(withSequenceShotTrack(undefined, "s1", 99).tracks).toEqual({ s1: 7 });
+        expect(assembleFilmSequence(nodes())!.trackCount).toBe(1);
+    });
+
+    test("batch enable/disable and duration reset produce one edits object", () => {
+        const disabled = withSequenceShotsEnabled(undefined, ["s1", "s3"], false);
+        expect(disabled.disabledShotKeys).toEqual(["s1", "s3"]);
+        expect(withSequenceShotsEnabled(disabled, ["s1"], true).disabledShotKeys).toEqual(["s3"]);
+        const withDurations = withSequenceShotDuration(withSequenceShotDuration(undefined, "s1", 9), "s2", 9);
+        expect(withSequenceShotsDurationReset(withDurations, ["s1", "s2"]).durationOverridesSec).toEqual({});
+    });
+
+    test("trim snaps the end to the playhead or next boundary within threshold", () => {
+        // 本镜 5s 起、原始拖到 4.8s（终点 9.8），播放头在 10s → 吸附成 5s。
+        expect(snapTrimDuration({ startSec: 5, rawDurationSec: 4.8, playheadSec: 10 })).toEqual({ durationSec: 5, snappedTo: "playhead" });
+        // 下一镜起点 11s，原始终点 10.8 → 吸附到下一镜边界。
+        expect(snapTrimDuration({ startSec: 5, rawDurationSec: 5.8, nextStartSec: 11 })).toEqual({ durationSec: 6, snappedTo: "next" });
+        // 阈值外不吸附；下限 0.5s；0.1s 取整。
+        expect(snapTrimDuration({ startSec: 5, rawDurationSec: 3.24, playheadSec: 10 })).toEqual({ durationSec: 3.2, snappedTo: null });
+        expect(snapTrimDuration({ startSec: 5, rawDurationSec: 0.1, playheadSec: 5.2 })).toEqual({ durationSec: 0.5, snappedTo: "playhead" });
+        expect(snapTrimDuration({ startSec: 0, rawDurationSec: 4 })).toEqual({ durationSec: 4, snappedTo: null });
+    });
+});
+
+describe("applyTimelineEdit (edit_timeline)", () => {
+    const nodes = () => [storyboardNode([shot({ no: 1, id: "s1", duration: 5 }), shot({ no: 2, id: "s2", duration: 6 })])];
+
+    test("applies order/durations/disabled/transitions/tracks in one edit", () => {
+        const result = applyTimelineEdit(nodes(), undefined, { order: ["s2", "s1"], durationsSec: { s1: 8 }, disabledShotKeys: ["s2"], transitions: { s2: "cut" }, tracks: { s1: 1 } });
+        expect(result.errors).toEqual([]);
+        expect(result.summary.length).toBe(5);
+        const film = assembleFilmSequence(nodes(), result.edits)!;
+        expect(film.shots.map((item) => item.key)).toEqual(["s2", "s1"]);
+        expect(film.shots[1].durationSec).toBe(8);
+        expect(film.shots[0].enabled).toBe(false);
+        expect(film.shots[0].transitionAfter).toBe("cut");
+        expect(film.shots[1].track).toBe(1);
+    });
+
+    test("unknown keys reject the whole edit with named errors, nothing half-applied", () => {
+        const before = withSequenceShotDuration(undefined, "s1", 9);
+        const result = applyTimelineEdit(nodes(), before, { order: ["s1", "ghost"], durationsSec: { s2: 3 } });
+        expect(result.errors.join(" ")).toContain("ghost");
+        expect(result.edits.durationOverridesSec).toEqual({ s1: 9 });
+        expect(result.edits.order).toEqual([]);
+    });
+
+    test("rejects non-permutation order, bad durations, bad transitions/tracks, empty edit, no storyboard", () => {
+        expect(applyTimelineEdit(nodes(), undefined, { order: ["s1"] }).errors.join(" ")).toContain("排列");
+        expect(applyTimelineEdit(nodes(), undefined, { durationsSec: { s1: 0.1 } }).errors.join(" ")).toContain("时长非法");
+        expect(applyTimelineEdit(nodes(), undefined, { transitions: { s1: "fade" as never } }).errors.join(" ")).toContain("转场非法");
+        expect(applyTimelineEdit(nodes(), undefined, { tracks: { s1: 99 } }).errors.join(" ")).toContain("轨道非法");
+        expect(applyTimelineEdit(nodes(), undefined, {}).errors.join(" ")).toContain("没有给出任何改动");
+        expect(applyTimelineEdit([], undefined, { order: [] }).errors.join(" ")).toContain("没有分镜表");
+    });
+
+    test("null duration clears the override; enabledShotKeys re-enables", () => {
+        const before = withSequenceShotsEnabled(withSequenceShotDuration(undefined, "s1", 9), ["s1"], false);
+        const result = applyTimelineEdit(nodes(), before, { durationsSec: { s1: null }, enabledShotKeys: ["s1"] });
+        expect(result.errors).toEqual([]);
+        expect(result.edits.durationOverridesSec).toEqual({});
+        expect(result.edits.disabledShotKeys).toEqual([]);
     });
 });

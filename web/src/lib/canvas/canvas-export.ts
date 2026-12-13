@@ -39,8 +39,15 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
     return { missing };
 }
 
-export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n.t("canvas.export.defaultNodesName")) {
+/**
+ * 节点批量 ZIP（侧栏导出与分组 ZIP 共用）：返回实际打包数与媒体读不到、只落了
+ * 节点 JSON 的成员标题清单，调用方必须把缺失显形，不许假报全量成功。
+ * 空清单直接抛错，不生成空 ZIP。
+ */
+export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n.t("canvas.export.defaultNodesName")): Promise<{ packed: number; missingMedia: string[] }> {
+    if (!nodes.length) throw new Error(i18n.t("canvas.groupActions.zipEmpty"));
     const zipFiles: { name: string; data: BlobPart }[] = [];
+    const missingMedia: string[] = [];
     const used = new Set<string>();
     const uniqueName = (base: string, ext: string) => {
         const safe = safeFileName(base) || i18n.t("canvas.export.item");
@@ -57,6 +64,7 @@ export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n
             if (storageKey) {
                 const blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
                 if (blob) return void zipFiles.push({ name: uniqueName(title, fileExtension(blob.type, storageKey)), data: blob });
+                missingMedia.push(title);
             }
             if (node.type === CanvasNodeType.Text) return void zipFiles.push({ name: uniqueName(title, "txt"), data: node.metadata?.content || node.metadata?.prompt || "" });
             const content = node.metadata?.content;
@@ -70,6 +78,7 @@ export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n
 
     const zip = await createZip(zipFiles);
     saveAs(zip, `${safeFileName(fileName)}.zip`);
+    return { packed: zipFiles.length, missingMedia };
 }
 
 function collectStorageKeys(value: unknown, keys = new Set<string>()) {

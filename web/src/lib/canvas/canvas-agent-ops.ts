@@ -5,6 +5,7 @@ import { validateConnection } from "@/lib/canvas/canvas-node-geometry";
 import { getNodeSpec, isRegisteredNodeType } from "@/lib/canvas/node-registry";
 import type { DocumentKind } from "@/lib/canvas/document-tree";
 import type { SubjectKind, SubjectLockImage, SubjectProfile } from "@/lib/canvas/subject-library";
+import { applyTimelineEdit, type SequenceEdits, type TimelineEditInput } from "@/lib/canvas/sequence-model";
 import { readNodeStoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import { postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/canvas/storyboard-postprocess";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type ViewportTransform } from "@/types/canvas";
@@ -26,9 +27,11 @@ export type CanvasAgentOp =
     /** 文档写入（M4）：不落画布节点，由面板层摘出后直调文档执行层（见 document-agent），这里只登记为已知类型。 */
     | { type: "docs_write"; docId?: string; parentId?: string | null; title?: string; kind?: DocumentKind; content?: string; baseRevision?: number }
     /** 文档删除（M4）：同 docs_write，连同整棵子树删除。 */
-    | { type: "docs_delete"; docId: string };
+    | { type: "docs_delete"; docId: string }
+    /** 时间线编辑（ComfyReel #20 edit_timeline）：改顺序/时长/停用/转场/轨道，校验与应用走 sequence-model 的 applyTimelineEdit，整单成败。 */
+    | ({ type: "edit_timeline" } & TimelineEditInput);
 
-const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save", "docs_write", "docs_delete"]);
+const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save", "docs_write", "docs_delete", "edit_timeline"]);
 
 /** 把数字字符串宽容地转成数字（模型偶尔会把坐标写成字符串）；转不了就原样返回，交给主流程按失败处理。 */
 function coerceNumber(value: unknown): unknown {
@@ -72,6 +75,8 @@ export type CanvasAgentSnapshot = {
     viewport: ViewportTransform;
     /** 本轮 @ 引用的节点 id（面板发送回合前随快照上报，Agent 侧据此给这些节点全量信息）。 */
     focusNodeIds?: string[];
+    /** 已落盘的时间线编辑（项目数据 sequence 字段）；edit_timeline 在此基础上改，桥接层负责回写。 */
+    sequence?: SequenceEdits;
     receipt?: CanvasAgentOpReceipt;
 };
 
@@ -88,6 +93,8 @@ export type CanvasAgentOpReceipt = {
     subjects?: Array<{ id: string; name: string; kind: string; action: "created" | "updated" }>;
     /** docs_write / docs_delete 的落库结果（面板层执行文档写入后并入；纯画布节点分发/试算时缺省）。 */
     docs?: Array<{ id: string; title: string; action: "created" | "updated" | "deleted" }>;
+    /** edit_timeline 的应用摘要（逐项中文说明，Agent 据此向用户汇报改了什么）。 */
+    timeline?: string[];
 };
 
 export function summarizeCanvasAgentOps(ops?: CanvasAgentOp[]) {
@@ -130,6 +137,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
     let connections = snapshot.connections;
     let selectedNodeIds = snapshot.selectedNodeIds;
     let viewport = snapshot.viewport;
+    let sequence = snapshot.sequence;
     const receipt: CanvasAgentOpReceipt = { applied: 0, failed: [], createdNodes: [], updatedNodeIds: [], deletedNodeIds: [], createdConnections: [], deletedConnectionIds: [] };
     const fail = (index: number, type: string, error: string) => receipt.failed.push({ index, type, error });
     // locked 第二道防线：目标节点被用户锁定时写改类 op 直接记失败（整批拒绝在 Agent 侧，这里只兜底逐条拦）。
@@ -151,6 +159,19 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
         if (op.type === "subjects_save") return;
         // docs_write / docs_delete 同理：不碰画布状态，面板层摘出走文档执行层，结果按原下标并回回执。
         if (op.type === "docs_write" || op.type === "docs_delete") return;
+        if (op.type === "edit_timeline") {
+            // 时间线编辑在本层直接算（纯函数校验+应用）：任一键对不上整单拒绝并逐条回执，
+            // 成功则把新 sequence 放回快照，桥接层回写项目状态（走既有历史/持久化，可撤销）。
+            const result = applyTimelineEdit(nodes, sequence, op);
+            if (result.errors.length) {
+                for (const error of result.errors) fail(index, op.type, error);
+                return;
+            }
+            sequence = result.edits;
+            receipt.applied += 1;
+            receipt.timeline = [...(receipt.timeline || []), ...result.summary];
+            return;
+        }
         if (op.type === "add_node") {
             // 幂等：带确定性 id 且节点已存在时不重复建，把既有节点计入回执（Agent 重试同一调用不会建出副本）。
             if (op.id) {
@@ -374,7 +395,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
         }
     });
 
-    return { ...snapshot, nodes, connections, selectedNodeIds, viewport, receipt };
+    return { ...snapshot, nodes, connections, selectedNodeIds, viewport, sequence, receipt };
 }
 
 function opLabel(type: string) {

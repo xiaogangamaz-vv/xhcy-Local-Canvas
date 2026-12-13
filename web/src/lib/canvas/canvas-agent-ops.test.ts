@@ -143,3 +143,44 @@ describe("subjects_save op handling in canvas dispatch", () => {
         expect(result.nodes.map((item) => item.id)).toContain("n1");
     });
 });
+
+describe("edit_timeline op (ComfyReel #20)", () => {
+    const storyboard = (): CanvasNodeData =>
+        ({
+            id: "sb1",
+            type: CanvasNodeType.Text,
+            title: "分镜表",
+            position: { x: 0, y: 0 },
+            width: 320,
+            height: 200,
+            metadata: {
+                storyboard: {
+                    version: 1,
+                    step: 3,
+                    confirmedSteps: [],
+                    shots: [
+                        { id: "s1", no: 1, title: "开场", duration: 5, state: "draft" },
+                        { id: "s2", no: 2, title: "冲突", duration: 6, state: "draft" },
+                    ],
+                },
+            },
+        }) as CanvasNodeData;
+
+    test("applies to snapshot.sequence with a timeline summary in the receipt", () => {
+        const result = applyCanvasAgentOps(snapshot([storyboard()]), [{ type: "edit_timeline", order: ["s2", "s1"], durationsSec: { s1: 8 }, transitions: { s2: "cut" } }]);
+        expect(result.receipt?.failed).toEqual([]);
+        expect(result.receipt?.applied).toBe(1);
+        expect(result.sequence?.order).toEqual(["s2", "s1"]);
+        expect(result.sequence?.durationOverridesSec).toEqual({ s1: 8 });
+        expect(result.receipt?.timeline?.length).toBe(3);
+    });
+
+    test("unknown shot key fails visibly and leaves sequence untouched", () => {
+        const base = { ...snapshot([storyboard()]), sequence: { version: 1 as const, order: [], durationOverridesSec: { s1: 9 }, disabledShotKeys: [], transitions: {} } };
+        const result = applyCanvasAgentOps(base, [{ type: "edit_timeline", order: ["s1", "ghost"] }]);
+        expect(result.receipt?.applied).toBe(0);
+        expect(result.receipt?.failed[0]?.error).toContain("ghost");
+        expect(result.sequence?.durationOverridesSec).toEqual({ s1: 9 });
+        expect(result.sequence?.order).toEqual([]);
+    });
+});

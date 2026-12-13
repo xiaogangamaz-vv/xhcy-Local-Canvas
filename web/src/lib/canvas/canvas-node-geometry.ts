@@ -301,3 +301,81 @@ export function focusViewportForNode(node: Pick<CanvasNodeData, "position" | "wi
     const groupTop = slack * (below > 0 && slack > 0 ? 0.75 : 0.5);
     return { x: size.width / 2 - nodeCenterX * k, y: groupTop + groupHeight / 2 - nodeCenterY * k - (below - above) / 2, k };
 }
+
+// Viewport that fits every node on screen (NB-5: reset-view is fit-to-screen, not
+// back-to-origin). Empty canvas keeps the historical reset (origin centered, k=1).
+// Scale is clamped to the canvas zoom range [0.05, 5] and never magnifies past 1,
+// so a single small node is centered at natural size instead of blown up.
+export function fitViewportToNodes(nodes: Array<Pick<CanvasNodeData, "position" | "width" | "height">>, size: { width: number; height: number }, padding = 48): ViewportTransform {
+    if (!nodes.length || size.width <= 0 || size.height <= 0) return { x: size.width / 2, y: size.height / 2, k: 1 };
+    const minX = Math.min(...nodes.map((node) => node.position.x));
+    const minY = Math.min(...nodes.map((node) => node.position.y));
+    const maxX = Math.max(...nodes.map((node) => node.position.x + node.width));
+    const maxY = Math.max(...nodes.map((node) => node.position.y + node.height));
+    const boundsWidth = Math.max(1, maxX - minX);
+    const boundsHeight = Math.max(1, maxY - minY);
+    const k = Math.min(Math.max(Math.min((size.width - padding * 2) / boundsWidth, (size.height - padding * 2) / boundsHeight), 0.05), 1);
+    return { x: size.width / 2 - ((minX + maxX) / 2) * k, y: size.height / 2 - ((minY + maxY) / 2) * k, k };
+}
+
+export type ConnectionDragTargetState = "source" | "connectable" | "blocked";
+export type ConnectionDragTarget = { state: ConnectionDragTargetState; reason?: ConnectionRejectReason };
+
+/**
+ * 拖线期全局分类（#13）：拖线一开始就把每个节点标成可连/被阻，而不是等悬停到某个节点才给反馈。
+ * 判定与落点过滤共用同一份准入（resolveConnectionPair 定向 + validateConnection），不另写规则；
+ * 重连拖拽传 excludeConnectionId，原连线两端不因自身被误标 duplicate/cycle。
+ */
+export function classifyConnectionTargets(handle: ConnectionHandle, nodes: CanvasNodeData[], connections: CanvasConnection[], excludeConnectionId?: string): Map<string, ConnectionDragTarget> {
+    const result = new Map<string, ConnectionDragTarget>();
+    for (const node of nodes) {
+        if (node.id === handle.nodeId) {
+            result.set(node.id, { state: "source" });
+            continue;
+        }
+        const pair = resolveConnectionPair(handle.nodeId, node.id, nodes, handle.handleType);
+        if (!pair) {
+            result.set(node.id, { state: "blocked", reason: "node_not_found" });
+            continue;
+        }
+        const validation = validateConnection(pair.fromNodeId, pair.toNodeId, nodes, connections, { excludeConnectionId });
+        result.set(node.id, validation.ok ? { state: "connectable" } : { state: "blocked", reason: validation.reason });
+    }
+    return result;
+}
+
+/**
+ * 视图稳定性（#18）：画布容器原点（左上角）在屏幕上移动时——典型是左侧资产/元素抽屉开合把
+ * 画布挤向右侧——按原点位移反向补偿 viewport，使每个世界点在屏幕上的位置不变。
+ * 容器只是变宽/变高（窗口从右侧缩放、右侧面板覆盖）时原点不动，viewport 原样返回（同一引用）。
+ */
+export function viewportForContainerOriginChange(viewport: ViewportTransform, prevOrigin: { left: number; top: number }, nextOrigin: { left: number; top: number }): ViewportTransform {
+    const dx = nextOrigin.left - prevOrigin.left;
+    const dy = nextOrigin.top - prevOrigin.top;
+    if (!dx && !dy) return viewport;
+    return { ...viewport, x: viewport.x - dx, y: viewport.y - dy };
+}
+
+export const FOCUS_VISIBLE_MARGIN = 24;
+
+/**
+ * 统一焦点规则（#18）：所有「定位到节点」入口（侧栏、任务面板、参考图双击、选中自动居中）共用——
+ * 1) 节点（含上下浮层）已完整可见（留边）→ 画布完全不动，返回当前 viewport 同一引用；
+ * 2) 当前缩放下放得下 → 只做最小平移把节点带进留边区，不改缩放、不居中跳变；
+ * 3) 放不下 → 才走 focusViewportForNode 的适配缩放。
+ */
+export function stableFocusViewportForNode(node: Pick<CanvasNodeData, "position" | "width" | "height">, size: { width: number; height: number }, current: ViewportTransform, frame: FocusFrame = {}): ViewportTransform {
+    const above = frame.above ?? 0;
+    const below = frame.below ?? 0;
+    const usableBottom = Math.max(0, size.height - (frame.bottomInset ?? 0));
+    const left = current.x + node.position.x * current.k;
+    const top = current.y + node.position.y * current.k - above;
+    const right = left + node.width * current.k;
+    const bottom = current.y + (node.position.y + node.height) * current.k + below;
+    if (left >= FOCUS_VISIBLE_MARGIN && top >= FOCUS_VISIBLE_MARGIN && right <= size.width - FOCUS_VISIBLE_MARGIN && bottom <= usableBottom - FOCUS_VISIBLE_MARGIN) return current;
+    const fitsAtCurrentZoom = node.width * current.k <= size.width - FOCUS_VISIBLE_MARGIN * 2 && node.height * current.k + above + below <= usableBottom - FOCUS_VISIBLE_MARGIN * 2;
+    if (!fitsAtCurrentZoom) return focusViewportForNode(node, size, frame);
+    const dx = left < FOCUS_VISIBLE_MARGIN ? FOCUS_VISIBLE_MARGIN - left : right > size.width - FOCUS_VISIBLE_MARGIN ? size.width - FOCUS_VISIBLE_MARGIN - right : 0;
+    const dy = top < FOCUS_VISIBLE_MARGIN ? FOCUS_VISIBLE_MARGIN - top : bottom > usableBottom - FOCUS_VISIBLE_MARGIN ? usableBottom - FOCUS_VISIBLE_MARGIN - bottom : 0;
+    return { x: current.x + dx, y: current.y + dy, k: current.k };
+}

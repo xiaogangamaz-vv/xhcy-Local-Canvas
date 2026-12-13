@@ -34,6 +34,30 @@ export type ImageSplitPiece = {
     dataUrl: string;
 };
 
+/** 宫格单格坐标（0 起行/列）：切图弹窗选中格、单格送画布、单格 HD 入口共用。 */
+export type ImageSplitCell = { row: number; column: number };
+
+/**
+ * 宫格格子送画布的选格过滤（纯函数）：cell 缺省送全部格子；
+ * 给了 cell 只送该格，格子不存在返回空数组（调用方必须显形报错，不许静默无事发生）。
+ */
+export function filterSplitPieces(pieces: readonly ImageSplitPiece[], cell?: ImageSplitCell | null): ImageSplitPiece[] {
+    if (!cell) return [...pieces];
+    return pieces.filter((piece) => piece.row === cell.row && piece.column === cell.column);
+}
+
+/** HD 倍率菜单档位（相对原图长边的放大倍数）。 */
+export const UPSCALE_MULTIPLIERS = [2, 3, 4] as const;
+
+/**
+ * 倍率 → 目标长边（纯函数）：原图长边 × 倍率，夹到 MAX_UPSCALE_LONG_EDGE；
+ * 原图已达上限或倍率非法时返回原图长边（调用方据此禁用菜单项并说明）。
+ */
+export function upscaleMultiplierTarget(sourceLongEdge: number, multiplier: number): number {
+    if (!Number.isFinite(sourceLongEdge) || sourceLongEdge <= 0 || !Number.isFinite(multiplier) || multiplier <= 1) return Math.max(0, Math.round(sourceLongEdge) || 0);
+    return Math.min(MAX_UPSCALE_LONG_EDGE, Math.round(sourceLongEdge * multiplier));
+}
+
 export async function cropDataUrl(dataUrl: string, crop?: ImageCropRect) {
     const image = await loadImage(dataUrl);
     if (crop) {

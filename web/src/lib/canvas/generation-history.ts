@@ -32,6 +32,10 @@ export type UnifiedGenerationHistoryEntry = {
     successCount?: number;
     failCount?: number;
     error?: string;
+    /** 生成耗时（毫秒，工作台日志 durationMs；任务记录由 createdAt→finishedAt 推导，推不出不记）。 */
+    durationMs?: number;
+    /** 历史详情查看器的预览媒体（工作台日志首个产出）；任务记录不存媒体，详情里靠定位节点看。 */
+    preview?: { kind: "image" | "video"; url?: string; storageKey?: string };
 };
 
 export type WorkbenchHistoryEntry = UnifiedGenerationHistoryEntry & {
@@ -44,6 +48,9 @@ const imageLogStore = localforage.createInstance({ name: "xhcy-canvas", storeNam
 const videoLogStore = localforage.createInstance({ name: "xhcy-canvas", storeName: "video_generation_logs" });
 
 export function taskToHistoryEntry(task: GenerationTaskRecord): UnifiedGenerationHistoryEntry {
+    const finishedMs = task.finishedAt ? Date.parse(task.finishedAt) : NaN;
+    const createdMs = Date.parse(task.createdAt);
+    const durationMs = Number.isFinite(finishedMs) && Number.isFinite(createdMs) && finishedMs > createdMs ? finishedMs - createdMs : undefined;
     return {
         id: task.id,
         source: "task",
@@ -56,6 +63,7 @@ export function taskToHistoryEntry(task: GenerationTaskRecord): UnifiedGeneratio
         successCount: task.successCount,
         failCount: task.failCount,
         error: task.error,
+        durationMs,
     };
 }
 
@@ -86,6 +94,9 @@ export function imageLogToHistoryEntry(raw: unknown): WorkbenchHistoryEntry | nu
     const status = record.status === "success" ? "succeeded" : record.status === "failed" ? "failed" : null;
     if (!id || !createdAt || !status) return null;
     const prompt = stringField(record, "prompt");
+    const firstImage = Array.isArray(record.images) ? asRecord(record.images[0]) : null;
+    const previewUrl = firstImage ? stringField(firstImage, "dataUrl") : undefined;
+    const previewKey = firstImage ? stringField(firstImage, "storageKey") : undefined;
     return {
         id,
         source: "image-workbench",
@@ -98,6 +109,8 @@ export function imageLogToHistoryEntry(raw: unknown): WorkbenchHistoryEntry | nu
         successCount: numberField(record, "successCount"),
         failCount: numberField(record, "failCount"),
         taskRecordId: stringField(record, "taskRecordId"),
+        durationMs: numberField(record, "durationMs"),
+        preview: previewUrl || previewKey ? { kind: "image" as const, url: previewUrl, storageKey: previewKey } : undefined,
     };
 }
 
@@ -110,6 +123,9 @@ export function videoLogToHistoryEntry(raw: unknown): WorkbenchHistoryEntry | nu
     const status = record.status === "success" ? "succeeded" : record.status === "failed" ? "failed" : record.status === "pending" ? "unknown" : null;
     if (!id || !createdAt || !status) return null;
     const prompt = stringField(record, "prompt");
+    const video = asRecord(record.video);
+    const previewUrl = video ? stringField(video, "url") : undefined;
+    const previewKey = video ? stringField(video, "storageKey") : undefined;
     return {
         id,
         source: "video-workbench",
@@ -120,6 +136,8 @@ export function videoLogToHistoryEntry(raw: unknown): WorkbenchHistoryEntry | nu
         model: stringField(record, "model"),
         createdAt,
         error: stringField(record, "error"),
+        durationMs: numberField(record, "durationMs"),
+        preview: previewUrl || previewKey ? { kind: "video" as const, url: previewUrl, storageKey: previewKey } : undefined,
     };
 }
 
