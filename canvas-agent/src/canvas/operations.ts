@@ -122,6 +122,20 @@ export function buildCanvasToolRequest(name: ToolName, input: Record<string, unk
         const data = input as { order?: string[]; durationsSec?: Record<string, number | null>; disabledShotKeys?: string[]; enabledShotKeys?: string[]; transitions?: Record<string, string>; tracks?: Record<string, number> };
         return applyOps([{ type: "edit_timeline", order: data.order, durationsSec: data.durationsSec, disabledShotKeys: data.disabledShotKeys, enabledShotKeys: data.enabledShotKeys, transitions: data.transitions, tracks: data.tracks }]);
     }
+    if (name === "canvas_create_script") {
+        // 剧本创建翻译成单个 create_script op：节点 id 按调用种子确定性派生（重放不重复建），
+        // 镜像组装/归一/确认位口径在 web 侧 script-tools，回执带 script 摘要。
+        const data = input as { title?: string; scriptText?: string; episodeNo?: number; shots?: unknown[]; step?: number; x?: number; y?: number };
+        return applyOps([{ type: "create_script", id: deriveCreateId(callSeed, "script", 0), title: data.title, scriptText: data.scriptText, episodeNo: data.episodeNo, shots: data.shots, step: data.step, position: { x: data.x ?? nextCanvasX(state), y: data.y ?? 0 } }]);
+    }
+    if (name === "canvas_script_action") {
+        const data = input as { nodeId: string; action: string; shots?: unknown[]; shotId?: string; shotNo?: number; patch?: Record<string, unknown>; step?: number };
+        return applyOps([{ type: "script_action", nodeId: data.nodeId, action: data.action, shots: data.shots, shotId: data.shotId, shotNo: data.shotNo, patch: data.patch, step: data.step }]);
+    }
+    if (name === "canvas_episode_check") {
+        const data = input as { nodeId?: string };
+        return applyOps([{ type: "episode_check", nodeId: data.nodeId }]);
+    }
     throw new Error(`未知工具：${name}`);
 }
 

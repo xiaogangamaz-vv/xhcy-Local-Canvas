@@ -54,6 +54,12 @@ export type Subject = {
      * 可选字段、version 保持 1；存在但非字符串视为损坏，整份拒绝（见 parseSubject）。
      */
     folder?: string;
+    /**
+     * 资产图生成提示词（剧本资产管理批）：用户可编辑，批量生成资产图时优先用它，
+     * 缺省按 profile 现拼（见 storyboard-assets 的 buildAssetImagePrompt）。与 themeId
+     * 同口径：可选字段、version 保持 1；存在但非字符串视为损坏，整份拒绝。
+     */
+    assetPrompt?: string;
     profile: SubjectProfile;
     lockImages: SubjectLockImage[];
     tags: string[];
@@ -66,6 +72,7 @@ export type NewSubject = {
     kind?: SubjectKind;
     themeId?: string;
     folder?: string;
+    assetPrompt?: string;
     profile?: Partial<SubjectProfile>;
     lockImages?: SubjectLockImage[];
     tags?: string[];
@@ -86,13 +93,15 @@ const emptyProfile = (profile?: Partial<SubjectProfile>): SubjectProfile => ({
     personality: profile?.personality ?? "",
 });
 
-const cleanTags = (tags: unknown): string[] =>
-    Array.isArray(tags) ? [...new Set(tags.filter((tag): tag is string => typeof tag === "string" && !!tag.trim()).map((tag) => tag.trim()))] : [];
+const cleanTags = (tags: unknown): string[] => (Array.isArray(tags) ? [...new Set(tags.filter((tag): tag is string => typeof tag === "string" && !!tag.trim()).map((tag) => tag.trim()))] : []);
 
 /** 规范化文件夹路径：逐段 trim、丢空段（含首尾/连续斜杠），全空返回 undefined（未分类）。 */
 export function normalizeSubjectFolder(folder: unknown): string | undefined {
     if (typeof folder !== "string") return undefined;
-    const segments = folder.split("/").map((segment) => segment.trim()).filter(Boolean);
+    const segments = folder
+        .split("/")
+        .map((segment) => segment.trim())
+        .filter(Boolean);
     return segments.length ? segments.join("/") : undefined;
 }
 
@@ -181,6 +190,7 @@ export function createSubject(input: NewSubject, options?: { id?: string; now?: 
         kind: input.kind && SUBJECT_KINDS.includes(input.kind) ? input.kind : "character",
         themeId: typeof input.themeId === "string" && input.themeId ? input.themeId : undefined,
         folder: normalizeSubjectFolder(input.folder),
+        assetPrompt: typeof input.assetPrompt === "string" && input.assetPrompt.trim() ? input.assetPrompt : undefined,
         profile: emptyProfile(input.profile),
         lockImages: cleanLockImages(referenced) ?? [],
         tags: cleanTags(input.tags ?? []),
@@ -199,6 +209,7 @@ export function updateSubject(subjects: Subject[], id: string, patch: Partial<Om
                   ...patch,
                   // patch 带 folder 键（含 undefined/空串）即按规范化结果落位，空 = 移回未分类；不带键保留原文件夹。
                   folder: "folder" in patch ? normalizeSubjectFolder(patch.folder) : subject.folder,
+                  assetPrompt: "assetPrompt" in patch ? (typeof patch.assetPrompt === "string" && patch.assetPrompt.trim() ? patch.assetPrompt : undefined) : subject.assetPrompt,
                   profile: patch.profile ? emptyProfile(patch.profile) : subject.profile,
                   lockImages: patch.lockImages ? (cleanLockImages(patch.lockImages) ?? subject.lockImages) : subject.lockImages,
                   tags: patch.tags ? cleanTags(patch.tags) : subject.tags,
@@ -254,6 +265,7 @@ function parseSubject(value: unknown): Subject | null {
     // themeId 可选：缺失（version 1 存量数据）正常放行；存在但非字符串视为损坏，整份拒绝。
     if (raw.themeId !== undefined && typeof raw.themeId !== "string") return null;
     if (raw.folder !== undefined && typeof raw.folder !== "string") return null;
+    if (raw.assetPrompt !== undefined && typeof raw.assetPrompt !== "string") return null;
     const profileRaw = (raw.profile && typeof raw.profile === "object" && !Array.isArray(raw.profile) ? raw.profile : {}) as Record<string, unknown>;
     for (const field of ["appearance", "outfit", "personality"] as const) {
         if (profileRaw[field] !== undefined && typeof profileRaw[field] !== "string") return null;
@@ -266,6 +278,7 @@ function parseSubject(value: unknown): Subject | null {
         kind: raw.kind as SubjectKind,
         themeId: typeof raw.themeId === "string" && raw.themeId ? raw.themeId : undefined,
         folder: normalizeSubjectFolder(raw.folder),
+        assetPrompt: typeof raw.assetPrompt === "string" && raw.assetPrompt ? raw.assetPrompt : undefined,
         profile: emptyProfile(profileRaw as Partial<SubjectProfile>),
         lockImages,
         tags: cleanTags(raw.tags ?? []),

@@ -1,4 +1,4 @@
-import { Clapperboard, FileText, Group, Image as ImageIcon, Music2, Settings2, User, Video } from "lucide-react";
+import { Clapperboard, FileText, Group, Image as ImageIcon, Music2, Palette, Settings2, User, Video } from "lucide-react";
 
 import i18n from "@/i18n";
 
@@ -11,6 +11,7 @@ import { CharacterNodeContent } from "./character-node-content";
 import { Director3dNodeContent } from "./director3d-node-content";
 import { GroupNodeContent } from "./group-node-content";
 import { EmptyImageContent, ImageNodeContent } from "./image-node-content";
+import { StyleNodeContent } from "./style-node-content";
 import { TextContent } from "./text-node-content";
 import { VideoNodeContent } from "./video-node-content";
 
@@ -39,6 +40,8 @@ const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
     { type: CanvasNodeType.Group, title: i18n.t("canvas.node.group"), icon: <Group className={iconClass} />, minimapColor: "#94a3b8", InternalContent: GroupNodeContent },
     { type: CanvasNodeType.Character, title: i18n.t("canvas.nodeTypes.character"), icon: <User className={iconClass} />, minimapColor: "#eab308", resource: builtinResource, InternalContent: CharacterNodeContent },
     { type: CanvasNodeType.Director3d, title: i18n.t("canvas.nodeTypes.director3d"), icon: <Clapperboard className={iconClass} />, minimapColor: "#f43f5e", InternalContent: Director3dNodeContent },
+    // 风格节点：只输出风格（勾选/配色/调色定稿拼后缀），不产出资源、不开提示词面板；连线准入见 canvas-node-geometry。
+    { type: CanvasNodeType.Style, title: i18n.t("canvas.nodeTypes.style"), icon: <Palette className={iconClass} />, minimapColor: "#d946ef", hidePanel: true, InternalContent: StyleNodeContent },
 ].map((def) => {
     const spec = NODE_SPECS[def.type];
     return { ...def, title: spec.title, defaultSize: { width: spec.width, height: spec.height }, defaultMetadata: spec.metadata };

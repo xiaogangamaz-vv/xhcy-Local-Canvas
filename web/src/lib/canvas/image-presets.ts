@@ -3,8 +3,9 @@ import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { IMAGE_TOOL_MASK_MARK_COLOR } from "./image-tools";
 
 /**
- * 图片预设包（人像 / 情绪 / 打光 / 补齐画面 / 改文字 / 元素编辑）：对标 ComfyReel 的
- * 六个图片工具，概念映射到已有图片编辑 API——本模块只做预设定义与提示词组装（纯函数），
+ * 图片预设包（人像 / 情绪 / 打光 / 补齐画面 / 改文字 / 元素编辑 + 九宫格/设定板七预设）：
+ * 对标 ComfyReel 的图片工具与宫格/设定板子项，概念映射到已有生图/编辑 API（不做本地模型）——
+ * 本模块只做预设定义与提示词组装（纯函数），
  * 不发请求、不新建节点；集成方拿到 buildImagePresetPrompt 的结果后，沿 image-tools.ts 的
  * requestEdit 编排模式（runImageToolEdit / ImageToolEditRequest）把原图作参考图发出即可。
  *
@@ -21,7 +22,7 @@ import { IMAGE_TOOL_MASK_MARK_COLOR } from "./image-tools";
  * UI 文案走 i18n（canvas.imagePresets.*）。
  */
 
-export type ImagePresetId = "portrait" | "mood" | "relight" | "complete" | "replaceText" | "elementEdit";
+export type ImagePresetId = "portrait" | "mood" | "relight" | "complete" | "replaceText" | "elementEdit" | "multiAngleGrid" | "storyGrid" | "sceneSheet" | "productSheet" | "storyboardGrid25" | "lightingCorrection" | "beforeAfter";
 
 export type ImagePresetField = {
     key: string;
@@ -186,6 +187,106 @@ export const IMAGE_PRESETS: readonly ImagePreset[] = [
             return `${marked}${targetText}请${action}该元素${instructionText ? `，${instructionText}` : "。"}标注区域以外的内容与原图保持完全一致，输出与原图相同尺寸的完整图片，结果中不要保留任何蓝色标注。`;
         },
     },
+    {
+        // 多机位九宫格：同一主体 3×3 九个机位，一张图出齐，供选角度/作一致性参考。
+        id: "multiAngleGrid",
+        defaultValues: {},
+        fields: [
+            { key: "subject", kind: "text" },
+            { key: "extra", kind: "text" },
+        ],
+        buildPrompt: (values) => {
+            const subject = text(values, "subject");
+            const extra = text(values, "extra");
+            return `请以参考图中的${subject || "主体"}为同一对象，生成一张 3×3 九宫格多机位图：九格依次为正面、左前 45°、右前 45°、左侧面、右侧面、背面、俯拍、仰拍、特写；每格主体身份、外观、服装/材质与配色保持完全一致，只是机位角度不同；格与格之间用细白线分隔，每格背景干净统一，光线方向一致。${extra ? `补充要求：${extra}。` : ""}不要在格子里添加文字标注。`;
+        },
+    },
+    {
+        // 剧情四宫格：同一场景的起承转合四格连环画。
+        id: "storyGrid",
+        defaultValues: {},
+        fields: [
+            { key: "story", kind: "text" },
+            { key: "extra", kind: "text" },
+        ],
+        buildPrompt: (values) => {
+            const story = text(values, "story");
+            const extra = text(values, "extra");
+            return `请以参考图中的人物与场景为基础，生成一张 2×2 剧情四宫格连环画：四格按阅读顺序讲一个小故事${story ? `（${story}）` : "（起、承、转、合）"}；四格人物身份、服装与场景保持一致，靠动作、表情与景别推进剧情；格与格之间用细白线分隔，画风与色调四格统一。${extra ? `补充要求：${extra}。` : ""}不要添加对白气泡与文字。`;
+        },
+    },
+    {
+        // 场景设定图：同一场景多视角 + 氛围标注式版面（无文字，靠画面分区）。
+        id: "sceneSheet",
+        defaultValues: {},
+        fields: [
+            { key: "subject", kind: "text" },
+            { key: "extra", kind: "text" },
+        ],
+        buildPrompt: (values) => {
+            const subject = text(values, "subject");
+            const extra = text(values, "extra");
+            return `请以参考图为基准，生成一张场景设定图（设定板版式）：主区域是${subject || "该场景"}的全景建立镜头，周围分区展示同一场景的入口视角、内部一角、关键道具特写与夜晚氛围版本；所有分区是同一场景，建筑结构、陈设、材质与配色保持一致；分区之间留白分隔，整体像一张美术设定板。${extra ? `补充要求：${extra}。` : ""}不要添加文字标注。`;
+        },
+    },
+    {
+        // 产品设定图：产品多角度 + 细节特写 + 使用场景的电商设定板。
+        id: "productSheet",
+        defaultValues: {},
+        fields: [
+            { key: "subject", kind: "text" },
+            { key: "extra", kind: "text" },
+        ],
+        buildPrompt: (values) => {
+            const subject = text(values, "subject");
+            const extra = text(values, "extra");
+            return `请以参考图中的产品${subject ? `（${subject}）` : ""}为同一对象，生成一张产品设定图：主区域是产品正面主图，周围分区展示侧面、背面、顶部、材质/接口细节特写与一个真实使用场景；所有分区产品外观、配色、Logo 位置与材质保持完全一致，不增删部件；背景干净统一，分区留白分隔。${extra ? `补充要求：${extra}。` : ""}不要添加文字、价格与促销角标。`;
+        },
+    },
+    {
+        // 25 宫格连贯分镜：5×5 连贯动作/剧情分镜，强调相邻格连贯性。
+        id: "storyboardGrid25",
+        defaultValues: {},
+        fields: [
+            { key: "story", kind: "text" },
+            { key: "extra", kind: "text" },
+        ],
+        buildPrompt: (values) => {
+            const story = text(values, "story");
+            const extra = text(values, "extra");
+            return `请以参考图中的人物与场景为基础，生成一张 5×5 共 25 宫格连贯分镜图：25 格按从左到右、从上到下的顺序连贯讲述${story ? `「${story}」` : "一个完整动作/小剧情"}，相邻格之间动作与机位小步推进、连贯衔接，像逐帧分镜；全程人物身份、服装、场景与色调保持一致；格与格之间用细白线分隔。${extra ? `补充要求：${extra}。` : ""}不要添加镜号与文字标注。`;
+        },
+    },
+    {
+        // 光影校正：修正曝光/色偏/阴影死黑，不改内容（与打光预设的区别：不换光源方向）。
+        id: "lightingCorrection",
+        defaultValues: { intensity: "moderate" },
+        fields: [
+            { key: "intensity", kind: "select", options: ["subtle", "moderate", "strong"] },
+            { key: "extra", kind: "text" },
+        ],
+        buildPrompt: (values) => {
+            const intensity = MOOD_INTENSITY[select(values, "intensity", "moderate")] || MOOD_INTENSITY.moderate;
+            const extra = text(values, "extra");
+            return `请对这张图片做光影校正（不改变光源方向与画面内容）：修正过曝与欠曝，找回高光和暗部细节，纠正色偏让白平衡自然，阴影不再死黑、面部不再阴阳脸；校正程度：${intensity}。${extra ? `补充要求：${extra}。` : ""}${KEEP_REST}`;
+        },
+    },
+    {
+        // 推演前后：左原图状态、右推演后状态的同框对比（装修/改造/成长等）。
+        id: "beforeAfter",
+        defaultValues: {},
+        fields: [
+            { key: "instruction", kind: "text", required: true },
+            { key: "extra", kind: "text" },
+        ],
+        buildPrompt: (values) => {
+            const instruction = text(values, "instruction");
+            const extra = text(values, "extra");
+            const change = instruction || "完成改造后的样子";
+            return `请生成一张左右分屏的推演前后对比图：左半边保持参考图的原始状态不变，右半边是同一机位、同一构图下推演后的状态——${change}；左右两边机位、透视与主体位置严格对齐，只呈现状态变化本身，中间用一条细白线分隔。${extra ? `补充要求：${extra}。` : ""}不要添加「前/后」文字标注。`;
+        },
+    },
+
 ];
 
 export function getImagePreset(id: ImagePresetId): ImagePreset {

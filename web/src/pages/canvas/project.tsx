@@ -40,6 +40,7 @@ import { historyEntryToNodeDraft } from "@/lib/canvas/create-menu-search";
 import { buildEmptyCanvasTemplate, type EmptyCanvasTemplateId } from "@/lib/canvas/empty-canvas-templates";
 import type { UnifiedGenerationHistoryEntry } from "@/lib/canvas/generation-history";
 import { registerPreinstalledNodes } from "@/lib/canvas/preinstalled-nodes";
+import { importTextDocument, TEXT_IMPORT_ACCEPT, TEXT_IMPORT_MAX_BYTES } from "@/lib/canvas/text-document-import";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
@@ -60,6 +61,7 @@ import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { GenerationTaskPanel } from "@/components/canvas/generation-task-panel";
 import { StoryboardStagePanel } from "@/components/canvas/storyboard-stage-panel";
 import { StoryboardBoard } from "@/components/canvas/storyboard-board";
+import { CanvasGroupToolsPanel } from "@/components/canvas/canvas-group-tools-panel";
 import { SubjectLibraryPanel } from "@/components/canvas/subject-library-panel";
 import { ProjectHistoryPanel } from "@/components/canvas/project-history-panel";
 import { SequenceTimelinePanel } from "@/components/canvas/sequence-timeline-panel";
@@ -85,7 +87,7 @@ import { fitGroupFrames, planGroupRun, planSelectionConnections, runGroupLayers 
 import { classifyShellShortcut, connectionTaskId, duplicateSelection, mergeGroups, nodeHasDeletableContent, planMentionRewriteAfterConnectionRemoval, portConnectCandidates, searchCanvasNodes } from "@/lib/canvas/canvas-shell-actions";
 import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
 import { applyNodeConfigPatch, audioMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
-import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, classifyConnectionTargets, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, fitViewportToNodes, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, resolveConnectionPair, snapNodesIntoGroup, stableFocusViewportForNode, validateConnection, viewportForContainerOriginChange, type ConnectionDragTargetState, type ConnectionRejectReason, type ConnectionValidation } from "@/lib/canvas/canvas-node-geometry";
+import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, classifyConnectionTargets, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, fitViewportToNodes, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, resolveConnectionPair, snapNodesIntoGroup, stableFocusViewportForNode, validateConnection, viewportForContainerOriginChange, type ConnectionDragTargetState, type ConnectionRejectDetail, type ConnectionRejectReason, type ConnectionValidation } from "@/lib/canvas/canvas-node-geometry";
 import { applyDragOffset, shouldAutoShowMinimap } from "@/lib/canvas/canvas-drag-preview";
 import { resolveCanvasLodTier, type CanvasLodTier } from "@/lib/canvas/canvas-lod";
 import { buildNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
@@ -160,6 +162,7 @@ type ConnectionDropTarget = {
     /** 优先级最高且压过合法落点的非法候选（用于端口染色与松手时报具体原因）；没有时为 null。 */
     invalidNodeId: string | null;
     invalidReason: ConnectionRejectReason | null;
+    invalidDetail: ConnectionRejectDetail | null;
 };
 
 type ConnectionReconnectParams = {
@@ -377,6 +380,7 @@ function InfiniteCanvasPage() {
     const [annotateNodeId, setAnnotateNodeId] = useState<string | null>(null);
     const [transformNodeId, setTransformNodeId] = useState<string | null>(null);
     const [presetNodeId, setPresetNodeId] = useState<string | null>(null);
+    const [groupToolsNodeId, setGroupToolsNodeId] = useState<string | null>(null);
     // 空状态直达动作的选图拦截：进入参考选择模式后，点选已有图片不走普通连线，
     // 按动作语义消费（高清=复制进本节点再打开放大；反推=复用本文本节点组装反推配置）。
     const [emptyActionPicker, setEmptyActionPicker] = useState<{ nodeId: string; action: "upscale" | "reversePrompt" } | null>(null);
@@ -670,8 +674,15 @@ function InfiniteCanvasPage() {
     }, [connectionInvalidTarget]);
 
     const warnConnectionReason = useCallback(
-        (reason: ConnectionRejectReason) => {
+        (reason: ConnectionRejectReason, detail?: ConnectionRejectDetail | null) => {
             const key =
+                detail === "style_target"
+                    ? "canvas.projectPage.connection.styleTarget"
+                    : detail === "style_input"
+                      ? "canvas.projectPage.connection.styleInput"
+                      : detail === "video_writing"
+                        ? "canvas.projectPage.connection.videoWriting"
+                        :
                 reason === "config_to_config"
                     ? "canvas.projectPage.configConnection"
                     : reason === "node_not_found"
@@ -691,7 +702,7 @@ function InfiniteCanvasPage() {
     );
 
     const warnConnectionRejected = useCallback(
-        (validation: Extract<ConnectionValidation, { ok: false }>) => warnConnectionReason(validation.reason),
+        (validation: Extract<ConnectionValidation, { ok: false }>) => warnConnectionReason(validation.reason, validation.detail),
         [warnConnectionReason],
     );
 
@@ -727,7 +738,7 @@ function InfiniteCanvasPage() {
     );
 
     const createConnectedNode = useCallback(
-        (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio | CanvasNodeType.Character, pending: PendingConnectionCreate) => {
+        (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio | CanvasNodeType.Character | CanvasNodeType.Style, pending: PendingConnectionCreate) => {
             const metadata = type === CanvasNodeType.Config ? { model: effectiveConfig.imageModel || effectiveConfig.model, size: effectiveConfig.size, count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count) } : undefined;
             const newNode = createCanvasNode(type, pending.position, metadata);
             const connection = normalizeConnection(pending.connection.nodeId, newNode.id, [...nodesRef.current, newNode], pending.connection.handleType);
@@ -759,7 +770,7 @@ function InfiniteCanvasPage() {
             const handleRadius = CONNECTION_HANDLE_HIT_RADIUS / scale;
             let isNearNode = false;
             let bestValid: { nodeId: string; priority: number } | null = null;
-            let bestInvalid: { nodeId: string; priority: number; reason: ConnectionRejectReason } | null = null;
+            let bestInvalid: { nodeId: string; priority: number; reason: ConnectionRejectReason; detail?: ConnectionRejectDetail } | null = null;
 
             for (const node of [...nodesRef.current].reverse()) {
                 const anchor = getConnectionTargetAnchor(node, current);
@@ -781,13 +792,13 @@ function InfiniteCanvasPage() {
                 if (validation.ok) {
                     if (!bestValid || priority < bestValid.priority) bestValid = { nodeId: node.id, priority };
                 } else if (!bestInvalid || priority < bestInvalid.priority) {
-                    bestInvalid = { nodeId: node.id, priority, reason: validation.reason };
+                    bestInvalid = { nodeId: node.id, priority, reason: validation.reason, detail: validation.detail };
                 }
             }
 
             // 非法候选只有在压过合法落点（优先级更高）或根本没有合法落点时才作为反馈目标，避免挡住身后可连的节点。
             const showInvalid = bestInvalid && (!bestValid || bestInvalid.priority < bestValid.priority) ? bestInvalid : null;
-            return { nodeId: bestValid?.nodeId ?? null, isNearNode, invalidNodeId: showInvalid?.nodeId ?? null, invalidReason: showInvalid?.reason ?? null };
+            return { nodeId: bestValid?.nodeId ?? null, isNearNode, invalidNodeId: showInvalid?.nodeId ?? null, invalidReason: showInvalid?.reason ?? null, invalidDetail: showInvalid?.detail ?? null };
         },
         [screenToCanvas],
     );
@@ -1231,6 +1242,24 @@ function InfiniteCanvasPage() {
             });
         },
         [handleGenerateNode, message, modal, t],
+    );
+
+    // 编排派发（第三批泳道 C）：handleGenerateNode 吞错误落节点状态，批量派发需回读
+    // 状态判成败并抛原文（与 handleGroupRun 同口径），供分镜批量/组内重生成逐项显形。
+    const handleGenerateNodeChecked = useCallback(
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
+            await handleGenerateNode(nodeId, mode, prompt);
+            const node = nodesRef.current.find((entry) => entry.id === nodeId);
+            if (node?.metadata?.status === "error") throw new Error(node.metadata.errorDetails || t("canvas.projectPage.generationFailed"));
+            if (node?.metadata?.status === "loading") throw new Error(t("canvas.projectPage.generationFailed"));
+            // 返回下游产物节点 id（配置→产物连线），供分镜批量回绑镜像；无产物返回 undefined。
+            const resultIds = connectionsRef.current.filter((conn) => conn.fromNodeId === nodeId).map((conn) => conn.toNodeId);
+            return resultIds.find((id) => {
+                const result = nodesRef.current.find((entry) => entry.id === id);
+                return Boolean(result?.metadata?.content || result?.metadata?.storageKey || result?.metadata?.images?.some((image) => image.content || image.storageKey));
+            });
+        },
+        [handleGenerateNode, t],
     );
 
     const deleteConnection = useCallback(
@@ -2095,7 +2124,7 @@ function InfiniteCanvasPage() {
                             warnConnectionRejected(validation);
                         }
                     } else if (dropTarget.invalidNodeId && dropTarget.invalidReason) {
-                        warnConnectionReason(dropTarget.invalidReason);
+                        warnConnectionReason(dropTarget.invalidReason, dropTarget.invalidDetail);
                     }
                     // 落空或非法都回弹：不改任何连线，拖拽线随状态清空消失。
                 }
@@ -2118,7 +2147,7 @@ function InfiniteCanvasPage() {
                     connectNodes(currentConnection, dropTarget.nodeId);
                     setConnecting(null);
                 } else if (dropTarget.invalidNodeId && dropTarget.invalidReason) {
-                    warnConnectionReason(dropTarget.invalidReason);
+                    warnConnectionReason(dropTarget.invalidReason, dropTarget.invalidDetail);
                     setConnecting(null);
                 } else if (dropTarget.isNearNode) {
                     setConnecting(null);
@@ -4011,7 +4040,7 @@ function InfiniteCanvasPage() {
     );
 
     // 空状态直达动作（文本）：文生视频/生音乐建下游配置节点连线并打开面板（不自动生成）；
-    // 反推进入选图拦截复用本文本节点；导入文本读本地 .txt/.md 填入本节点。
+    // 反推进入选图拦截复用本文本节点；导入文本读本地 .txt/.md/.docx/.pdf（≤20MB）填入本节点。
     const handleEmptyTextAction = useCallback(
         (node: CanvasNodeData, action: CanvasEmptyTextAction) => {
             if (action === "importText") {
@@ -4055,12 +4084,19 @@ function InfiniteCanvasPage() {
             importTextTargetRef.current = null;
             if (!file || !targetId) return;
             try {
-                const content = await file.text();
-                if (!content.trim()) {
-                    message.warning(t("canvas.node.emptyTextImportEmpty"));
+                // docx/pdf/md/txt 本机解析（≤20MB）；失败明示原因，绝不把乱码/半成品填进节点。
+                const result = importTextDocument(file.name, new Uint8Array(await file.arrayBuffer()));
+                if (!result.ok) {
+                    if (result.code === "empty") message.warning(t("canvas.node.emptyTextImportEmpty"));
+                    else if (result.code === "tooLarge") message.error(t("canvas.node.importTooLarge", { size: result.detail || "", max: TEXT_IMPORT_MAX_BYTES / 1024 / 1024 }));
+                    else if (result.code === "unsupported") message.error(t("canvas.node.importUnsupported"));
+                    else if (result.code === "pdfNoText") message.error(t("canvas.node.importPdfNoText"));
+                    else if (result.code === "pdfEncrypted") message.error(t("canvas.node.importPdfEncrypted"));
+                    else message.error(`${t("canvas.node.importCorrupt")}${result.detail ? `：${result.detail}` : ""}`);
                     return;
                 }
-                setNodes((prev) => prev.map((node) => (node.id === targetId ? { ...node, metadata: { ...node.metadata, content, prompt: content, status: NODE_STATUS_SUCCESS } } : node)));
+                const content = result.text;
+                setNodes((prev) => prev.map((node) => (node.id === targetId ? { ...node, metadata: { ...node.metadata, content, prompt: content, richText: result.rich, status: NODE_STATUS_SUCCESS } } : node)));
                 message.success(t("canvas.node.emptyTextImportSuccess", { name: file.name }));
             } catch (error) {
                 message.error(`${t("canvas.node.emptyTextImportFailed")}：${error instanceof Error ? error.message : String(error)}`);
@@ -4208,6 +4244,10 @@ function InfiniteCanvasPage() {
                     onChange={(composerContent) => handleConfigNodeChange(panelNode.id, { composerContent })}
                     directorSelections={panelNode.metadata?.directorSelections}
                     onDirectorSelectionsChange={(selections) => handleConfigNodeChange(panelNode.id, { directorSelections: selections })}
+                    stylePalette={panelNode.metadata?.stylePalette}
+                    styleGrading={panelNode.metadata?.styleGrading}
+                    onStylePaletteChange={(palette) => handleConfigNodeChange(panelNode.id, { stylePalette: palette })}
+                    onStyleGradingChange={(gradingId) => handleConfigNodeChange(panelNode.id, { styleGrading: gradingId })}
                     referenceRoles={panelNode.metadata?.referenceRoles}
                     referenceOrder={panelNode.metadata?.referenceOrder}
                     onReferenceRolesChange={(roles) => handleConfigNodeChange(panelNode.id, { referenceRoles: roles })}
@@ -4614,6 +4654,7 @@ function InfiniteCanvasPage() {
                     onGroupRun={handleGroupRun}
                     onGroupZip={(node) => void handleGroupZip(node)}
                     onGroupColor={handleGroupColor}
+                    onGroupTools={(node) => setGroupToolsNodeId(node.id)}
                 />
 
                 {hasMultipleSelectedNodes && !selectionBox ? (
@@ -4666,8 +4707,9 @@ function InfiniteCanvasPage() {
 
                 <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setMiniMapManualOpen(!isMiniMapOpen)} style={{ left: 64, bottom: chromeTimelineOpen ? 252 : undefined }} />
                 <GenerationTaskPanel open={chromeActivePanel === "tasks"} onClose={chromeClosePanel} onFocusNode={focusNode} />
-                <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} open={chromeActivePanel === "stage"} onClose={chromeClosePanel} />
-                <StoryboardBoard nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} open={chromeActivePanel === "board"} onClose={chromeClosePanel} />
+                <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} connections={connections} onConnectionsChange={setConnections} onFocusNode={focusNode} open={chromeActivePanel === "stage"} onClose={chromeClosePanel} />
+                <StoryboardBoard nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} open={chromeActivePanel === "board"} onClose={chromeClosePanel} connections={connections} onConnectionsChange={setConnections} onGenerateNode={handleGenerateNodeChecked} />
+                <CanvasGroupToolsPanel groupId={groupToolsNodeId} nodes={nodes} connections={connections} onNodesChange={setNodes} onConnectionsChange={setConnections} onGenerateNode={handleGenerateNodeChecked} onFocusNode={focusNode} onClose={() => setGroupToolsNodeId(null)} />
                 <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} onDeployCharacter={applyCharacterStudioToCanvas} onDeriveCharacterSheet={deriveCharacterSheetToCanvas} open={chromeActivePanel === "subjects"} onClose={chromeClosePanel} />
                 <ProjectHistoryPanel currentProject={currentProject ?? null} onRestoreSnapshot={(entry) => void handleRestoreSnapshot(entry)} onRestoreTrashProject={handleRestoreTrashProject} open={chromeActivePanel === "history"} onClose={chromeClosePanel} />
                 <SequenceTimelinePanel nodes={nodes} edits={sequence} onEditsChange={setSequence} onFocusNode={focusNode} open={chromeTimelineOpen} onClose={() => chromeSetTimelineOpen(false)} />
@@ -4835,7 +4877,7 @@ function InfiniteCanvasPage() {
                 ) : null}
 
                 <input ref={imageInputRef} type="file" multiple accept="image/*,video/*,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav" className="hidden" onChange={handleImageInputChange} />
-                <input ref={importTextInputRef} type="file" accept=".txt,.md,text/plain,text/markdown" className="hidden" onChange={(event) => void handleImportTextFile(event)} />
+                <input ref={importTextInputRef} type="file" accept={TEXT_IMPORT_ACCEPT} className="hidden" onChange={(event) => void handleImportTextFile(event)} />
 
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
                 <CanvasPluginManagerModal open={pluginManagerOpen} onClose={() => setPluginManagerOpen(false)} />

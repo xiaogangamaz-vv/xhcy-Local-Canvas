@@ -8,14 +8,20 @@ import { registerBuiltinNodes } from "./builtin-nodes";
 registerBuiltinNodes();
 
 describe("builtin node registry", () => {
-    test("all eight built-in types resolve a renderer through the registry", () => {
+    test("all nine built-in types resolve a renderer through the registry", () => {
         const types = Object.values(CanvasNodeType);
-        expect(types.length).toBe(8);
+        expect(types.length).toBe(9);
         for (const type of types) {
             const definition = getNodeDefinition(type);
             expect(definition, type).toBeDefined();
             expect(typeof definition?.InternalContent, type).toBe("function");
         }
+    });
+
+    test("style node is registered without a resource or prompt panel (old projects without it are unaffected)", () => {
+        const definition = getNodeDefinition(CanvasNodeType.Style);
+        expect(definition?.hidePanel).toBe(true);
+        expect(definition?.resource).toBeUndefined();
     });
 
     test("unregistered types resolve no renderer, so the skeleton fallback applies", () => {

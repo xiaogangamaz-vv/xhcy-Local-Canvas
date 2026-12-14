@@ -27,7 +27,7 @@ export type ToolEffect = "readonly" | "reversible" | "paid";
 export type ToolCatalogEntry = { domain: ToolDomain; visibility: ToolVisibility; group: ToolGroup; effect: ToolEffect };
 
 /**
- * 工具目录：给 schemas.ts 的 45 个工具补上分域、可见性、工具组与副作用等级元数据。
+ * 工具目录：给 schemas.ts 的 48 个工具补上分域、可见性、工具组与副作用等级元数据。
  * 生成判定不在这里另立名单——isGenerationTool 直接查 cost-ledger 的 GENERATION_TOOL_NAMES，
  * 保证审批门、预算计数与外部生成门控永远用同一份生成集。
  */
@@ -74,6 +74,9 @@ export const toolCatalog: Record<ToolName, ToolCatalogEntry> = {
     canvas_docs_write: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
     canvas_docs_delete: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
     canvas_edit_timeline: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
+    canvas_create_script: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
+    canvas_script_action: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
+    canvas_episode_check: { domain: "read", visibility: "public", group: "read", effect: "readonly" },
     project_memory_update: { domain: "memory", visibility: "public", group: "task", effect: "reversible" },
     // 向用户提问依赖本产品的面板提问卡，外部 MCP 客户端没有这张卡，故只给第一方通道。
     ask_user: { domain: "interact", visibility: "internal", group: "task", effect: "readonly" },

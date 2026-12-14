@@ -141,7 +141,10 @@ export function getConnectionTargetAnchor(node: CanvasNodeData, current: Connect
 
 export type ConnectionRejectReason = "node_not_found" | "self_loop" | "target_group" | "config_to_config" | "duplicate" | "kind_not_accepted" | "cycle";
 
-export type ConnectionValidation = { ok: true; fromNodeId: string; toNodeId: string } | { ok: false; reason: ConnectionRejectReason; message: string };
+/** 专属拒绝情形（界面 toast 按此选专属文案，不被 reason 的通用文案吞掉）：风格目标不消费/风格不接受输入/视频连入写作。 */
+export type ConnectionRejectDetail = "style_target" | "style_input" | "video_writing";
+
+export type ConnectionValidation = { ok: true; fromNodeId: string; toNodeId: string } | { ok: false; reason: ConnectionRejectReason; message: string; detail?: ConnectionRejectDetail };
 
 export type ConnectionValidationOptions = {
     /** 重连校验时排除原连线本身，避免它被算作重复边或环路的一段。 */
@@ -169,6 +172,9 @@ function connectionSourceKind(node: CanvasNodeData): ConnectionResourceKind | nu
             return "image"; // builtin-nodes 的 builtinResource：角色节点以锁定图作为 image 资源提供
         case CanvasNodeType.Group:
         case CanvasNodeType.Config:
+        case CanvasNodeType.Style:
+            // 风格节点不产出资源 kind：它以导演勾选/配色/调色在生成定稿时拼后缀（canvas-node-generation），
+            // 目标限定走 validateConnection 的风格专属规则，不借 kind 通道。
             return null;
         default:
             return getNodeDefinition(node.type)?.resource?.(node)?.kind ?? null;
@@ -190,7 +196,12 @@ const TARGET_ACCEPTED_KINDS: Partial<Record<CanvasNodeType, ReadonlySet<Connecti
     [CanvasNodeType.Audio]: new Set<ConnectionResourceKind>(["text"]),
     [CanvasNodeType.Text]: new Set<ConnectionResourceKind>(["text", "image"]),
     [CanvasNodeType.Character]: new Set<ConnectionResourceKind>(),
+    // 风格节点只输出、不接受任何连线输入（validateConnection 另有明示拒绝，这里登记空集保持口径完整）。
+    [CanvasNodeType.Style]: new Set<ConnectionResourceKind>(),
 };
+
+/** 风格节点可连的目标：任意生成节点（配置/图片/视频/音频/文本）；角色/分组/风格本身不消费风格。插件类型消费口径未知，不拦。 */
+const STYLE_TARGET_TYPES: ReadonlySet<string> = new Set([CanvasNodeType.Config, CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Audio, CanvasNodeType.Text]);
 
 const CONNECTION_KIND_LABEL: Record<ConnectionResourceKind, string> = { image: "图片", video: "视频", audio: "音频", text: "文本" };
 const CONNECTION_TARGET_LABEL: Partial<Record<CanvasNodeType, string>> = {
@@ -199,6 +210,7 @@ const CONNECTION_TARGET_LABEL: Partial<Record<CanvasNodeType, string>> = {
     [CanvasNodeType.Audio]: "音频节点",
     [CanvasNodeType.Text]: "文本节点",
     [CanvasNodeType.Character]: "角色节点",
+    [CanvasNodeType.Style]: "风格节点",
 };
 
 // 沿连线方向从 start 出发能否到达 target（成环判定与重连排除都走这里）。
@@ -240,6 +252,10 @@ export function validateConnection(fromNodeId: string, toNodeId: string, nodes: 
     if (from.id === to.id) return { ok: false, reason: "self_loop", message: "节点不能与自身相连" };
     if (to.type === CanvasNodeType.Group) return { ok: false, reason: "target_group", message: "分组节点不能作为连线目标" };
     if (from.type === CanvasNodeType.Config && to.type === CanvasNodeType.Config) return { ok: false, reason: "config_to_config", message: "配置节点之间不能直接相连" };
+    if (to.type === CanvasNodeType.Style) return { ok: false, reason: "kind_not_accepted", detail: "style_input", message: "风格节点只输出风格，不接受连线输入；请把风格节点连到生成节点上" };
+    if (from.type === CanvasNodeType.Style && (Object.values(CanvasNodeType) as string[]).includes(to.type) && !STYLE_TARGET_TYPES.has(to.type)) {
+        return { ok: false, reason: "kind_not_accepted", detail: "style_target", message: "风格只能连到生成节点（配置/图片/视频/音频/文本），目标节点不消费风格" };
+    }
     if (options.level !== "structural") {
         if (connections.some((conn) => conn.id !== options.excludeConnectionId && conn.fromNodeId === from.id && conn.toNodeId === to.id)) {
             return { ok: false, reason: "duplicate", message: "连线已存在，未重复创建" };
@@ -247,6 +263,16 @@ export function validateConnection(fromNodeId: string, toNodeId: string, nodes: 
         const sourceKind = connectionSourceKind(from);
         const accepted = TARGET_ACCEPTED_KINDS[to.type as CanvasNodeType];
         if (sourceKind && accepted && !accepted.has(sourceKind)) {
+            // 视频连入文本/剧本节点单独明示：写作模型附件能力未声明（消息只有文本/图片两种内容），
+            // 不是连错了，而是当前发不出去；给可走的替代路径（拉片拆解/截帧连图），不冒充已支持。
+            if (sourceKind === "video" && to.type === CanvasNodeType.Text) {
+                return {
+                    ok: false,
+                    reason: "kind_not_accepted",
+                    detail: "video_writing",
+                    message: "视频暂不能连入文本/剧本节点供写作模型看：当前写作模型没有已声明的视频附件能力，连上也不会发送。想让模型看这段视频，请用分镜进度面板的「拉片拆解」，或截取关键帧后把图片连入（写作输入建议图≤9、视频≤1）",
+                };
+            }
             return { ok: false, reason: "kind_not_accepted", message: `${CONNECTION_TARGET_LABEL[to.type as CanvasNodeType] || "目标节点"}不消费${CONNECTION_KIND_LABEL[sourceKind]}输入，这条连线不会生效` };
         }
         // 新增 from→to 会成环当且仅当现有连线里 to 已经能到达 from；生成上下文按依赖顺序消费输入，环上必有一条边被静默忽略，不如明拦。
@@ -265,6 +291,8 @@ export function resolveConnectionPair(firstNodeId: string, secondNodeId: string,
     if (!first || !second) return null;
     if (second.type === CanvasNodeType.Config) return { fromNodeId: first.id, toNodeId: second.id };
     if (first.type === CanvasNodeType.Config && firstHandleType === "target") return { fromNodeId: second.id, toNodeId: first.id };
+    // 风格只输出：拖线落到风格节点时一律定向为风格→对方（与配置节点落点规则同理），合法性再由 validateConnection 判。
+    if (second.type === CanvasNodeType.Style && first.type !== CanvasNodeType.Style) return { fromNodeId: second.id, toNodeId: first.id };
     return { fromNodeId: first.id, toNodeId: second.id };
 }
 
@@ -319,7 +347,7 @@ export function fitViewportToNodes(nodes: Array<Pick<CanvasNodeData, "position" 
 }
 
 export type ConnectionDragTargetState = "source" | "connectable" | "blocked";
-export type ConnectionDragTarget = { state: ConnectionDragTargetState; reason?: ConnectionRejectReason };
+export type ConnectionDragTarget = { state: ConnectionDragTargetState; reason?: ConnectionRejectReason; detail?: ConnectionRejectDetail };
 
 /**
  * 拖线期全局分类（#13）：拖线一开始就把每个节点标成可连/被阻，而不是等悬停到某个节点才给反馈。
@@ -339,7 +367,7 @@ export function classifyConnectionTargets(handle: ConnectionHandle, nodes: Canva
             continue;
         }
         const validation = validateConnection(pair.fromNodeId, pair.toNodeId, nodes, connections, { excludeConnectionId });
-        result.set(node.id, validation.ok ? { state: "connectable" } : { state: "blocked", reason: validation.reason });
+        result.set(node.id, validation.ok ? { state: "connectable" } : { state: "blocked", reason: validation.reason, detail: validation.detail });
     }
     return result;
 }

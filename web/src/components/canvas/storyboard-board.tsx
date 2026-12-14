@@ -1,13 +1,19 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Clapperboard, Crosshair, Film, History, Image as ImageIcon, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { fillStoryboardShotFromHistory, listStoryboardHistoryCandidates, renameStoryboardBoard, reorderStoryboardShots, type StoryboardEditResult } from "@/lib/canvas/storyboard-board-edit";
 import { buildStoryboardBoards, STORYBOARD_SHOT_STATES, type StoryboardBoardModel, type StoryboardCardModel } from "@/lib/canvas/storyboard-view-model";
+import { findStoryboardMirrorNodes } from "@/lib/canvas/storyboard-mirror";
+import { loadSubjectLibrary, saveSubjectLibrary, type Subject } from "@/lib/canvas/subject-library";
+import { SUBJECTS_CHANGED_EVENT } from "@/lib/canvas/subject-library-agent";
+import { StoryboardAssetsView } from "./storyboard-assets-view";
+import { ScriptBodyView, ScriptStageRing, StoryboardTableView } from "./storyboard-script-views";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
-import type { CanvasNodeData } from "@/types/canvas";
+import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
+import { StoryboardOrchestrationBar } from "./storyboard-orchestration-bar";
 
 // 与 storyboard-stage-panel 同口径：主题 token 里没有状态色，失败/缺失这类警示沿用该常量。
 
@@ -21,6 +27,10 @@ type StoryboardBoardProps = {
     /** 受控弹出层：是否展开由外部 chrome（左轨）控制，关闭走 onClose。 */
     open: boolean;
     onClose: () => void;
+    /** 编排条（第三批泳道 C）接线：齐备时渲染就绪/合成/批量派发，缺一不渲染。 */
+    connections?: CanvasConnection[];
+    onConnectionsChange?: (connections: CanvasConnection[]) => void;
+    onGenerateNode?: (nodeId: string, mode: "image" | "video", prompt: string) => Promise<string | undefined>;
 };
 
 /**
@@ -30,7 +40,7 @@ type StoryboardBoardProps = {
  * 写回全部走 storyboard-board-edit 纯函数，失败原因在面板内显形，不静默吞掉。
  * 画布上没有有效镜像节点时不渲染。
  */
-export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClose }: StoryboardBoardProps) {
+export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClose, connections, onConnectionsChange, onGenerateNode }: StoryboardBoardProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -40,8 +50,39 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
     const [renaming, setRenaming] = useState(false);
     const [renameDraft, setRenameDraft] = useState("");
     const [fillShotKey, setFillShotKey] = useState<string | null>(null);
+    // 剧本两种形态 + 资产管理（ComfyReel 剧本 L 项）：卡片墙之外加分镜表/正文/资产三视图，
+    // 阶段环常驻总览区；主体库与主体库面板同源读写（load/save + 变更事件对齐）。
+    const [view, setView] = useState<"cards" | "table" | "body" | "assets">("cards");
+    const [subjects, setSubjects] = useState<Subject[]>([]);
+    const [subjectsCorrupt, setSubjectsCorrupt] = useState(false);
+
+    useEffect(() => {
+        if (!open) return;
+        let cancelled = false;
+        const load = () => {
+            void loadSubjectLibrary().then((loaded) => {
+                if (cancelled) return;
+                setSubjects(loaded.subjects);
+                setSubjectsCorrupt(loaded.corrupt);
+            });
+        };
+        load();
+        window.addEventListener(SUBJECTS_CHANGED_EVENT, load);
+        return () => {
+            cancelled = true;
+            window.removeEventListener(SUBJECTS_CHANGED_EVENT, load);
+        };
+    }, [open]);
+
+    const mutateSubjects = (next: Subject[]) => {
+        if (subjectsCorrupt) return;
+        setSubjects(next);
+        // 先落盘再广播，避免自己与主体库面板的监听读到旧数据。
+        void saveSubjectLibrary(next).then(() => window.dispatchEvent(new CustomEvent(SUBJECTS_CHANGED_EVENT)));
+    };
 
     const boards = useMemo(() => buildStoryboardBoards(nodes), [nodes]);
+    const mirrors = useMemo(() => findStoryboardMirrorNodes(nodes), [nodes]);
     const board = boards.find((item) => item.nodeId === selectedNodeId) || boards[0];
     const historyCandidates = useMemo(() => (fillShotKey ? listStoryboardHistoryCandidates(nodes) : []), [fillShotKey, nodes]);
 
@@ -92,7 +133,11 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
         .join(" · ");
 
     return (
-        <div className="absolute left-[60px] top-[52px] z-40 w-[min(620px,calc(100%-76px))] max-h-[calc(100%-140px)] overflow-hidden rounded-xl border shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} {...stop}>
+        <div
+            className={`absolute left-[60px] top-[52px] z-40 ${view === "table" || view === "assets" ? "w-[min(880px,calc(100%-76px))]" : "w-[min(620px,calc(100%-76px))]"} max-h-[calc(100%-140px)] overflow-hidden rounded-xl border shadow-lg backdrop-blur`}
+            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}
+            {...stop}
+        >
             <div className="flex items-center justify-between px-3 py-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
                     <Clapperboard className="size-3.5 shrink-0" />
@@ -128,11 +173,23 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
                 </span>
                 <span className="flex shrink-0 items-center">
                     {onFocusNode ? (
-                        <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => onFocusNode(board.nodeId)} aria-label={t("storyboard.board.locate")}>
+                        <button
+                            type="button"
+                            className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: theme.toolbar.item }}
+                            onClick={() => onFocusNode(board.nodeId)}
+                            aria-label={t("storyboard.board.locate")}
+                        >
                             <Crosshair className="size-4" />
                         </button>
                     ) : null}
-                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("storyboard.board.collapse")}>
+                    <button
+                        type="button"
+                        className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.toolbar.item }}
+                        onClick={onClose}
+                        aria-label={t("storyboard.board.collapse")}
+                    >
                         <X className="size-4" />
                     </button>
                 </span>
@@ -169,6 +226,35 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
                 ) : null}
             </div>
 
+            {onNodesChange && connections && onConnectionsChange && onGenerateNode ? (
+                <StoryboardOrchestrationBar nodes={nodes} connections={connections} boardNodeId={board.nodeId} onNodesChange={onNodesChange} onConnectionsChange={onConnectionsChange} onGenerateNode={onGenerateNode} onFocusNode={onFocusNode} subjects={subjects} />
+            ) : null}
+            {(() => {
+                const mirrorEntry = mirrors.find((item) => item.node.id === board.nodeId);
+                return mirrorEntry ? <ScriptStageRing mirror={mirrorEntry.mirror} subjects={subjects} /> : null;
+            })()}
+
+            <div className="flex gap-1 px-3 pb-2">
+                {(
+                    [
+                        ["cards", t("storyboard.script.viewCards")],
+                        ["table", t("storyboard.script.viewTable")],
+                        ["body", t("storyboard.script.viewBody")],
+                        ["assets", t("storyboard.script.viewAssets")],
+                    ] as const
+                ).map(([id, label]) => (
+                    <button
+                        key={id}
+                        type="button"
+                        className="rounded-md px-2 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={view === id ? { background: theme.toolbar.activeBg, color: theme.node.text } : { color: theme.node.muted }}
+                        onClick={() => setView(id)}
+                    >
+                        {label}
+                    </button>
+                ))}
+            </div>
+
             {fillShotKey ? (
                 <div className="px-3 pb-2" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
                     <div className="flex items-center justify-between py-1.5 text-[11px] font-medium" style={{ color: theme.node.text }}>
@@ -199,7 +285,15 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
             ) : null}
 
             <div className="max-h-[min(560px,62vh)] overflow-y-auto" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
-                {board.cards.length === 0 ? (
+                {view !== "cards" ? (
+                    (() => {
+                        const mirrorEntry = mirrors.find((item) => item.node.id === board.nodeId);
+                        if (!mirrorEntry) return null;
+                        if (view === "table") return <StoryboardTableView nodes={nodes} boardNodeId={board.nodeId} mirror={mirrorEntry.mirror} subjects={subjects} editable={editable} onNodesChange={onNodesChange} onError={setEditError} />;
+                        if (view === "body") return <ScriptBodyView mirror={mirrorEntry.mirror} />;
+                        return <StoryboardAssetsView mirror={mirrorEntry.mirror} subjects={subjects} corrupt={subjectsCorrupt} onSubjectsChange={mutateSubjects} />;
+                    })()
+                ) : board.cards.length === 0 ? (
                     <div className="px-3 py-3 text-[11px]" style={{ color: theme.node.muted }}>
                         {t("storyboard.board.empty")}
                     </div>
@@ -238,15 +332,15 @@ function HistoryCandidateButton({ candidate, theme, onPick }: { candidate: Canva
     const isVideo = candidate.type === "video";
     const imageUrl = !isVideo ? previewUrlFor(candidate.metadata?.storageKey) || candidate.metadata?.content : undefined;
     return (
-        <button
-            type="button"
-            className="flex w-24 flex-col gap-1 rounded-lg border p-1 text-left transition hover:bg-black/5 dark:hover:bg-white/10"
-            style={{ borderColor: theme.toolbar.border }}
-            title={candidate.title}
-            onClick={onPick}
-        >
+        <button type="button" className="flex w-24 flex-col gap-1 rounded-lg border p-1 text-left transition hover:bg-black/5 dark:hover:bg-white/10" style={{ borderColor: theme.toolbar.border }} title={candidate.title} onClick={onPick}>
             <span className="grid aspect-video w-full place-items-center overflow-hidden rounded-md">
-                {imageUrl ? <img src={imageUrl} alt="" className="size-full object-cover" draggable={false} /> : isVideo ? <Film className="size-5" style={{ color: theme.node.faint }} /> : <ImageIcon className="size-5" style={{ color: theme.node.faint }} />}
+                {imageUrl ? (
+                    <img src={imageUrl} alt="" className="size-full object-cover" draggable={false} />
+                ) : isVideo ? (
+                    <Film className="size-5" style={{ color: theme.node.faint }} />
+                ) : (
+                    <ImageIcon className="size-5" style={{ color: theme.node.faint }} />
+                )}
             </span>
             <span className="w-full truncate text-[11px]" style={{ color: theme.node.text }}>
                 {candidate.title}

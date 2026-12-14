@@ -5,8 +5,8 @@ import { buildImagePresetPrompt, getImagePreset, IMAGE_PRESETS, imagePresetDefau
 import { IMAGE_TOOL_MASK_MARK_COLOR } from "./image-tools";
 
 describe("IMAGE_PRESETS 定义", () => {
-    test("六预设齐全且 id 不重复", () => {
-        expect(IMAGE_PRESETS.map((preset) => preset.id)).toEqual(["portrait", "mood", "relight", "complete", "replaceText", "elementEdit"]);
+    test("十三预设齐全且 id 不重复（六图片工具 + 七宫格/设定板）", () => {
+        expect(IMAGE_PRESETS.map((preset) => preset.id)).toEqual(["portrait", "mood", "relight", "complete", "replaceText", "elementEdit", "multiAngleGrid", "storyGrid", "sceneSheet", "productSheet", "storyboardGrid25", "lightingCorrection", "beforeAfter"]);
     });
 
     test("每个 select 字段都有非空 options，字段 key 在预设内不重复", () => {
@@ -104,5 +104,39 @@ describe("空字段降级文案", () => {
         expect(missingImagePresetFields("replaceText", { newText: "新文" })).toEqual([]);
         expect(missingImagePresetFields("elementEdit", { target: "  " })).toEqual(["target"]);
         expect(missingImagePresetFields("portrait", {})).toEqual([]);
+    });
+});
+
+describe("九宫格/设定板预设模板", () => {
+    test("多机位九宫格：九机位与一致性要求进模板", () => {
+        const prompt = buildImagePresetPrompt("multiAngleGrid", { subject: "保温杯" });
+        expect(prompt).toContain("3×3 九宫格");
+        expect(prompt).toContain("保温杯");
+        expect(prompt).toContain("背面");
+        expect(prompt).toContain("保持完全一致");
+    });
+
+    test("剧情四宫格与 25 宫格：格数与剧情进模板", () => {
+        expect(buildImagePresetPrompt("storyGrid", { story: "小猫追蝴蝶" })).toContain("2×2 剧情四宫格");
+        expect(buildImagePresetPrompt("storyGrid", { story: "小猫追蝴蝶" })).toContain("小猫追蝴蝶");
+        const grid25 = buildImagePresetPrompt("storyboardGrid25", {});
+        expect(grid25).toContain("5×5 共 25 宫格");
+        expect(grid25).toContain("相邻格");
+    });
+
+    test("场景/产品设定图：分区与一致性进模板", () => {
+        expect(buildImagePresetPrompt("sceneSheet", { subject: "江南茶馆" })).toContain("江南茶馆");
+        expect(buildImagePresetPrompt("sceneSheet", {})).toContain("场景设定图");
+        expect(buildImagePresetPrompt("productSheet", { subject: "保温杯" })).toContain("产品设定图");
+        expect(buildImagePresetPrompt("productSheet", {})).toContain("不要添加文字、价格");
+    });
+
+    test("光影校正不换光源方向；推演前后必填变化说明", () => {
+        const correction = buildImagePresetPrompt("lightingCorrection", { intensity: "strong" });
+        expect(correction).toContain("不改变光源方向");
+        expect(correction).toContain("强烈重塑");
+        expect(missingImagePresetFields("beforeAfter", {})).toEqual(["instruction"]);
+        expect(buildImagePresetPrompt("beforeAfter", { instruction: "装修成原木风" })).toContain("装修成原木风");
+        expect(buildImagePresetPrompt("beforeAfter", {})).toContain("左右分屏");
     });
 });

@@ -9,6 +9,7 @@ import type { GenerationTaskOrigin } from "@/stores/use-generation-task-store";
 import { requestImageQuestion } from "@/services/api/image";
 import { isImeComposing } from "@/lib/keyboard-event";
 import { evaluateReferenceLimit } from "@/lib/canvas/reference-limit";
+import { evaluateWritingInput } from "@/lib/canvas/script-entry";
 import { buildPromptAssistMessages, buildRewritePresetPrompt, cleanPromptAssistResult, REWRITE_PRESET_IDS, type PromptAssistAction, type RewritePresetId } from "@/lib/canvas/prompt-assist";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -141,6 +142,14 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         return { referenceCount, includesSourceReference, evaluation };
     }, [config.model, connections, globalConfig, mode, node, nodes, prompt]);
     const overLimit = referenceLimitState?.evaluation.status === "over" ? referenceLimitState.evaluation : null;
+    // 写作输入限额提示（泳道A）：图≤9/视频≤1 为建议口径（未核到写作模型附件上限，只提示不硬拦）；
+    // 视频当前不会发送给写作模型（无视频附件类型），连入即明示。计数与生成侧同一上下文口径。
+    const writingInput = useMemo(() => {
+        if (mode !== "text") return null;
+        const context = buildNodeGenerationContext(node.id, nodes, connections, prompt);
+        const evaluation = evaluateWritingInput({ imageCount: context.imageCount, videoCount: context.videoCount });
+        return evaluation.imageCount || evaluation.videoCount ? evaluation : null;
+    }, [connections, mode, node.id, nodes, prompt]);
 
     const submit = (options?: CanvasNodeGenerateOptions) => {
         const text = prompt.trim();
@@ -272,6 +281,12 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 }}
             />
             {renderReferenceLimitBar(() => overLimit && submit({ referenceLimit: overLimit.limit }))}
+            {writingInput ? (
+                <div className="mt-2 text-[11px] leading-relaxed" style={{ color: writingInput.imageOver || writingInput.videoUnsupported ? "#f59e0b" : theme.node.muted }}>
+                    {t("canvas.promptPanel.writingInputHint", { images: writingInput.imageCount, videos: writingInput.videoCount })}
+                    {writingInput.videoUnsupported ? <span className="block">{t("canvas.promptPanel.writingVideoUnsupported")}</span> : null}
+                </div>
+            ) : null}
             {node.metadata?.directorStyle && node.metadata?.configNodeId ? (
                 <div className="mt-2">
                     <button

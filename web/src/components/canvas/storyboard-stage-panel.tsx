@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Input, Modal } from "antd";
-import { Check, Clapperboard, Crosshair, Film, ScrollText, X } from "lucide-react";
+import { Check, Clapperboard, Crosshair, Download, Film, Layers, PenLine, ScrollText, Trash2, Users, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
@@ -14,7 +14,22 @@ import { analyzeVideoBreakdown, resolveVideoNodeSource, type BreakdownProgress }
 import { buildBreakdownMirrorShots, formatTimecode, type BreakdownShot } from "@/lib/canvas/video-breakdown";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+import {
+    downloadScriptCsv,
+    loadScriptPresets,
+    planScriptEntry,
+    removeScriptPreset,
+    sanitizeScriptParams,
+    saveScriptPresets,
+    upsertScriptPreset,
+    SCRIPT_ASPECT_RATIOS,
+    SCRIPT_CSV_HEADERS,
+    SCRIPT_ENTRY_KINDS,
+    type ScriptEntryKind,
+    type ScriptParams,
+    type ScriptPreset,
+} from "@/lib/canvas/script-entry";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 const WARNING_COLOR = "#f59e0b";
 
@@ -42,6 +57,9 @@ type StoryboardStagePanelProps = {
     nodes: CanvasNodeData[];
     /** 确认/撤销后把新节点列表交回页面写回（页面 setNodes），组件不直接碰 store，避免与页面本地状态互覆。 */
     onNodesChange: (nodes: CanvasNodeData[]) => void;
+    /** 剧本入口连入已有角色节点时需要连线集；未传则入口只建节点不连线。 */
+    connections?: CanvasConnection[];
+    onConnectionsChange?: (connections: CanvasConnection[]) => void;
     /** 可选：定位到分镜表节点。 */
     onFocusNode?: (nodeId: string) => void;
     /** 受控弹出层：是否展开由外部 chrome（左轨）控制，关闭走 onClose。 */
@@ -54,7 +72,7 @@ type StoryboardStagePanelProps = {
  * 并给 1/3/5 三个确认型 Step 提供确认/撤销入口（写入走 storyboard-mirror 的唯一写入 API）。
  * 画布上没有有效镜像节点时不渲染；镜像在但还没有镜头时照常渲染阶段行并显示空镜头提示。
  */
-export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, onClose }: StoryboardStagePanelProps) {
+export function StoryboardStagePanel({ nodes, onNodesChange, connections = [], onConnectionsChange, onFocusNode, open, onClose }: StoryboardStagePanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -151,6 +169,96 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
         closeDraftModal();
     };
 
+    // 剧本空状态入口（泳道A）：只建节点/填指令/连已有角色，不自动调用模型；
+    // 生成必须由用户选中指令节点后在面板明确点生成。
+    const scriptParams: ScriptParams = sanitizeScriptParams(board?.node.metadata?.scriptParams);
+    const [presets, setPresets] = useState<ScriptPreset[]>([]);
+    const [presetName, setPresetName] = useState("");
+    const [presetError, setPresetError] = useState("");
+    useEffect(() => {
+        if (!open) return;
+        let cancelled = false;
+        loadScriptPresets()
+            .then((result) => {
+                if (cancelled) return;
+                setPresets(result.presets);
+                setPresetError(result.corrupt ? t("canvas.storyboardPanel.params.presetCorrupt") : "");
+            })
+            .catch((error) => {
+                if (!cancelled) setPresetError(t("canvas.storyboardPanel.params.presetLoadFailed", { error: error instanceof Error ? error.message : String(error) }));
+            });
+        return () => {
+            cancelled = true;
+        };
+        // t 随语言变化重读无害；只在打开时加载一次。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open]);
+
+    const applyScriptEntry = (kind: ScriptEntryKind) => {
+        const plan = planScriptEntry(kind, nodes, scriptParams);
+        const anchorX = board ? board.node.position.x : nodes.length ? Math.min(...nodes.map((item) => item.position.x)) - 40 : 80;
+        const anchorY = board ? board.node.position.y + board.node.height + 40 : nodes.length ? Math.min(...nodes.map((item) => item.position.y)) - 40 : 80;
+        let cursorX = anchorX;
+        const created: CanvasNodeData[] = plan.nodes.map((item) => {
+            const spec = NODE_DEFAULT_SIZE[item.type];
+            const metadata = item.storyboardEmpty ? { storyboard: { version: 1 as const, step: 0, confirmedSteps: [], shots: [] }, scriptParams } : item.type === CanvasNodeType.Text ? { content: item.content, prompt: item.content } : {};
+            const createdNode = { ...createCanvasNode(item.type, { x: cursorX + spec.width / 2, y: anchorY + spec.height / 2 }, metadata), title: t(`canvas.storyboardPanel.entry.nodeTitle.${item.titleKey}`) };
+            cursorX += spec.width + 40;
+            return createdNode;
+        });
+        onNodesChange([...nodes, ...created]);
+        const instructionNode = created[created.length - 1];
+        if (onConnectionsChange && instructionNode && plan.connectCharacterIds.length) {
+            const existing = new Set(connections.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
+            const added = plan.connectCharacterIds.filter((id) => !existing.has(`${id}->${instructionNode.id}`)).map((id) => ({ id: `conn-${Date.now()}-${id}`, fromNodeId: id, toNodeId: instructionNode.id }));
+            if (added.length) onConnectionsChange([...connections, ...added]);
+        }
+        if (instructionNode) onFocusNode?.(instructionNode.id);
+    };
+
+    const entryIcons: Record<ScriptEntryKind, React.ReactNode> = {
+        characterStoryboard: <Users className="size-3.5" />,
+        writeOwn: <PenLine className="size-3.5" />,
+        longFormEpisodes: <Layers className="size-3.5" />,
+    };
+    const entryButtons = (
+        <div className="px-3 pb-2">
+            <div className="flex flex-wrap items-center gap-1">
+                {SCRIPT_ENTRY_KINDS.map((kind) => (
+                    <button key={kind} type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={() => applyScriptEntry(kind)}>
+                        {entryIcons[kind]}
+                        {t(`canvas.storyboardPanel.entry.${kind}`)}
+                    </button>
+                ))}
+            </div>
+            <p className="pt-1 text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
+                {t("canvas.storyboardPanel.entry.hint")}
+            </p>
+        </div>
+    );
+
+    const updateScriptParams = (patch: Partial<ScriptParams>) => {
+        if (!board) return;
+        const next = sanitizeScriptParams({ ...scriptParams, ...patch });
+        onNodesChange(nodes.map((item) => (item.id === board.node.id ? { ...item, metadata: { ...item.metadata, scriptParams: next } } : item)));
+    };
+
+    const persistPresets = async (next: ScriptPreset[]) => {
+        setPresets(next);
+        try {
+            await saveScriptPresets(next);
+            setPresetError("");
+        } catch (error) {
+            setPresetError(t("canvas.storyboardPanel.params.presetSaveFailed", { error: error instanceof Error ? error.message : String(error) }));
+        }
+    };
+
+    const exportCsv = () => {
+        if (!board) return;
+        const headers = SCRIPT_CSV_HEADERS.map((key) => t(`canvas.storyboardPanel.csv.headers.${key}`));
+        downloadScriptCsv(nodes, board.node.title || t("canvas.storyboardPanel.draft.boardTitle"), headers);
+    };
+
     const draftModal = (
         <Modal title={t("canvas.storyboardPanel.draft.title")} open={draftOpen} onCancel={closeDraftModal} footer={null} width={640}>
             <div className="flex flex-col gap-3 pt-1">
@@ -206,7 +314,12 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
                         {draftPreview.issues.length ? (
                             <div className="flex max-h-44 flex-col gap-1 overflow-y-auto">
                                 {draftPreview.issues.map((issue, index) => {
-                                    const where = [typeof issue.sceneIndex === "number" ? t("canvas.storyboardPanel.draft.scenePrefix", { n: issue.sceneIndex + 1 }) : null, typeof issue.shotNo === "number" ? t("canvas.storyboardPanel.draft.shotPrefix", { n: issue.shotNo }) : null].filter(Boolean).join(" · ");
+                                    const where = [
+                                        typeof issue.sceneIndex === "number" ? t("canvas.storyboardPanel.draft.scenePrefix", { n: issue.sceneIndex + 1 }) : null,
+                                        typeof issue.shotNo === "number" ? t("canvas.storyboardPanel.draft.shotPrefix", { n: issue.shotNo }) : null,
+                                    ]
+                                        .filter(Boolean)
+                                        .join(" · ");
                                     return (
                                         <p key={index} className="text-[11px] leading-relaxed" style={{ color: issue.level === "error" ? theme.error.strong : WARNING_COLOR }}>
                                             {where ? `${where}：` : ""}
@@ -549,7 +662,13 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
                             <Clapperboard className="size-3.5 shrink-0" />
                             {t("canvas.storyboardPanel.title")}
                         </span>
-                        <button type="button" className="flex size-6 shrink-0 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("canvas.storyboardPanel.collapse")}>
+                        <button
+                            type="button"
+                            className="flex size-6 shrink-0 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: theme.toolbar.item }}
+                            onClick={onClose}
+                            aria-label={t("canvas.storyboardPanel.collapse")}
+                        >
                             <X className="size-4" />
                         </button>
                     </div>
@@ -563,6 +682,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
                             {t("canvas.storyboardPanel.breakdown.button")}
                         </button>
                     </div>
+                    {entryButtons}
                 </div>
                 {draftModal}
                 {breakdownModal}
@@ -583,11 +703,23 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
                 </span>
                 <span className="flex shrink-0 items-center">
                     {onFocusNode ? (
-                        <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => onFocusNode(node.id)} aria-label={t("canvas.storyboardPanel.locate")}>
+                        <button
+                            type="button"
+                            className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: theme.toolbar.item }}
+                            onClick={() => onFocusNode(node.id)}
+                            aria-label={t("canvas.storyboardPanel.locate")}
+                        >
                             <Crosshair className="size-4" />
                         </button>
                     ) : null}
-                    <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("canvas.storyboardPanel.collapse")}>
+                    <button
+                        type="button"
+                        className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.toolbar.item }}
+                        onClick={onClose}
+                        aria-label={t("canvas.storyboardPanel.collapse")}
+                    >
                         <X className="size-4" />
                     </button>
                 </span>
@@ -601,6 +733,10 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
                 <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={openBreakdownModal}>
                     <Film className="size-3.5" />
                     {t("canvas.storyboardPanel.breakdown.button")}
+                </button>
+                <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={exportCsv}>
+                    <Download className="size-3.5" />
+                    {t("canvas.storyboardPanel.csv.export")}
                 </button>
             </div>
 
@@ -647,12 +783,7 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
                                 </span>
                             </span>
                             {view.confirmable ? (
-                                <button
-                                    type="button"
-                                    className={flatButton}
-                                    style={{ color: theme.toolbar.item }}
-                                    onClick={() => onNodesChange(applyStoryboardStepConfirmation(nodes, node.id, view.step, !view.confirmed))}
-                                >
+                                <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={() => onNodesChange(applyStoryboardStepConfirmation(nodes, node.id, view.step, !view.confirmed))}>
                                     {view.confirmed ? t("canvas.storyboardPanel.revoke") : t("canvas.storyboardPanel.confirm")}
                                 </button>
                             ) : null}
@@ -670,9 +801,12 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
                         ) : null}
                     </div>
                     {mirror.shots.length === 0 ? (
-                        <div className="px-3 pb-3 text-[11px]" style={{ color: theme.node.muted }}>
-                            {t("canvas.storyboardPanel.empty")}
-                        </div>
+                        <>
+                            <div className="px-3 pb-1 text-[11px]" style={{ color: theme.node.muted }}>
+                                {t("canvas.storyboardPanel.empty")}
+                            </div>
+                            {entryButtons}
+                        </>
                     ) : (
                         <div className="px-3 pb-2">
                             {mirror.shots.map((shot) => (
@@ -688,6 +822,111 @@ export function StoryboardStagePanel({ nodes, onNodesChange, onFocusNode, open, 
                             ))}
                         </div>
                     )}
+                </div>
+
+                <div style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
+                    <div className="px-3 pb-1 pt-2.5 text-xs font-medium" style={{ color: theme.node.text }}>
+                        {t("canvas.storyboardPanel.params.title")}
+                    </div>
+                    <div className="flex flex-col gap-1.5 px-3 pb-3">
+                        <label className="flex items-center justify-between gap-2 text-[11px]" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.params.aspectRatio")}
+                            <select
+                                className="rounded-md bg-transparent px-1 py-0.5 text-xs outline-none hover:bg-black/5 dark:hover:bg-white/10"
+                                style={{ color: theme.node.text }}
+                                value={scriptParams.aspectRatio}
+                                onChange={(event) => updateScriptParams({ aspectRatio: event.target.value as ScriptParams["aspectRatio"] })}
+                            >
+                                {SCRIPT_ASPECT_RATIOS.map((ratio) => (
+                                    <option key={ratio} value={ratio}>
+                                        {ratio}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        <label className="flex items-center justify-between gap-2 text-[11px]" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.params.shotDuration")}
+                            <input
+                                type="number"
+                                min={5}
+                                max={15}
+                                className="w-16 rounded-md bg-transparent px-1 py-0.5 text-right text-xs outline-none hover:bg-black/5 dark:hover:bg-white/10"
+                                style={{ color: theme.node.text }}
+                                value={scriptParams.shotDurationSec}
+                                onChange={(event) => updateScriptParams({ shotDurationSec: Number(event.target.value) })}
+                            />
+                        </label>
+                        <label className="flex flex-col gap-1 text-[11px]" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.params.styleInstruction")}
+                            <input
+                                type="text"
+                                className="rounded-md bg-transparent px-1.5 py-1 text-xs outline-none hover:bg-black/5 dark:hover:bg-white/10"
+                                style={{ color: theme.node.text, border: `1px solid ${theme.toolbar.border}` }}
+                                value={scriptParams.styleInstruction}
+                                placeholder={t("canvas.storyboardPanel.params.stylePlaceholder")}
+                                onChange={(event) => updateScriptParams({ styleInstruction: event.target.value })}
+                            />
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                            <input
+                                type="text"
+                                className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 text-xs outline-none hover:bg-black/5 dark:hover:bg-white/10"
+                                style={{ color: theme.node.text, border: `1px solid ${theme.toolbar.border}` }}
+                                value={presetName}
+                                placeholder={t("canvas.storyboardPanel.params.presetNamePlaceholder")}
+                                onChange={(event) => setPresetName(event.target.value)}
+                            />
+                            <button
+                                type="button"
+                                className={flatButton}
+                                style={{ color: theme.toolbar.item, opacity: presetName.trim() ? 1 : 0.45 }}
+                                disabled={!presetName.trim()}
+                                onClick={() => {
+                                    void persistPresets(upsertScriptPreset(presets, presetName, scriptParams));
+                                    setPresetName("");
+                                }}
+                            >
+                                {t("canvas.storyboardPanel.params.savePreset")}
+                            </button>
+                        </div>
+                        {presetError ? (
+                            <p className="text-[11px] leading-relaxed" style={{ color: theme.error.strong }}>
+                                {presetError}
+                            </p>
+                        ) : null}
+                        {presets.length === 0 ? (
+                            <p className="text-[11px]" style={{ color: theme.node.muted }}>
+                                {t("canvas.storyboardPanel.params.noPresets")}
+                            </p>
+                        ) : (
+                            presets.map((preset) => (
+                                <div key={preset.id} className="flex items-center gap-1 text-xs" style={{ color: theme.node.text }}>
+                                    <span className="min-w-0 flex-1 truncate" title={`${preset.params.aspectRatio} · ${preset.params.shotDurationSec}s${preset.params.styleInstruction ? ` · ${preset.params.styleInstruction}` : ""}`}>
+                                        {preset.name}
+                                        <span className="ml-1.5 text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                                            {preset.params.aspectRatio} · {preset.params.shotDurationSec}s
+                                        </span>
+                                    </span>
+                                    <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={() => updateScriptParams(preset.params)}>
+                                        {t("canvas.storyboardPanel.params.applyPreset")}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={flatButton}
+                                        style={{ color: theme.toolbar.item }}
+                                        aria-label={t("canvas.storyboardPanel.params.deletePreset")}
+                                        title={t("canvas.storyboardPanel.params.deletePreset")}
+                                        onClick={() => void persistPresets(removeScriptPreset(presets, preset.id))}
+                                    >
+                                        <Trash2 className="size-3.5" />
+                                    </button>
+                                </div>
+                            ))
+                        )}
+                        <p className="text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
+                            {t("canvas.storyboardPanel.params.writingLimitNote")}
+                        </p>
+                    </div>
                 </div>
             </div>
             {draftModal}

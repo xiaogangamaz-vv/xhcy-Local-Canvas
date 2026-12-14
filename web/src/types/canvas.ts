@@ -2,6 +2,9 @@ import type { StoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import type { DirectorSelection } from "@/lib/canvas/director-presets";
 import type { ReferenceRole } from "@/lib/canvas/reference-roles";
 import type { DirectorSceneState } from "@/lib/canvas/director3d/scene";
+import type { ScriptParams } from "@/lib/canvas/script-entry";
+import type { TextRichFormat } from "@/lib/canvas/text-rich-format";
+import type { StoryboardGridState } from "@/lib/canvas/group-grid";
 
 export type Position = {
     x: number;
@@ -23,6 +26,7 @@ export enum CanvasNodeType {
     Group = "group",
     Character = "character",
     Director3d = "director3d",
+    Style = "style",
 }
 
 // Node types are open strings: built-ins use CanvasNodeType and plugins use "<pluginId>:<name>".
@@ -82,6 +86,9 @@ export type CanvasNodeMetadata = {
     count?: number;
     // 第二批：文本节点背景色板 id（text-node-appearance）与预装节点（便利贴等）颜色。
     textBackground?: string;
+    // 文本节点富文本标记层（v1，见 lib/canvas/text-rich-format）：content/prompt 永远纯文本，
+    // 格式单独存这里并以 baseHash 锁定对应文本；对不上或缺失即回落纯文本展示。
+    richText?: TextRichFormat;
     pluginColor?: string;
     textCount?: number;
     texts?: CanvasNodeText[];
@@ -112,8 +119,13 @@ export type CanvasNodeMetadata = {
     taskClientOperationId?: string;
     // Structured storyboard progress mirror on storyboard table nodes; see storyboard-mirror.ts.
     storyboard?: StoryboardMirror;
-    // 生成配置节点的导演风格勾选（结构化数据；生成定稿时才拼成提示词后缀，不写进提示词文本）。读出时经 sanitizeDirectorSelections 消毒。
+    // 分镜表节点的剧本参数（画幅/默认单镜时长/风格指令，version 1）；读出时经 sanitizeScriptParams 消毒，见 lib/canvas/script-entry。
+    scriptParams?: ScriptParams;
+    // 导演风格勾选（结构化数据；生成定稿时才拼成提示词后缀，不写进提示词文本）。配置节点与独立风格节点共用同一字段与数据结构；读出时经 sanitizeDirectorSelections 消毒。
     directorSelections?: DirectorSelection[];
+    // 自建配色（hex 色组）与调色分级预设 id：与导演勾选同路，定稿时拼后缀；读出经 style-palette 消毒。配置/风格节点共用。
+    stylePalette?: string[];
+    styleGrading?: string;
     // 生成配置节点的参考图角色标注与顺序（结构化数据，键为参考图来源节点 id；生成定稿时才按顺序重排参考图并拼角色清单，不写进提示词文本）。读出时经 reference-roles 消毒。
     referenceRoles?: Record<string, ReferenceRole>;
     referenceOrder?: string[];
@@ -138,6 +150,13 @@ export type CanvasNodeMetadata = {
     groupId?: string;
     // 分组节点自身的颜色（调色板色值，读出时经 sanitizeGroupColor 消毒）；成员节点不记。
     groupColor?: string;
+    // 组内成员顺序（第三批泳道 C）：整数越小越靠前，调序/整理布局/转宫格写实；
+    // 缺省的老成员按节点列表序兜底（见 group-grid orderedGroupMembers）。
+    groupOrder?: number;
+    // 分镜组/宫格状态（只记在分组节点上，读出时经 sanitizeStoryboardGrid 消毒）。
+    storyboardGrid?: StoryboardGridState;
+    // 宫格序号徽标（成员节点，1 起；序号隐藏或转回普通组时清除）。
+    gridBadge?: number;
     // 3D 导演台节点的场景状态（物体/机位/当前机位）；读出时经 sanitizeDirectorScene 消毒，见 lib/canvas/director3d/scene。
     directorScene?: DirectorSceneState;
     interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.

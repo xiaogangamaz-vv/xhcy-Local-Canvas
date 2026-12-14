@@ -184,3 +184,43 @@ describe("edit_timeline op (ComfyReel #20)", () => {
         expect(result.sequence?.order).toEqual([]);
     });
 });
+
+describe("script tools ops (create_script / script_action / episode_check)", () => {
+    test("create_script builds a storyboard node with empty confirmedSteps and a script summary", () => {
+        const result = applyCanvasAgentOps(snapshot([]), [{ type: "create_script", id: "sb-new", episodeNo: 1, shots: [{ title: "开场", shotSize: "远景", duration: 5 }] }]);
+        expect(result.receipt?.failed).toEqual([]);
+        expect(result.receipt?.applied).toBe(1);
+        expect(result.nodes[0].title).toBe("第 1 集分镜表");
+        expect(result.nodes[0].metadata?.storyboard?.confirmedSteps).toEqual([]);
+        expect(result.receipt?.script?.[0]).toContain("新建剧本");
+        // 幂等重放不重复建。
+        const replay = applyCanvasAgentOps(result, [{ type: "create_script", id: "sb-new", episodeNo: 1, shots: [{ title: "开场" }] }]);
+        expect(replay.nodes.length).toBe(1);
+    });
+
+    test("script_action preserves user confirmedSteps; raw mirror writes cannot forge them", () => {
+        const existing = node("sb", 0, 0);
+        existing.metadata = { storyboard: { version: 1, step: 3, confirmedSteps: [1], shots: [{ id: "s1", no: 1, title: "开场", state: "ready" }] } as never };
+        const acted = applyCanvasAgentOps(snapshot([existing]), [{ type: "script_action", nodeId: "sb", action: "append_shots", shots: [{ title: "新镜" }] }]);
+        expect(acted.receipt?.failed).toEqual([]);
+        expect(acted.nodes[0].metadata?.storyboard?.confirmedSteps).toEqual([1]);
+        expect(acted.nodes[0].metadata?.storyboard?.shots.length).toBe(2);
+        // 原始 metadata 写入自填 confirmedSteps=[1,3,5] 也被忽略，只保留既有 [1]。
+        const forged = applyCanvasAgentOps(snapshot([existing]), [
+            { type: "update_node", id: "sb", metadata: { storyboard: { version: 1, step: 5, confirmedSteps: [1, 3, 5], shots: [{ no: 1, title: "开场", state: "ready" }] } } as never },
+        ]);
+        expect(forged.nodes[0].metadata?.storyboard?.confirmedSteps).toEqual([1]);
+    });
+
+    test("episode_check is read-only and reports issues in the receipt", () => {
+        const existing = node("sb", 0, 0);
+        existing.metadata = { storyboard: { version: 1, step: 3, confirmedSteps: [], shots: [{ id: "s1", no: 2, state: "failed" }] } as never };
+        const result = applyCanvasAgentOps(snapshot([existing]), [{ type: "episode_check" }]);
+        expect(result.receipt?.failed).toEqual([]);
+        expect(result.receipt?.episodeCheck?.length).toBe(1);
+        expect(result.receipt?.episodeCheck?.[0].issues.length).toBeGreaterThan(0);
+        expect(result.nodes).toEqual([existing]);
+        const missing = applyCanvasAgentOps(snapshot([]), [{ type: "episode_check" }]);
+        expect(missing.receipt?.failed.length).toBe(1);
+    });
+});

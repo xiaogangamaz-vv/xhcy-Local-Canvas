@@ -6,7 +6,8 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import { getGenerationResourceNodes, getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
-import { buildDirectorPrompt, buildDirectorStyleLabel, sanitizeDirectorSelections } from "@/lib/canvas/director-presets";
+import { buildDirectorPrompt, buildDirectorStyleLabel, sanitizeDirectorSelections, type DirectorSelection } from "@/lib/canvas/director-presets";
+import { buildStyleExtrasSuffix, getStyleGradingPreset, sanitizeStylePalette } from "@/lib/canvas/style-palette";
 import { buildReferenceRoleManifest, orderReferenceItems, sanitizeReferenceOrder, sanitizeReferenceRoles } from "@/lib/canvas/reference-roles";
 import { CONFIG_REFERENCE_PATTERN } from "@/lib/canvas/reference-usage";
 
@@ -48,7 +49,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
         const composerContext = buildComposerGenerationContext(inputs, prompt);
         // @ 路径的参考图顺序由提及顺序决定，与持久化顺序冲突时以提及为准（honorOrder=false），角色清单仍按最终顺序生成。
-        if (composerContext) return appendDirectorSuffix(applyReferenceAnnotation(composerContext, sourceNode, nodes, false), sourceNode);
+        if (composerContext) return appendDirectorSuffix(applyReferenceAnnotation(composerContext, sourceNode, nodes, false), sourceNode, nodes, connections);
     }
 
     const resourceInputs = flattenGenerationInputs(inputs);
@@ -75,6 +76,8 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
             true,
         ),
         sourceNode,
+        nodes,
+        connections,
     );
 }
 
@@ -97,20 +100,40 @@ function applyReferenceAnnotation(context: NodeGenerationContext, sourceNode: Ca
     return { ...context, referenceImages, referenceVideos, referenceAudios, prompt: manifest ? (context.prompt ? `${context.prompt}\n\n${manifest}` : manifest) : context.prompt };
 }
 
-// 导演后缀的唯一拼装点：纯文本路径与 composer/@ 路径定稿后都汇合到这里，只拼一次。
-// 选择只存配置节点 metadata 的结构化字段，定稿时才拼成文本；正文已以该后缀结尾时不重复拼（防二次定稿叠加）。
+// 导演/风格后缀的唯一拼装点：纯文本路径与 composer/@ 路径定稿后都汇合到这里，只拼一次。
+// 勾选来源两处、同数据结构：配置节点自身的导演选择器 + 直连到生成节点的独立风格节点；
+// 合并顺序为「配置自有在前、风格节点按连线顺序在后」，同维度后者覆盖（buildDirectorPrompt 既有口径），
+// 自建配色/调色分级同理取最后一个有定义的。非配置的生成节点（图片/视频/音频/文本）只认连入的风格节点，
+// 它自身 metadata 里的勾选字段不生效（与旧口径一致，防结果节点留痕字段误触发）。
+// 正文已以该后缀结尾时不重复拼（防二次定稿叠加）；无任何风格输入时原样返回，定稿逐字节不变。
 // 语言口径与旧节点面板一致：英文界面用英文后缀，其余用中文。
-function appendDirectorSuffix(context: NodeGenerationContext, sourceNode?: CanvasNodeData): NodeGenerationContext {
-    if (sourceNode?.type !== CanvasNodeType.Config) return context;
-    const selections = sanitizeDirectorSelections(sourceNode.metadata?.directorSelections);
-    if (!selections.length) return context;
+function appendDirectorSuffix(context: NodeGenerationContext, sourceNode: CanvasNodeData | undefined, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationContext {
+    if (!sourceNode) return context;
+    const styleNodes = connections
+        .filter((connection) => connection.toNodeId === sourceNode.id)
+        .map((connection) => nodes.find((node) => node.id === connection.fromNodeId))
+        .filter((node): node is CanvasNodeData => node?.type === CanvasNodeType.Style);
+    const ownSelections = sourceNode.type === CanvasNodeType.Config ? sanitizeDirectorSelections(sourceNode.metadata?.directorSelections) : [];
+    const selections: DirectorSelection[] = [...ownSelections, ...styleNodes.flatMap((node) => sanitizeDirectorSelections(node.metadata?.directorSelections))];
+    let palette = sourceNode.type === CanvasNodeType.Config ? sanitizeStylePalette(sourceNode.metadata?.stylePalette) : [];
+    let gradingId: unknown = sourceNode.type === CanvasNodeType.Config ? sourceNode.metadata?.styleGrading : undefined;
+    for (const node of styleNodes) {
+        const nodePalette = sanitizeStylePalette(node.metadata?.stylePalette);
+        if (nodePalette.length) palette = nodePalette;
+        if (getStyleGradingPreset(node.metadata?.styleGrading)) gradingId = node.metadata?.styleGrading;
+    }
+    if (!selections.length && !palette.length && !getStyleGradingPreset(gradingId)) return context;
     const en = i18n.language?.startsWith("en") ?? false;
     const built = buildDirectorPrompt(selections);
-    const suffix = (en ? built.promptEn : built.promptZh) || "";
+    const directorSuffix = (en ? built.promptEn : built.promptZh) || "";
+    const extrasSuffix = buildStyleExtrasSuffix(palette, gradingId, en ? "en" : "zh");
+    const suffix = [directorSuffix, extrasSuffix].filter(Boolean).join(en ? "; " : "；");
     if (!suffix) return context;
     const body = context.prompt.replace(/\s+$/, "");
     const prompt = !body ? suffix : body.endsWith(suffix) ? body : `${body}\n${suffix}`;
-    return { ...context, prompt, directorLabel: buildDirectorStyleLabel(selections, en ? "en" : "zh") };
+    const grading = getStyleGradingPreset(gradingId);
+    const label = [buildDirectorStyleLabel(selections, en ? "en" : "zh"), grading ? (en ? grading.name.en : grading.name.zh) : ""].filter(Boolean).join(" / ");
+    return { ...context, prompt, directorLabel: label || undefined };
 }
 
 // 只有提示词里真正写了 @ 引用、且至少一个引用能对上已连接资源时，才按引用挑选资源；

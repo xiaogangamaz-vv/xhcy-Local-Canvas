@@ -473,7 +473,7 @@ export function validateToolCall(name: ToolName, input: Record<string, unknown>,
 }
 
 /** 会改动既有节点的 op 类型（locked 硬拒绝的判定范围）：改/删/移动对齐/在既有节点上执行生成。新建连线（connect_nodes）与插入新节点（insert_between）不改目标节点本身，不在内。 */
-const LOCKED_WRITE_OP_TYPES = new Set(["update_node", "delete_node", "run_generation", "align_nodes", "distribute_nodes"]);
+const LOCKED_WRITE_OP_TYPES = new Set(["update_node", "delete_node", "run_generation", "align_nodes", "distribute_nodes", "script_action"]);
 
 /** 找出 ops 里以 locked 节点为写改目标的节点清单（按出现顺序去重）；快照缺失或无命中返回空数组。 */
 export function findLockedTargets(ops: unknown, snapshot: CanvasSnapshot | null): CanvasNode[] {
@@ -493,7 +493,7 @@ export function findLockedTargets(ops: unknown, snapshot: CanvasSnapshot | null)
         const op = recordOf(raw);
         if (!LOCKED_WRITE_OP_TYPES.has(String(op.type))) continue;
         if (op.type === "update_node") check(op.id);
-        else if (op.type === "run_generation") check(op.nodeId);
+        else if (op.type === "run_generation" || op.type === "script_action") check(op.nodeId);
         else {
             check(op.id);
             if (Array.isArray(op.ids)) op.ids.forEach(check);

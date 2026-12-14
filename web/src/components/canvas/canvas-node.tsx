@@ -266,6 +266,8 @@ export const CanvasNode = React.memo(function CanvasNode({
             const target = event.target;
             if (!(target instanceof Node)) return;
             if (isEditingContent && textareaRef.current?.contains(target)) return;
+            // 文本格式工具栏是编辑面的一部分，点它不退出编辑（capture 监听先于工具栏自身处理）。
+            if (target instanceof Element && target.closest("[data-text-rich-toolbar]")) return;
 
             setIsEditingContent(false);
         };
@@ -633,6 +635,12 @@ export const CanvasNode = React.memo(function CanvasNode({
 
                 {/* 图片信息条（N5）：工具栏开关是显式偏好、打开时常显；未打开时缩放 ≥0.5 自动显示、低缩放自动收起。错误底条出现时让位，避免右下角重叠。 */}
                 {hasImageContent && !(data.metadata?.status === "error" && data.metadata?.errorDetails) && (showImageInfo || scale >= IMAGE_INFO_AUTO_SHOW_MIN_ZOOM) ? <ImageInfoBar node={data} /> : null}
+
+                {typeof data.metadata?.gridBadge === "number" ? (
+                    <span className="pointer-events-none absolute left-2 top-2 z-[55] grid size-6 place-items-center rounded-full text-[11px] font-semibold tabular-nums shadow-sm" style={{ background: theme.toolbar.panel, color: theme.node.text }} aria-hidden="true">
+                        {data.metadata.gridBadge}
+                    </span>
+                ) : null}
 
                 {data.metadata?.locked || data.metadata?.finalized ? (
                     <div className="pointer-events-none absolute right-2 top-2 z-[55] flex items-center gap-1">

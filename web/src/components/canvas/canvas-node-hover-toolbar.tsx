@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Camera, Copy, Download, Ellipsis, FolderPlus, Hash, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { Camera, Copy, Download, Ellipsis, FolderPlus, Grid2x2, Hash, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -56,6 +56,8 @@ type CanvasNodeHoverToolbarProps = {
     onGroupRun?: (node: CanvasNodeData) => void;
     onGroupZip?: (node: CanvasNodeData) => void;
     onGroupColor?: (node: CanvasNodeData, color: string | undefined) => void;
+    /** 分组工具面板（第三批泳道 C）：布局/宫格/批量/拼图/拼接/预设。 */
+    onGroupTools?: (node: CanvasNodeData) => void;
     /** 拆音轨/去音轨（第二批泳道C）：未接线时视频工具栏不渲染这两项的宿主动作，整条走旧工具集。 */
     onSplitAudio?: (node: CanvasNodeData) => void;
     onMuteVideo?: (node: CanvasNodeData) => void;
@@ -110,6 +112,7 @@ export function CanvasNodeHoverToolbar({
     onGroupRun,
     onGroupZip,
     onGroupColor,
+    onGroupTools,
     onSplitAudio,
     onMuteVideo,
     extraTools = [],
@@ -240,6 +243,7 @@ export function CanvasNodeHoverToolbar({
         { id: "info", title: t("canvas.nodeToolbar.infoTitle"), label: t("canvas.nodeToolbar.info"), icon: <Info className="size-4" />, onClick: () => onInfo(node) },
         ...(node.type === CanvasNodeType.Group && onGroupRun ? [{ id: "groupRun", title: t("canvas.nodeToolbar.groupRunTitle"), label: t("canvas.nodeToolbar.groupRun"), icon: <Layers className="size-4" />, onClick: () => onGroupRun(node) }] : []),
         ...(node.type === CanvasNodeType.Group && onGroupZip ? [{ id: "groupZip", title: t("canvas.nodeToolbar.groupZipTitle"), label: t("canvas.nodeToolbar.groupZip"), icon: <Download className="size-4" />, onClick: () => onGroupZip(node) }] : []),
+        ...(node.type === CanvasNodeType.Group && onGroupTools ? [{ id: "groupTools", title: t("canvas.nodeToolbar.groupToolsTitle"), label: t("canvas.nodeToolbar.groupTools"), icon: <Grid2x2 className="size-4" />, onClick: () => onGroupTools(node) }] : []),
         ...(node.type === CanvasNodeType.Group && onUngroup ? [{ id: "ungroup", title: t("canvas.nodeToolbar.ungroupTitle"), label: t("canvas.nodeToolbar.ungroup"), icon: <Ungroup className="size-4" />, onClick: () => onUngroup(node) }] : []),
         { id: "delete", title: t("canvas.nodeToolbar.removeTitle"), label: t("common.delete"), icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
     ];

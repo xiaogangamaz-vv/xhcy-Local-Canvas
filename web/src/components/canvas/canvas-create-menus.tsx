@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { History as HistoryIcon, ImageIcon, List, Music2, Search, Settings2, User, Video, X } from "lucide-react";
+import { History as HistoryIcon, ImageIcon, List, Music2, Palette, Search, Settings2, User, Video, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -47,13 +47,13 @@ export function ConnectionCreateMenu({
 }: {
     pending: PendingConnectionCreate;
     scale?: number;
-    onCreate: (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio | CanvasNodeType.Character) => void;
+    onCreate: (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio | CanvasNodeType.Character | CanvasNodeType.Style) => void;
     onClose: () => void;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const [query, setQuery] = useState("");
-    const options: Array<{ type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio | CanvasNodeType.Character; icon: React.ReactNode; title: string; description?: string; keywords: string }> =
+    const options: Array<{ type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio | CanvasNodeType.Character | CanvasNodeType.Style; icon: React.ReactNode; title: string; description?: string; keywords: string }> =
         [
             { type: CanvasNodeType.Text, icon: <List className="size-4" />, title: t("canvas.createMenu.text"), description: t("canvas.createMenu.textDescription"), keywords: "text wenben" },
             { type: CanvasNodeType.Image, icon: <ImageIcon className="size-4" />, title: t("canvas.createMenu.image"), description: undefined, keywords: "image tupian" },
@@ -61,6 +61,7 @@ export function ConnectionCreateMenu({
             { type: CanvasNodeType.Audio, icon: <Music2 className="size-4" />, title: t("canvas.createMenu.audio"), description: undefined, keywords: "audio yinpin" },
             { type: CanvasNodeType.Config, icon: <Settings2 className="size-4" />, title: t("canvas.createMenu.config"), description: t("canvas.createMenu.configDescription"), keywords: "config peizhi" },
             { type: CanvasNodeType.Character, icon: <User className="size-4" />, title: t("canvas.nodeTypes.character"), description: undefined, keywords: "character juese" },
+            { type: CanvasNodeType.Style, icon: <Palette className="size-4" />, title: t("canvas.nodeTypes.style"), description: t("canvas.createMenu.styleDescription"), keywords: "style fengge daoyan peise" },
         ];
     const visible = filterCreateMenuItems(options, query);
     return (

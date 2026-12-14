@@ -32,6 +32,11 @@ type CanvasConfigComposerProps = {
     /** 配置节点的导演风格勾选（原始 metadata 值，组件内消毒后展示）；与 onDirectorSelectionsChange 成对传入才渲染选择器区块。 */
     directorSelections?: DirectorSelection[];
     onDirectorSelectionsChange?: (selections: DirectorSelection[]) => void;
+    /** 配置节点的自建配色/调色分级（与导演勾选同路拼后缀）；回调成对传入才渲染配色编辑区。 */
+    stylePalette?: string[];
+    styleGrading?: string;
+    onStylePaletteChange?: (palette: string[]) => void;
+    onStyleGradingChange?: (gradingId: string | undefined) => void;
     /** 配置节点的参考图角色标注与顺序（原始 metadata 值，组件内消毒后传给参考条）；两个回调成对传入才启用参考条上的标注编辑。 */
     referenceRoles?: Record<string, ReferenceRole>;
     referenceOrder?: string[];
@@ -54,7 +59,7 @@ type MentionState = {
 // @ 引用正则的唯一定义在 lib/canvas/reference-usage（生成侧与未用判定共用同一份），这里只转发保持旧入口。
 export { CONFIG_REFERENCE_PATTERN };
 
-export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, directorSelections, onDirectorSelectionsChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange, mode, onFocusNode }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, directorSelections, onDirectorSelectionsChange, stylePalette, styleGrading, onStylePaletteChange, onStyleGradingChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange, mode, onFocusNode }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
@@ -299,7 +304,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                     document.addEventListener("pointercancel", stop, { signal: controller.signal });
                 }}
             />
-            {onDirectorSelectionsChange ? <DirectorPicker selections={cleanDirectorSelections} onSelectionsChange={onDirectorSelectionsChange} /> : null}
+            {onDirectorSelectionsChange ? <DirectorPicker selections={cleanDirectorSelections} onSelectionsChange={onDirectorSelectionsChange} palette={stylePalette} gradingId={styleGrading} onPaletteChange={onStylePaletteChange} onGradingChange={onStyleGradingChange} /> : null}
             {imagePreview ? <Image src={imagePreview} alt={t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>
     );

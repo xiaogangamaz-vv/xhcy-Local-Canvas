@@ -36,6 +36,8 @@ const NODES = [
     node("cfg", CanvasNodeType.Config),
     node("cfg2", CanvasNodeType.Config),
     node("grp", CanvasNodeType.Group),
+    node("sty", CanvasNodeType.Style),
+    node("sty2", CanvasNodeType.Style),
     node("a", CanvasNodeType.Text),
     node("b", CanvasNodeType.Text),
     node("c", CanvasNodeType.Text),
@@ -66,10 +68,19 @@ const CASES: AdmissionCase[] = [
     { name: "成环被拒", from: "c", to: "a", existing: [conn("a", "b"), conn("b", "c")], ok: false, reason: "cycle" },
     { name: "视频连入图片被拒（生图不消费视频参考）", from: "vid", to: "img", ok: false, reason: "kind_not_accepted" },
     { name: "音频连入文本被拒（文本模式不内联音频）", from: "aud", to: "txt", ok: false, reason: "kind_not_accepted" },
+    { name: "视频连入文本被拒（写作模型无视频附件能力，明示替代路径）", from: "vid", to: "txt", ok: false, reason: "kind_not_accepted" },
     { name: "图片连入音频被拒（生音频只收提示词）", from: "img", to: "aud", ok: false, reason: "kind_not_accepted" },
     { name: "视频连入音频被拒", from: "vid", to: "aud", ok: false, reason: "kind_not_accepted" },
     { name: "图片连入角色被拒（角色不消费连线输入）", from: "img", to: "chr", ok: false, reason: "kind_not_accepted" },
     { name: "端点不存在被拒", from: "img", to: "ghost", ok: false, reason: "node_not_found" },
+    { name: "风格连入配置（合法）", from: "sty", to: "cfg", ok: true },
+    { name: "风格连入图片（合法，任意生成节点）", from: "sty", to: "img", ok: true },
+    { name: "风格连入视频（合法）", from: "sty", to: "vid", ok: true },
+    { name: "风格连入音频（合法）", from: "sty", to: "aud", ok: true },
+    { name: "风格连入文本（合法）", from: "sty", to: "txt", ok: true },
+    { name: "风格连入角色被拒（角色不消费风格）", from: "sty", to: "chr", ok: false, reason: "kind_not_accepted" },
+    { name: "风格连入分组被拒", from: "sty", to: "grp", ok: false, reason: "target_group" },
+    { name: "风格连入风格被拒（只输出不输入）", from: "sty", to: "sty2", ok: false, reason: "kind_not_accepted" },
 ];
 
 describe("connection admission reconciliation (manual vs ops)", () => {
@@ -91,6 +102,17 @@ describe("connection admission reconciliation (manual vs ops)", () => {
             }
         });
     }
+
+    test("视频连入文本的拒绝文案明示能力边界与替代路径（拉片/截帧），不冒充已支持", () => {
+        const validation = validateConnection("vid", "txt", NODES, []);
+        expect(validation.ok).toBe(false);
+        if (!validation.ok) {
+            expect(validation.message).toContain("没有已声明的视频附件能力");
+            expect(validation.message).toContain("拉片拆解");
+            expect(validation.message).toContain("图≤9");
+            expect(validation.detail).toBe("video_writing");
+        }
+    });
 
     test("视频连入视频节点（不同节点）合法", () => {
         const nodes = [...NODES, node("vid2", CanvasNodeType.Video)];
@@ -121,6 +143,23 @@ describe("validateConnection rules", () => {
         if (!cycleResult.ok) expect(cycleResult.reason).toBe("cycle");
         // a→c 只是抄近路，c 到不了 a，不成环。
         expect(validateConnection("a", "c", NODES, chain).ok).toBe(true);
+    });
+
+    test("style node accepts no incoming connections; drags onto it resolve style-first", () => {
+        const incoming = validateConnection("img", "sty", NODES, []);
+        expect(incoming.ok).toBe(false);
+        if (!incoming.ok) {
+            expect(incoming.reason).toBe("kind_not_accepted");
+            expect(incoming.message).toContain("风格节点只输出风格");
+            expect(incoming.detail).toBe("style_input");
+            const styleToCharacter = validateConnection("sty", "chr", NODES, []);
+            expect(styleToCharacter.ok).toBe(false);
+            if (!styleToCharacter.ok) expect(styleToCharacter.detail).toBe("style_target");
+        }
+        // 手动拖线落到风格节点：定向为风格→对方，与配置节点落点规则同理。
+        expect(resolveConnectionPair("img", "sty", NODES, "target")).toEqual({ fromNodeId: "sty", toNodeId: "img" });
+        expect(resolveConnectionPair("sty", "img", NODES, "source")).toEqual({ fromNodeId: "sty", toNodeId: "img" });
+        expect(normalizeConnection("cfg", "sty", NODES, "target")).toEqual({ fromNodeId: "sty", toNodeId: "cfg" });
     });
 
     test("kind acceptance matrix spot checks", () => {

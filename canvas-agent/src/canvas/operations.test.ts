@@ -117,3 +117,25 @@ test("edit_timeline tool translates into a single edit_timeline op; op and tool 
     assert.equal(toolInputSchemas.canvas_edit_timeline.safeParse({ tracks: { s1: 99 } }).success, false);
     assert.equal(toolInputSchemas.canvas_edit_timeline.safeParse({ durationsSec: { s1: null } }).success, true);
 });
+
+test("script tools translate into create_script / script_action / episode_check ops with shared schemas", () => {
+    for (const name of ["canvas_create_script", "canvas_script_action", "canvas_episode_check"] as const) assert.ok(toolNames.includes(name));
+    const created = opsOf("canvas_create_script", { episodeNo: 1, shots: [{ title: "开场", shotSize: "远景", duration: 5 }] });
+    assert.equal(created.length, 1);
+    assert.equal(created[0].type, "create_script");
+    assert.equal(typeof created[0].id, "string");
+    // 同入参重放派生同 id（幂等建剧本）。
+    const replay = opsOf("canvas_create_script", { episodeNo: 1, shots: [{ title: "开场", shotSize: "远景", duration: 5 }] });
+    assert.equal(replay[0].id, created[0].id);
+    const acted = opsOf("canvas_script_action", { nodeId: "sb1", action: "append_shots", shots: [{ title: "新镜" }] });
+    assert.deepEqual(acted, [{ type: "script_action", nodeId: "sb1", action: "append_shots", shots: [{ title: "新镜" }], shotId: undefined, shotNo: undefined, patch: undefined, step: undefined }]);
+    const checked = opsOf("canvas_episode_check", {});
+    assert.deepEqual(checked, [{ type: "episode_check", nodeId: undefined }]);
+    // schema 口径：确认位不在入参形状里、动作枚举与上限受控。
+    assert.equal(toolInputSchemas.canvas_script_action.safeParse({ nodeId: "sb1", action: "confirm" }).success, false);
+    assert.equal(toolInputSchemas.canvas_script_action.safeParse({ nodeId: "sb1", action: "set_step", step: 9 }).success, false);
+    assert.equal(toolInputSchemas.canvas_create_script.safeParse({ shots: Array.from({ length: 201 }, () => ({})) }).success, false);
+    assert.equal(canvasOpSchema.safeParse({ type: "create_script", episodeNo: 1, shots: [{ title: "开场" }] }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "episode_check" }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "script_action", nodeId: "sb1", action: "remove_shots", shotNo: 2 }).success, true);
+});

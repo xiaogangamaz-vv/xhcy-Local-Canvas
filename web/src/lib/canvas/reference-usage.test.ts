@@ -15,8 +15,8 @@ describe("evaluateReferenceUsage · 模式×类型矩阵", () => {
         expect(evaluateReferenceUsage(all, { mode: "image" })).toEqual([{ used: true }, { used: false, reason: "mode" }, { used: false, reason: "mode" }, { used: true }]);
     });
 
-    test("text 模式只内联图片+文本，视频/音频 unusedMode", () => {
-        expect(evaluateReferenceUsage(all, { mode: "text" })).toEqual([{ used: true }, { used: false, reason: "mode" }, { used: false, reason: "mode" }, { used: true }]);
+    test("text 模式只内联图片+文本；视频标 videoWriting（写作模型无视频附件能力），音频 unusedMode", () => {
+        expect(evaluateReferenceUsage(all, { mode: "text" })).toEqual([{ used: true }, { used: false, reason: "videoWriting" }, { used: false, reason: "mode" }, { used: true }]);
     });
 
     test("audio 模式丢全部媒体，只消费文本", () => {

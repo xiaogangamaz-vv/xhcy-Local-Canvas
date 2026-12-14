@@ -8,6 +8,8 @@ import type { SubjectKind, SubjectLockImage, SubjectProfile } from "@/lib/canvas
 import { applyTimelineEdit, type SequenceEdits, type TimelineEditInput } from "@/lib/canvas/sequence-model";
 import { readNodeStoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import { postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/canvas/storyboard-postprocess";
+import { applyScriptAction, buildCreateScript, checkEpisode, type CreateScriptInput, type EpisodeCheckReport, type ScriptActionInput } from "@/lib/canvas/script-tools";
+import { findStoryboardMirrorNodes } from "@/lib/canvas/storyboard-mirror";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type ViewportTransform } from "@/types/canvas";
 
 export type CanvasAgentOp =
@@ -29,9 +31,15 @@ export type CanvasAgentOp =
     /** 文档删除（M4）：同 docs_write，连同整棵子树删除。 */
     | { type: "docs_delete"; docId: string }
     /** 时间线编辑（ComfyReel #20 edit_timeline）：改顺序/时长/停用/转场/轨道，校验与应用走 sequence-model 的 applyTimelineEdit，整单成败。 */
-    | ({ type: "edit_timeline" } & TimelineEditInput);
+    | ({ type: "edit_timeline" } & TimelineEditInput)
+    /** 剧本专用工具（create_script）：建带分镜镜像的剧本节点，组装走 script-tools，确认位恒空。 */
+    | ({ type: "create_script"; id?: string; position?: { x: number; y: number }; x?: number; y?: number } & CreateScriptInput)
+    /** 剧本专用工具（script_action）：追加/替换/改镜/删镜/移 Step，确认位强制保留既有值。 */
+    | ({ type: "script_action"; nodeId: string } & ScriptActionInput)
+    /** 分集检查（episode_check）：只读体检分镜镜像，报告进回执，不改状态。nodeId 缺省查全部剧本节点。 */
+    | { type: "episode_check"; nodeId?: string };
 
-const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save", "docs_write", "docs_delete", "edit_timeline"]);
+const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save", "docs_write", "docs_delete", "edit_timeline", "create_script", "script_action", "episode_check"]);
 
 /** 把数字字符串宽容地转成数字（模型偶尔会把坐标写成字符串）；转不了就原样返回，交给主流程按失败处理。 */
 function coerceNumber(value: unknown): unknown {
@@ -95,6 +103,10 @@ export type CanvasAgentOpReceipt = {
     docs?: Array<{ id: string; title: string; action: "created" | "updated" | "deleted" }>;
     /** edit_timeline 的应用摘要（逐项中文说明，Agent 据此向用户汇报改了什么）。 */
     timeline?: string[];
+    /** create_script / script_action 的应用摘要。 */
+    script?: string[];
+    /** episode_check 的分集检查报告（只读）。 */
+    episodeCheck?: EpisodeCheckReport[];
 };
 
 export function summarizeCanvasAgentOps(ops?: CanvasAgentOp[]) {
@@ -123,7 +135,9 @@ function postprocessStoryboardMetadata(currentNode: CanvasNodeData | undefined, 
         const { mirror } = postprocessStoryboardMirror(prev, {
             version: 1,
             step: candidate.step,
-            confirmedSteps: candidate.confirmedSteps as number[],
+            // 确认位仅用户：Agent 草稿自填的 confirmedSteps 一律忽略，保留既有镜像的（新建为 []），
+            // 与 script-tools 专用工具同口径，不给原始 metadata 写入留旁路。
+            confirmedSteps: prev?.confirmedSteps ?? [],
             shots: candidate.shots as StoryboardShotDraft[],
         });
         return { ...metadata, storyboard: mirror };
@@ -170,6 +184,82 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             sequence = result.edits;
             receipt.applied += 1;
             receipt.timeline = [...(receipt.timeline || []), ...result.summary];
+            return;
+        }
+        if (op.type === "create_script") {
+            // 幂等：确定性 id 已存在时返回既有节点，不重复建（与 add_node 同口径）。
+            if (op.id) {
+                const existing = nodes.find((node) => node.id === op.id);
+                if (existing) {
+                    selectedNodeIds = [existing.id];
+                    receipt.applied += 1;
+                    receipt.createdNodes.push({ id: existing.id, type: existing.type, title: existing.title, x: existing.position.x, y: existing.position.y, width: existing.width, height: existing.height });
+                    receipt.script = [...(receipt.script || []), `剧本节点已存在，未重复创建：${existing.title}`];
+                    return;
+                }
+            }
+            const built = buildCreateScript(op);
+            if ("errors" in built) {
+                for (const error of built.errors) fail(index, op.type, error);
+                return;
+            }
+            const spec = getNodeSpec(CanvasNodeType.Text);
+            const node: CanvasNodeData = {
+                id: op.id || `script-${Date.now()}-${index}`,
+                type: CanvasNodeType.Text,
+                title: built.title,
+                position: op.position || { x: op.x ?? index * 36, y: op.y ?? index * 36 },
+                width: spec.width,
+                height: spec.height,
+                metadata: { content: built.content, status: "success", fontSize: 14, storyboard: built.mirror },
+            };
+            nodes = [...nodes, node];
+            selectedNodeIds = [node.id];
+            receipt.applied += 1;
+            receipt.createdNodes.push({ id: node.id, type: node.type, title: node.title, x: node.position.x, y: node.position.y, width: node.width, height: node.height });
+            receipt.script = [...(receipt.script || []), ...built.summary];
+            return;
+        }
+        if (op.type === "script_action") {
+            const target = nodes.find((node) => node.id === op.nodeId);
+            if (!target) {
+                fail(index, op.type, `节点不存在：${op.nodeId}`);
+                return;
+            }
+            if (lockedNode(op.nodeId)) {
+                fail(index, op.type, `节点已锁定，无法修改：${op.nodeId}`);
+                return;
+            }
+            const mirror = readNodeStoryboardMirror(target);
+            if (!mirror) {
+                fail(index, op.type, `节点没有有效的分镜镜像，先用 create_script 建剧本：${op.nodeId}`);
+                return;
+            }
+            const result = applyScriptAction(mirror, op);
+            if ("errors" in result) {
+                for (const error of result.errors) fail(index, op.type, error);
+                return;
+            }
+            nodes = nodes.map((node) => (node.id === op.nodeId ? { ...node, metadata: { ...node.metadata, storyboard: result.mirror } } : node));
+            receipt.applied += 1;
+            receipt.updatedNodeIds.push(op.nodeId);
+            receipt.script = [...(receipt.script || []), ...result.summary];
+            return;
+        }
+        if (op.type === "episode_check") {
+            const targets = op.nodeId ? nodes.filter((node) => node.id === op.nodeId) : nodes;
+            if (op.nodeId && !targets.length) {
+                fail(index, op.type, `节点不存在：${op.nodeId}`);
+                return;
+            }
+            const found = findStoryboardMirrorNodes(targets);
+            if (!found.length) {
+                fail(index, op.type, op.nodeId ? `节点没有有效的分镜镜像：${op.nodeId}` : "画布上没有带分镜镜像的剧本节点");
+                return;
+            }
+            const nodeIds = new Set(nodes.map((node) => node.id));
+            receipt.episodeCheck = [...(receipt.episodeCheck || []), ...found.map(({ node, mirror }) => checkEpisode(node.id, node.title, mirror, (id) => nodeIds.has(id)))];
+            receipt.applied += 1;
             return;
         }
         if (op.type === "add_node") {

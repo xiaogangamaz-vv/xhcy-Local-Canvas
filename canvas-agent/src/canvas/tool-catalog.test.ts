@@ -5,8 +5,8 @@ import { GENERATION_TOOL_NAMES } from "../agent/cost-ledger.js";
 import { toolNames } from "./schemas.js";
 import { EXTERNAL_GENERATION_REFUSAL, externalGenerationRefusal, isGenerationTool, toolCatalog, toolsForIntent, toolsForProfile, type ToolEffect, type ToolGroup } from "./tool-catalog.js";
 
-test("tool catalog covers exactly the 45 schema tools", () => {
-    assert.equal(toolNames.length, 45);
+test("tool catalog covers exactly the 48 schema tools", () => {
+    assert.equal(toolNames.length, 48);
     assert.deepEqual(new Set(Object.keys(toolCatalog)), new Set(toolNames));
 });
 
@@ -17,10 +17,10 @@ test("only the attachment registry, site navigation, ask_user and run_subagents 
 
 test("toolsForProfile hides internal tools from the external profile only", () => {
     const internal = toolsForProfile("internal");
-    assert.equal(internal.length, 45);
+    assert.equal(internal.length, 48);
     assert.deepEqual(new Set(internal), new Set(toolNames));
     const external = toolsForProfile("external");
-    assert.equal(external.length, 41);
+    assert.equal(external.length, 44);
     assert.ok(!external.includes("canvas_create_attachment_nodes"));
     assert.ok(!external.includes("site_navigate"));
     assert.ok(!external.includes("ask_user"));

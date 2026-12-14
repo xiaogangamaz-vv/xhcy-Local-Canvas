@@ -21,7 +21,7 @@ export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
 export type ReferenceUsageKind = "image" | "video" | "audio" | "text";
 
-export type ReferenceUnusedReason = "mode" | "mention" | "empty" | "duplicate" | "previous";
+export type ReferenceUnusedReason = "mode" | "mention" | "empty" | "duplicate" | "previous" | "videoWriting";
 
 export type ReferenceUsageEntry = {
     id: string;
@@ -76,7 +76,12 @@ export function evaluateReferenceUsage(entries: readonly ReferenceUsageEntry[], 
         if (!entry.hasContent) return { used: false, reason: "empty" };
         if (duplicate) return { used: false, reason: "duplicate" };
         if (mentionActive && !(entry.mentionIds ?? [entry.id]).some((id) => mentioned.has(id))) return { used: false, reason: "mention" };
-        if (modeKinds && !modeKinds.includes(entry.kind)) return { used: false, reason: "mode" };
+        if (modeKinds && !modeKinds.includes(entry.kind)) {
+            // 文本（写作）模式下的视频参考单独标因：写作模型无已声明的视频附件能力，
+            // 与一般模式不匹配区分，UI 文案明示替代路径（拉片/截帧），不冒充已支持。
+            if (options.mode === "text" && entry.kind === "video") return { used: false, reason: "videoWriting" };
+            return { used: false, reason: "mode" };
+        }
         return { used: true };
     });
 }

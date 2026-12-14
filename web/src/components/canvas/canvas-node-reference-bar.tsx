@@ -43,6 +43,7 @@ const UNUSED_REASON_KEYS: Record<ReferenceUnusedReason, string> = {
     empty: "canvas.references.unusedEmpty",
     duplicate: "canvas.references.unusedDuplicate",
     previous: "canvas.references.unusedPrevious",
+    videoWriting: "canvas.references.unusedVideoWriting",
 };
 
 export function CanvasNodeReferenceBar({ nodeId, nodes, connections = [], connectedNodes, onDisconnect, onStartSelection, annotation, mode, mentionText, onFocusNode }: { nodeId: string; nodes: CanvasNodeData[]; connections?: CanvasConnection[]; connectedNodes: CanvasNodeData[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void; annotation?: CanvasReferenceAnnotation; mode?: CanvasGenerationMode; mentionText?: string; onFocusNode?: (nodeId: string) => void }) {

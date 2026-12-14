@@ -6,9 +6,8 @@ import { buildDirectorPrompt, buildDirectorStyleLabel, DIRECTOR_DIMENSIONS, DIRE
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
 describe("DIRECTOR_PRESETS catalog", () => {
-    test("has 6-8 presets with unique ids", () => {
-        expect(DIRECTOR_PRESETS.length).toBeGreaterThanOrEqual(6);
-        expect(DIRECTOR_PRESETS.length).toBeLessThanOrEqual(8);
+    test("has 20+ named presets with unique ids (8 directors + named styles)", () => {
+        expect(DIRECTOR_PRESETS.length).toBeGreaterThanOrEqual(20);
         expect(new Set(DIRECTOR_PRESETS.map((preset) => preset.id)).size).toBe(DIRECTOR_PRESETS.length);
     });
 
@@ -22,7 +21,10 @@ describe("DIRECTOR_PRESETS catalog", () => {
                 expect(preset.dimensions[dimension].zh).toBeTruthy();
                 expect(preset.dimensions[dimension].en).toBeTruthy();
             }
-            expect(preset.suggestions.aspectRatio).toMatch(/^\d+(\.\d+)?\s*:\s*1$/);
+            expect(preset.suggestions.aspectRatio).toMatch(/^\d+(\.\d+)?\s*:\s*\d+(\.\d+)?$/);
+            expect(preset.preview.frame).toBeTruthy();
+            expect(preset.preview.rhythm).toBeTruthy();
+            expect(preset.preview.gearBadge).toBeTruthy();
         }
     });
 
@@ -97,7 +99,7 @@ describe("sanitizeDirectorSelections", () => {
     });
 
     test("valid selections survive with dimensions deduped and ordered", () => {
-        expect(sanitizeDirectorSelections([{ presetId: "wong-kar-wai", dimensions: ["rhythm", "palette", "palette"] }])).toEqual([{ presetId: "wong-kar-wai", dimensions: ["palette", "rhythm"] }]);
+        expect(sanitizeDirectorSelections([{ presetId: "wong-kar-wai", dimensions: ["gear", "rhythm", "palette", "palette", "style"] }])).toEqual([{ presetId: "wong-kar-wai", dimensions: ["style", "palette", "rhythm", "gear"] }]);
     });
 
     test("unknown presets, invalid dimensions and malformed entries are dropped", () => {

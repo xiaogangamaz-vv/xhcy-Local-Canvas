@@ -134,3 +134,49 @@ describe("getConfigResourceInputNodes", () => {
         expect(getConfigResourceInputNodes("cfg-1", [configNode("x")], [])).toEqual([]);
     });
 });
+
+describe("buildNodeGenerationContext · 独立风格节点", () => {
+    const styleNode = (id: string, metadata: Record<string, unknown>) => node({ id, type: CanvasNodeType.Style, metadata: metadata as never });
+    const noir = [{ presetId: "film-noir", dimensions: ["style", "lighting"] }];
+
+    test("风格连入图片节点：后缀拼到图片生成定稿，风格节点不算参考图/文本", () => {
+        const style = styleNode("sty-1", { directorSelections: noir });
+        const context = buildNodeGenerationContext("img-1", [imageNode, style], [{ id: "s1", fromNodeId: "sty-1", toNodeId: "img-1" }], "雨夜街道");
+        expect(context.prompt).toContain("雨夜街道");
+        expect(context.prompt).toContain("黑白犯罪片的宿命氛围");
+        expect(context.directorLabel).toContain("黑色电影");
+        expect(context.imageCount).toBe(0);
+        expect(context.textCount).toBe(0);
+    });
+
+    test("风格连入配置：与配置自有勾选合并，同维度风格节点后选覆盖", () => {
+        const config = node({ id: "cfg-1", type: CanvasNodeType.Config, metadata: { composerContent: "主图", prompt: "主图", directorSelections: [{ presetId: "wes-anderson", dimensions: ["palette", "composition"] }] } });
+        const style = styleNode("sty-1", { directorSelections: [{ presetId: "cyberpunk", dimensions: ["palette"] }] });
+        const context = buildNodeGenerationContext("cfg-1", [config, style], [{ id: "s1", fromNodeId: "sty-1", toNodeId: "cfg-1" }], "主图");
+        expect(context.prompt).toContain("霓虹色板");
+        expect(context.prompt).not.toContain("粉彩色板");
+        expect(context.prompt).toContain("绝对居中对称构图");
+    });
+
+    test("自建配色与调色分级随风格节点拼后缀，标签含调色名", () => {
+        const style = styleNode("sty-1", { directorSelections: [], stylePalette: ["#FF0000", "#00ff00"], styleGrading: "teal-orange" });
+        const context = buildNodeGenerationContext("img-1", [imageNode, style], [{ id: "s1", fromNodeId: "sty-1", toNodeId: "img-1" }], "产品图");
+        expect(context.prompt).toContain("#ff0000");
+        expect(context.prompt).toContain("青橙大片调");
+        expect(context.directorLabel).toContain("青橙大片");
+    });
+
+    test("空风格节点连入不改变定稿（逐字节一致）", () => {
+        const style = styleNode("sty-1", { directorSelections: [] });
+        const context = buildNodeGenerationContext("img-1", [imageNode, style], [{ id: "s1", fromNodeId: "sty-1", toNodeId: "img-1" }], "产品图");
+        expect(context.prompt).toBe("产品图");
+        expect(context.directorLabel).toBeUndefined();
+    });
+
+    test("配置自有配色/调色在无风格节点时同样生效", () => {
+        const config = node({ id: "cfg-1", type: CanvasNodeType.Config, metadata: { composerContent: "主图", prompt: "主图", stylePalette: ["#123456"], styleGrading: "cold-steel" } });
+        const context = buildNodeGenerationContext("cfg-1", [config], [], "主图");
+        expect(context.prompt).toContain("#123456");
+        expect(context.prompt).toContain("冷钢蓝调");
+    });
+});

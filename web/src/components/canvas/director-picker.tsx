@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, Clapperboard, X } from "lucide-react";
+import { ChevronDown, Clapperboard, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -12,12 +12,22 @@ import {
     type DirectorSelection,
 } from "@/lib/canvas/director-presets";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { StylePaletteEditor } from "./style-palette-editor";
+import { StylePreview } from "./style-preview";
 
 type DirectorPickerProps = {
-    /** 当前勾选（受控，来自生成配置节点的 metadata）。 */
+    /** 当前勾选（受控，来自配置节点或风格节点的 metadata，两处同数据结构）。 */
     selections: DirectorSelection[];
-    /** 勾选变化时回调：挂载方即时写回配置节点 metadata。 */
+    /** 勾选变化时回调：挂载方即时写回节点 metadata。 */
     onSelectionsChange: (selections: DirectorSelection[]) => void;
+    /** 默认折叠（配置节点内嵌）；风格节点面上默认展开。 */
+    defaultCollapsed?: boolean;
+    /** 自建配色/调色分级（与勾选同路拼后缀）；不传则不渲染配色编辑区。 */
+    palette?: string[];
+    gradingId?: string;
+    onPaletteChange?: (palette: string[]) => void;
+    onGradingChange?: (gradingId: string | undefined) => void;
+    upstreamImageUrl?: string;
 };
 
 /**
@@ -25,10 +35,11 @@ type DirectorPickerProps = {
  * 预设目录按维度（色板/构图/机位/光影/节奏）勾选与混搭，同维度后选覆盖先选（覆盖关系在预览区明示）；
  * 勾选只存结构化数据，生成定稿时才拼成提示词后缀。画幅只作为建议展示，本组件不改任何生成参数。
  */
-export function DirectorPicker({ selections, onSelectionsChange }: DirectorPickerProps) {
+export function DirectorPicker({ selections, onSelectionsChange, defaultCollapsed = true, palette, gradingId, onPaletteChange, onGradingChange, upstreamImageUrl }: DirectorPickerProps) {
     const { t, i18n } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [collapsed, setCollapsed] = useState(true);
+    const [collapsed, setCollapsed] = useState(defaultCollapsed);
+    const [query, setQuery] = useState("");
 
     const zh = i18n.language?.startsWith("zh") ?? true;
     const result = useMemo(() => buildDirectorPrompt(selections), [selections]);
@@ -71,9 +82,24 @@ export function DirectorPicker({ selections, onSelectionsChange }: DirectorPicke
             </button>
 
             {collapsed ? null : (
-                <div className="thin-scrollbar mt-1 max-h-80 overflow-y-auto pr-0.5">
+                <div className="thin-scrollbar mt-1 max-h-[28rem] overflow-y-auto pr-0.5">
+                    <label className="mt-1 flex items-center gap-1.5 rounded-md border px-1.5 py-1" style={{ borderColor: theme.node.stroke }}>
+                        <Search className="size-3.5 shrink-0" style={{ color: theme.node.muted }} />
+                        <input
+                            value={query}
+                            onChange={(event) => setQuery(event.target.value)}
+                            placeholder={t("director.searchPlaceholder")}
+                            aria-label={t("director.searchPlaceholder")}
+                            className="min-w-0 flex-1 bg-transparent text-[11px] outline-none"
+                            onMouseDown={(event) => event.stopPropagation()}
+                        />
+                    </label>
                     <ul className="flex flex-col gap-1 pt-1">
-                        {DIRECTOR_PRESETS.map((preset) => {
+                        {DIRECTOR_PRESETS.filter((preset) => {
+                            const keyword = query.trim().toLowerCase();
+                            if (!keyword) return true;
+                            return [preset.name.zh, preset.name.en, preset.tagline.zh, preset.tagline.en, preset.id].some((text) => text.toLowerCase().includes(keyword));
+                        }).map((preset) => {
                             const selection = selections.find((item) => item.presetId === preset.id);
                             return (
                                 <li key={preset.id} className="rounded-lg border px-2 py-1.5" style={{ borderColor: selection ? theme.node.activeStroke : theme.node.stroke }}>
@@ -94,6 +120,9 @@ export function DirectorPicker({ selections, onSelectionsChange }: DirectorPicke
                                         {preset.palette.map((color) => (
                                             <span key={color} className="h-2.5 flex-1 rounded-sm" style={{ background: color }} />
                                         ))}
+                                    </div>
+                                    <div className="mt-1.5">
+                                        <StylePreview preset={preset} />
                                     </div>
                                     {selection ? (
                                         <div className="mt-1.5 flex flex-wrap gap-1">
@@ -159,6 +188,9 @@ export function DirectorPicker({ selections, onSelectionsChange }: DirectorPicke
                             {t("director.empty")}
                         </p>
                     )}
+                    {onPaletteChange && onGradingChange ? (
+                        <StylePaletteEditor palette={palette || []} gradingId={gradingId} onPaletteChange={onPaletteChange} onGradingChange={onGradingChange} upstreamImageUrl={upstreamImageUrl} />
+                    ) : null}
                 </div>
             )}
         </div>

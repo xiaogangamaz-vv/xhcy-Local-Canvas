@@ -37,6 +37,24 @@ export type StoryboardShotMirror = {
      * LLM 按镜头标注，生成时拼进提示词；可选字段，缺失属正常（回退项目级氛围或不指定）。
      */
     atmosphere?: AtmosphereSelection;
+    /**
+     * 每镜合成提示词（第三批泳道 C）：分镜图提示词与视频运动提示词，由本地确定性合成
+     * 或用户明确触发的 LLM 合成写入（见 storyboard-orchestration）；可选字段，缺失即
+     * 该镜未就绪，就绪判定按字段现算不落盘。批量生图/生视频编排直接消费这两字段。
+     */
+    /**
+     * 本镜锚定的主体库主体 id（角色/场景/道具资产锚定，见 storyboard-assets）：
+     * 生成提示词组装时按锚定注入主体设定与锁定图一致性要求。可选字段，version 保持 1、
+     * 存量镜像无此字段即未锚定；校验时只保留非空字符串并去重，类型不对整字段丢弃。
+     */
+    subjectIds?: string[];
+    /**
+     * 本镜合成的分镜图提示词 / 视频运动提示词（剧本资产管理批）：由用户在分镜表表格里
+     * 直编或 Agent 写入，阶段环「合成提示词」就绪计数按两字段齐备派生。可选字段，
+     * version 保持 1；校验时非字符串/空串丢弃。
+     */
+    imagePrompt?: string;
+    motionPrompt?: string;
     imageNodeId?: string;
     videoNodeId?: string;
     state: StoryboardShotState;
@@ -150,6 +168,12 @@ export function validateStoryboardMirror(value: unknown): StoryboardMirror | nul
             speaker: text(shot.speaker),
             cameraSide: shot.cameraSide === "A" || shot.cameraSide === "B" ? shot.cameraSide : undefined,
             atmosphere: atmosphereOf(shot.atmosphere),
+            subjectIds: (() => {
+                const ids = Array.isArray(shot.subjectIds) ? [...new Set(shot.subjectIds.filter((id): id is string => typeof id === "string" && !!id))] : [];
+                return ids.length ? ids : undefined;
+            })(),
+            imagePrompt: text(shot.imagePrompt),
+            motionPrompt: text(shot.motionPrompt),
             imageNodeId: text(shot.imageNodeId),
             videoNodeId: text(shot.videoNodeId),
             state: (shot.state as StoryboardShotState | undefined) || "draft",
