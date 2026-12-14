@@ -3,6 +3,7 @@ import { Brush, Camera, Copy, Eraser, Expand, FileText, FlipHorizontal2, Grid2x2
 
 import type { CanvasNodeData } from "@/types/canvas";
 import i18n from "@/i18n";
+import { isBitmapToolDisabledForSvg } from "@/lib/canvas/svg-result-tools";
 
 export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view" | "removeBackground" | "outpaint" | "erase" | "annotate" | "transform" | "imagePresets";
 export type ImageQuickToolId = "info" | "delete" | "saveAsset" | "download" | "copyImage" | ImageNodeActionToolId;
@@ -192,14 +193,21 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
 export const defaultImageQuickToolIds: ImageQuickToolId[] = [...defaultBaseToolIds, ...imageToolDefinitions.filter((tool) => tool.defaultVisible).map((tool) => tool.id)];
 
 export function buildImageToolbarTools(node: CanvasNodeData, handlers: ImageToolHandlers) {
-    return imageToolDefinitions.map((tool) => ({
-        id: tool.id,
-        label: resolveToolText(tool.label, node),
-        title: resolveToolText(tool.title, node),
-        icon: tool.icon(node),
-        active: tool.active?.(node),
-        onClick: () => tool.run(node, handlers),
-    }));
+    return imageToolDefinitions.map((tool) => {
+        // SVG 矢量结果：位图工具禁用并以 title 说明出路（先裁剪得位图副本），点击不触发。
+        const disabled = isBitmapToolDisabledForSvg(tool.id, node);
+        return {
+            id: tool.id,
+            label: resolveToolText(tool.label, node),
+            title: disabled ? i18n.t("canvas.imageTools.svgBitmapDisabled") : resolveToolText(tool.title, node),
+            icon: tool.icon(node),
+            active: tool.active?.(node),
+            disabled,
+            onClick: () => {
+                if (!disabled) tool.run(node, handlers);
+            },
+        };
+    });
 }
 
 /**

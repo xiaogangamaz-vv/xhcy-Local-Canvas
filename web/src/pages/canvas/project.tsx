@@ -30,11 +30,16 @@ import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { ActiveConnectionPath, ConnectionPath, ConnectionPortRing } from "@/components/canvas/canvas-connections";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
-import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
+import { CanvasBlankContextMenu, CanvasConnectionContextMenu, CanvasNodeContextMenu, CanvasNodeSearchBox, CanvasPortConnectMenu } from "@/components/canvas/canvas-context-menu";
 import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "@/components/canvas/canvas-node-crop-dialog";
 import { CanvasImageViewerDialog, type CanvasViewerItem } from "@/components/canvas/canvas-image-viewer-dialog";
 import { CanvasNodeVideoCropDialog, type VideoCropResult } from "@/components/canvas/canvas-node-video-crop-dialog";
+import { CanvasVideoSplitDialog, type VideoSplitMode, type VideoSplitResult } from "@/components/canvas/canvas-video-split-dialog";
+import { historyEntryToNodeDraft } from "@/lib/canvas/create-menu-search";
+import { buildEmptyCanvasTemplate, type EmptyCanvasTemplateId } from "@/lib/canvas/empty-canvas-templates";
+import type { UnifiedGenerationHistoryEntry } from "@/lib/canvas/generation-history";
+import { registerPreinstalledNodes } from "@/lib/canvas/preinstalled-nodes";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
@@ -66,7 +71,7 @@ import { buildErasePrompt, runErase, runImageToolEdit, runOutpaint, runRemoveBac
 import { expandBatchPlan, extractNodeCopyText, extractNodeTaskId, nodeJsonForCopy, primaryBatchImage, saveImageNodeAsSubject } from "@/lib/canvas/node-context-actions";
 import type { ImagePresetId } from "@/lib/canvas/image-presets";
 import { useCopyText } from "@/hooks/use-copy-text";
-import type { CanvasEmptyImageAction, CanvasEmptyTextAction } from "@/types/canvas-plugin";
+import type { CanvasAudioToolResult, CanvasEmptyAudioAction, CanvasEmptyImageAction, CanvasEmptyTextAction } from "@/types/canvas-plugin";
 import type { Subject, SubjectReference } from "@/lib/canvas/subject-library";
 import { buildCharacterDeployment, buildCharacterSheetDeployment, type CharacterSheetKind } from "@/lib/canvas/character-studio";
 import { useAgentStore } from "@/stores/use-agent-store";
@@ -77,6 +82,7 @@ import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasNodes, exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { fitGroupFrames, planGroupRun, planSelectionConnections, runGroupLayers } from "@/lib/canvas/group-actions";
+import { classifyShellShortcut, connectionTaskId, duplicateSelection, mergeGroups, nodeHasDeletableContent, planMentionRewriteAfterConnectionRemoval, portConnectCandidates, searchCanvasNodes } from "@/lib/canvas/canvas-shell-actions";
 import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
 import { applyNodeConfigPatch, audioMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, classifyConnectionTargets, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, fitViewportToNodes, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, resolveConnectionPair, snapNodesIntoGroup, stableFocusViewportForNode, validateConnection, viewportForContainerOriginChange, type ConnectionDragTargetState, type ConnectionRejectReason, type ConnectionValidation } from "@/lib/canvas/canvas-node-geometry";
@@ -138,6 +144,8 @@ import type { ReferenceImage } from "@/types/image";
 
 // Register built-in nodes in the shared registry once when the module loads.
 registerBuiltinNodes();
+// 预装等价节点（便利贴/全景，第二批泳道B）同步注册，防首帧添加菜单闪烁；已安装同名插件随后覆盖。
+registerPreinstalledNodes();
 
 
 type CanvasClipboard = {
@@ -261,6 +269,9 @@ function InfiniteCanvasPage() {
         initialSelectedNodes: Map<string, { x: number; y: number }>;
         movedIds: Set<string>;
         altKey: boolean;
+        /** Alt 按下起拖：真正拖动后才复制选区并改拖副本（Alt 单击不复制）。 */
+        altDuplicate: boolean;
+        altDuplicated: boolean;
     }>({
         isDraggingNode: false,
         hasMoved: false,
@@ -269,6 +280,8 @@ function InfiniteCanvasPage() {
         initialSelectedNodes: new Map(),
         movedIds: new Set(),
         altKey: false,
+        altDuplicate: false,
+        altDuplicated: false,
     });
     // 拖动预览：拖动中只更新这份轻量偏移状态驱动渲染层（renderNodes），nodes 正式状态只在松手时提交一次。
     const [dragPreview, setDragPreview] = useState<{ dx: number; dy: number } | null>(null);
@@ -315,6 +328,17 @@ function InfiniteCanvasPage() {
     const [mouseWorld, setMouseWorld] = useState<Position>({ x: 0, y: 0 });
     const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+    // 画布壳浮层（第二批泳道A）：空白右键菜单、连线右键菜单、点端口连线菜单、节点搜索、键盘连线模式。
+    const [blankMenu, setBlankMenu] = useState<{ x: number; y: number; world: Position } | null>(null);
+    const [connectionMenu, setConnectionMenu] = useState<{ x: number; y: number; connectionId: string } | null>(null);
+    const [portMenu, setPortMenu] = useState<{ x: number; y: number; handle: ConnectionHandle } | null>(null);
+    const [nodeSearchOpen, setNodeSearchOpen] = useState(false);
+    const [nodeSearchQuery, setNodeSearchQuery] = useState("");
+    const [keyboardConnectNodeId, setKeyboardConnectNodeId] = useState<string | null>(null);
+    // 端口按下记录：区分「单击端口弹菜单」与「拖线」；鼠标世界坐标供 Tab 新建落点。
+    const connectStartRef = useRef<{ x: number; y: number; at: number; handle: ConnectionHandle } | null>(null);
+    const lastMouseWorldRef = useRef<Position | null>(null);
+    const spacePanRef = useRef<{ held: boolean; panning: { startX: number; startY: number; viewportX: number; viewportY: number } | null }>({ held: false, panning: null });
     const [nodeCreatePosition, setNodeCreatePosition] = useState<Position | null>(null);
     const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
     // 小地图显隐没有持久化偏好：用户未手动动过开关时按阈值自动显示；一旦手动开/关，本次会话内以手动为准（手动关掉后不再自动弹）。
@@ -342,6 +366,7 @@ function InfiniteCanvasPage() {
     const [customActionsOpen, setCustomActionsOpen] = useState(false);
     const [cropNodeId, setCropNodeId] = useState<string | null>(null);
     const [videoCropNodeId, setVideoCropNodeId] = useState<string | null>(null);
+    const [videoSplit, setVideoSplit] = useState<{ nodeId: string; mode: VideoSplitMode } | null>(null);
     const [maskEditNodeId, setMaskEditNodeId] = useState<string | null>(null);
     const [maskEditPurpose, setMaskEditPurpose] = useState<"edit" | "erase">("edit");
     const [outpaintNodeId, setOutpaintNodeId] = useState<string | null>(null);
@@ -621,6 +646,7 @@ function InfiniteCanvasPage() {
         connectingParamsRef.current = next;
         setConnectingParams(next);
         if (!next) {
+            setKeyboardConnectNodeId(null);
             connectionTargetNodeIdRef.current = null;
             setConnectionTargetNodeId(null);
             setConnectionInvalidTarget(null);
@@ -860,6 +886,7 @@ function InfiniteCanvasPage() {
     const infoNode = infoNodeId ? nodeById.get(infoNodeId) || null : null;
     const cropNode = cropNodeId ? nodeById.get(cropNodeId) || null : null;
     const videoCropNode = videoCropNodeId ? nodeById.get(videoCropNodeId) || null : null;
+    const videoSplitNode = videoSplit ? nodeById.get(videoSplit.nodeId) || null : null;
     const maskEditNode = maskEditNodeId ? nodeById.get(maskEditNodeId) || null : null;
     const splitNode = splitNodeId ? nodeById.get(splitNodeId) || null : null;
     const upscaleNode = upscaleNodeId ? nodeById.get(upscaleNodeId) || null : null;
@@ -1023,6 +1050,19 @@ function InfiniteCanvasPage() {
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter],
     );
 
+    // @ 删线自动改写 mention（第二批）：删线/重连换端/删节点带走连线时，下游提示词里
+    // 指向被删上游的 @ 芯片与标签同步清理、剩余标签重编号（纯逻辑见 canvas-shell-actions）。
+    const applyMentionRewrite = useCallback((removedEdges: Array<{ fromNodeId: string; toNodeId: string }>, connectionsAfter: CanvasConnection[]) => {
+        const patches = planMentionRewriteAfterConnectionRemoval(nodesRef.current, connectionsRef.current, connectionsAfter, removedEdges, buildNodeMentionReferences);
+        if (!patches.size) return;
+        setNodes((prev) =>
+            prev.map((node) => {
+                const patch = patches.get(node.id);
+                return patch ? { ...node, metadata: { ...node.metadata, ...patch } } : node;
+            }),
+        );
+    }, []);
+
     const deleteNodes = useCallback(
         (ids: Set<string>) => {
             if (!ids.size) return;
@@ -1038,7 +1078,12 @@ function InfiniteCanvasPage() {
                     }),
                 );
             });
-            setConnections((prev) => prev.filter((conn) => !allIds.has(conn.fromNodeId) && !allIds.has(conn.toNodeId)));
+            const survivingConnections = connectionsRef.current.filter((conn) => !allIds.has(conn.fromNodeId) && !allIds.has(conn.toNodeId));
+            applyMentionRewrite(
+                connectionsRef.current.filter((conn) => allIds.has(conn.fromNodeId) && !allIds.has(conn.toNodeId)),
+                survivingConnections,
+            );
+            setConnections(survivingConnections);
             setSelectedNodeIds(new Set());
             setSelectedConnectionId(null);
             setHoveredNodeId((current) => (current && allIds.has(current) ? null : current));
@@ -1053,9 +1098,34 @@ function InfiniteCanvasPage() {
             setReferencePickerNodeId((current) => (current && allIds.has(current) ? null : current));
             setExpandedBatchNodeIds((current) => new Set([...current].filter((nodeId) => !allIds.has(nodeId))));
             setContextMenu((current) => (current?.type === "node" && allIds.has(current.nodeId) ? null : current));
+            setConnectionMenu(null);
+            setPortMenu(null);
             cleanupCanvasFiles({ projectId, nodes: nodesRef.current.filter((node) => !allIds.has(node.id)), chatSessions });
         },
-        [chatSessions, cleanupCanvasFiles, projectId],
+        [applyMentionRewrite, chatSessions, cleanupCanvasFiles, projectId],
+    );
+
+    // 删有内容节点二次确认（第二批）：含媒体/文本/剧本镜像的节点删除前确认并提示可撤销；
+    // 空节点直接删。Delete 键、节点右键、悬停工具栏、底部工具栏删除入口统一走这里。
+    const requestDeleteNodes = useCallback(
+        (ids: Set<string>) => {
+            if (!ids.size) return;
+            const contentNodes = nodesRef.current.filter((node) => ids.has(node.id) && nodeHasDeletableContent(node));
+            if (!contentNodes.length) {
+                deleteNodes(ids);
+                return;
+            }
+            const names = contentNodes.slice(0, 5).map((node) => node.title || t("canvas.node.untitled")).join("、");
+            modal.confirm({
+                title: t("canvas.shell.deleteContentTitle", { count: contentNodes.length }),
+                content: t("canvas.shell.deleteContentBody", { names: contentNodes.length > 5 ? `${names}…` : names }),
+                okText: t("common.delete"),
+                okButtonProps: { danger: true },
+                cancelText: t("common.cancel"),
+                onOk: () => deleteNodes(ids),
+            });
+        },
+        [deleteNodes, modal, t],
     );
 
     const groupSelection = useCallback(() => {
@@ -1163,15 +1233,27 @@ function InfiniteCanvasPage() {
         [handleGenerateNode, message, modal, t],
     );
 
-    const deleteConnection = useCallback((connectionId: string) => {
-        setConnections((prev) => prev.filter((conn) => conn.id !== connectionId));
-        setSelectedConnectionId((current) => (current === connectionId ? null : current));
-        setContextMenu((current) => (current?.type === "connection" && current.connectionId === connectionId ? null : current));
-    }, []);
+    const deleteConnection = useCallback(
+        (connectionId: string) => {
+            const removed = connectionsRef.current.find((conn) => conn.id === connectionId);
+            const after = connectionsRef.current.filter((conn) => conn.id !== connectionId);
+            if (removed) applyMentionRewrite([{ fromNodeId: removed.fromNodeId, toNodeId: removed.toNodeId }], after);
+            setConnections(after);
+            setSelectedConnectionId((current) => (current === connectionId ? null : current));
+            setContextMenu((current) => (current?.type === "connection" && current.connectionId === connectionId ? null : current));
+            setConnectionMenu((current) => (current?.connectionId === connectionId ? null : current));
+        },
+        [applyMentionRewrite],
+    );
 
-    const disconnectNodeReference = useCallback((fromNodeId: string, toNodeId: string) => {
-        setConnections((prev) => prev.filter((connection) => connection.fromNodeId !== fromNodeId || connection.toNodeId !== toNodeId));
-    }, []);
+    const disconnectNodeReference = useCallback(
+        (fromNodeId: string, toNodeId: string) => {
+            const after = connectionsRef.current.filter((connection) => connection.fromNodeId !== fromNodeId || connection.toNodeId !== toNodeId);
+            if (after.length !== connectionsRef.current.length) applyMentionRewrite([{ fromNodeId, toNodeId }], after);
+            setConnections(after);
+        },
+        [applyMentionRewrite],
+    );
 
     const startNodeReferenceSelection = useCallback((nodeId: string) => {
         setReferencePickerNodeId(nodeId);
@@ -1328,6 +1410,61 @@ function InfiniteCanvasPage() {
         if (next.type !== CanvasNodeType.Group) setDialogNodeId(id);
     }, []);
 
+    // 复制选区节点和连线（第二批 Ctrl/Cmd+D；Alt 拖动复制走同一纯逻辑、offset 为 0 后拖副本）。
+    const duplicateSelectedNodes = useCallback((offset: { x: number; y: number } = { x: 36, y: 36 }, selectedIds: ReadonlySet<string> = selectedNodeIdsRef.current) => {
+        const result = duplicateSelection(
+            nodesRef.current,
+            connectionsRef.current,
+            selectedIds,
+            (node) => `${node.type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            () => nanoid(),
+            offset,
+        );
+        if (!result) return null;
+        const nextNodes = [...nodesRef.current, ...result.nodes];
+        const nextConnections = [...connectionsRef.current, ...result.connections];
+        nodesRef.current = nextNodes;
+        connectionsRef.current = nextConnections;
+        setNodes(nextNodes);
+        setConnections(nextConnections);
+        setSelectedNodeIds(new Set(result.selectedIds));
+        selectedNodeIdsRef.current = new Set(result.selectedIds);
+        setSelectedConnectionId(null);
+        setContextMenu(null);
+        return result;
+    }, []);
+
+    // 多组合并（第二批 Ctrl/Cmd+Alt+G）：选中至少两个组才合并，否则明示原因不静默。
+    const mergeSelectedGroups = useCallback(() => {
+        const result = mergeGroups(nodesRef.current, connectionsRef.current, selectedNodeIdsRef.current);
+        if (!result) {
+            message.warning(t("canvas.shell.mergeGroupsNeedTwo"));
+            return;
+        }
+        setNodes(result.nodes);
+        setConnections(result.connections);
+        setSelectedNodeIds(new Set([result.groupId]));
+        setSelectedConnectionId(null);
+        setContextMenu(null);
+        message.success(t("canvas.shell.mergeGroupsDone", { groups: result.mergedGroupCount + 1, members: result.mergedMemberCount }));
+    }, [message, t]);
+
+    // 键盘连线模式（第二批 Ctrl/Cmd+L）：选中单节点进入连线模式，点下一个节点即连线（Esc 取消）。
+    // 配置节点没有输出端口，按 target 进入（下一个被点节点连入配置）。
+    const startKeyboardConnect = useCallback(() => {
+        const selected = [...selectedNodeIdsRef.current];
+        if (selected.length !== 1) {
+            message.warning(t("canvas.shell.connectModeNeedOne"));
+            return;
+        }
+        const node = nodesRef.current.find((item) => item.id === selected[0]);
+        if (!node) return;
+        setReconnect(null);
+        setConnecting({ nodeId: node.id, handleType: node.type === CanvasNodeType.Config ? "target" : "source" });
+        setKeyboardConnectNodeId(node.id);
+        setMouseWorld({ x: node.position.x + node.width, y: node.position.y + node.height / 2 });
+    }, [message, setConnecting, setReconnect, t]);
+
     const copySelectedNodes = useCallback(() => {
         const selectedIds = selectedNodeIdsRef.current;
         if (!selectedIds.size) return;
@@ -1350,12 +1487,12 @@ function InfiniteCanvasPage() {
         });
     }, [message, t]);
 
-    const pasteCopiedNodes = useCallback(async () => {
+    const pasteCopiedNodes = useCallback(async (centerOverride?: Position) => {
         // 内存优先（本页刚复制的最新）；内存为空时回读本地存储，跨画布/跨标签/刷新后仍可粘。
         const clipboard = clipboardRef.current?.nodes.length ? clipboardRef.current : await loadCopiedNodes();
         if (!clipboard?.nodes.length) return false;
 
-        const center = getCanvasCenter();
+        const center = centerOverride || getCanvasCenter();
         const bounds = clipboard.nodes.reduce(
             (acc, node) => ({
                 left: Math.min(acc.left, node.position.x),
@@ -1579,6 +1716,9 @@ function InfiniteCanvasPage() {
     const handleCanvasMouseDown = useCallback(
         (event: ReactPointerEvent<HTMLDivElement>) => {
             setContextMenu(null);
+            setBlankMenu(null);
+            setConnectionMenu(null);
+            setPortMenu(null);
             setNodeCreatePosition(null);
             setHoveredNodeId(null);
             setToolbarNodeId(null);
@@ -1660,7 +1800,10 @@ function InfiniteCanvasPage() {
             startY: event.clientY,
             initialSelectedNodes,
             movedIds: new Set(initialSelectedNodes.keys()),
-            altKey: event.altKey,
+            // Alt 起拖的语义是复制（第二批），不再兼任关吸附；非 Alt 起拖后按住 Alt 仍关吸附（原口径）。
+            altKey: false,
+            altDuplicate: event.altKey,
+            altDuplicated: false,
         };
         dragPreviewCacheRef.current = null;
         setDragPreview(null);
@@ -1786,7 +1929,7 @@ function InfiniteCanvasPage() {
         dragRef.current.hasMoved = false;
         dragRef.current.initialSelectedNodes = new Map();
         dragRef.current.movedIds = new Set();
-        if (wasClick && clickedNodeId) {
+        if (wasClick && clickedNodeId && !connectingParamsRef.current) {
             const clickedNode = nodesRef.current.find((node) => node.id === clickedNodeId);
             const clickedDefinition = clickedNode ? getNodeDefinition(clickedNode.type) : undefined;
             if (clickedDefinition?.hidePanel) {
@@ -1807,7 +1950,17 @@ function InfiniteCanvasPage() {
             const currentViewport = viewportRef.current;
 
             if (dragRef.current.isDraggingNode) {
-                dragRef.current.altKey = event.altKey;
+                dragRef.current.altKey = event.altKey && !dragRef.current.altDuplicate && !dragRef.current.altDuplicated;
+                if (dragRef.current.altDuplicate && (Math.abs(event.clientX - dragRef.current.startX) > 3 || Math.abs(event.clientY - dragRef.current.startY) > 3)) {
+                    // Alt 拖动复制：原地复制整个拖拽集，之后拖的是副本、原节点留在原地。
+                    const result = duplicateSelectedNodes({ x: 0, y: 0 }, new Set(dragRef.current.initialSelectedNodes.keys()));
+                    dragRef.current.altDuplicate = false;
+                    dragRef.current.altDuplicated = true;
+                    if (result) {
+                        dragRef.current.initialSelectedNodes = new Map(result.nodes.map((node) => [node.id, { x: node.position.x, y: node.position.y }]));
+                        dragRef.current.movedIds = new Set(result.selectedIds);
+                    }
+                }
                 const rawDx = (event.clientX - dragRef.current.startX) / currentViewport.k;
                 const rawDy = (event.clientY - dragRef.current.startY) / currentViewport.k;
                 const { dx, dy, guides } = snapDragOffset(rawDx, rawDy);
@@ -1856,7 +2009,7 @@ function InfiniteCanvasPage() {
                 }
             }
         },
-        [finishNodeDrag, getConnectionDropTarget, getReconnectHandle, screenToCanvas, snapDragOffset],
+        [duplicateSelectedNodes, finishNodeDrag, getConnectionDropTarget, getReconnectHandle, screenToCanvas, snapDragOffset],
     );
 
     const handleGlobalPointerMove = useCallback(
@@ -1932,7 +2085,12 @@ function InfiniteCanvasPage() {
                         const validation = pair ? validateConnection(pair.fromNodeId, pair.toNodeId, nodesRef.current, connectionsRef.current, { excludeConnectionId: currentReconnect.connectionId }) : null;
                         if (validation?.ok) {
                             // 重连只换端点、保留原连线 id：选中态、引用顺序等按节点 id 的引用都不受影响，变更面最小。
-                            setConnections((prev) => prev.map((conn) => (conn.id === currentReconnect.connectionId ? { ...conn, fromNodeId: validation.fromNodeId, toNodeId: validation.toNodeId } : conn)));
+                            const after = connectionsRef.current.map((conn) => (conn.id === currentReconnect.connectionId ? { ...conn, fromNodeId: validation.fromNodeId, toNodeId: validation.toNodeId } : conn));
+                            const old = connectionsRef.current.find((conn) => conn.id === currentReconnect.connectionId);
+                            if (old && (old.fromNodeId !== validation.fromNodeId || old.toNodeId !== validation.toNodeId)) {
+                                applyMentionRewrite([{ fromNodeId: old.fromNodeId, toNodeId: old.toNodeId }], after);
+                            }
+                            setConnections(after);
                         } else if (validation) {
                             warnConnectionRejected(validation);
                         }
@@ -1947,6 +2105,14 @@ function InfiniteCanvasPage() {
 
             const currentConnection = connectingParamsRef.current;
             if (currentConnection) {
+                // 单击端口（未拖动）弹菜单选连节点；拖动仍走原拖线落点逻辑。
+                const press = connectStartRef.current;
+                connectStartRef.current = null;
+                if (press && press.handle.nodeId === currentConnection.nodeId && press.handle.handleType === currentConnection.handleType && Math.hypot(event.clientX - press.x, event.clientY - press.y) < 6 && Date.now() - press.at < 600) {
+                    setPortMenu({ x: event.clientX, y: event.clientY, handle: currentConnection });
+                    setConnecting(null);
+                    return;
+                }
                 const dropTarget = getConnectionDropTarget(event.clientX, event.clientY, currentConnection);
                 if (dropTarget.nodeId) {
                     connectNodes(currentConnection, dropTarget.nodeId);
@@ -1962,7 +2128,7 @@ function InfiniteCanvasPage() {
                 }
             }
         },
-        [connectNodes, finishNodeDrag, getConnectionDropTarget, getReconnectHandle, getSelectionConnectTarget, message, screenToCanvas, setConnecting, setReconnect, t, warnConnectionReason, warnConnectionRejected],
+        [applyMentionRewrite, connectNodes, finishNodeDrag, getConnectionDropTarget, getReconnectHandle, getSelectionConnectTarget, message, screenToCanvas, setConnecting, setReconnect, t, warnConnectionReason, warnConnectionRejected],
     );
 
     useEffect(() => {
@@ -2114,23 +2280,28 @@ function InfiniteCanvasPage() {
 
     const pasteSystemClipboard = useCallback(async () => {
         // 读取失败（权限被拒等）由 readSystemClipboard 落成 denied 结果，这里给可见提示，不留未捕获异常。
+        // 返回是否已处理（粘贴成功或已显形提示）；空剪贴板返回 false 由调用方提示，不静默无反应。
         const result = await readSystemClipboard();
         if (result.kind === "image") {
             // 占位节点立即上画布；成功提示等上传真完成，失败由占位节点 error 态 + toast 显形。
             if (await createImageFileNode(result.file, getCanvasCenter())) message.success(t("canvas.projectPage.clipboardImageAdded"));
-            return;
+            return true;
         }
         if (result.kind === "text") {
             if (createTextNodeFromClipboard(result.text)) message.success(t("canvas.projectPage.clipboardTextAdded"));
-            return;
+            return true;
         }
-        if (result.kind === "denied") message.warning(t("canvas.projectPage.clipboardReadDenied"));
+        if (result.kind === "denied") {
+            message.warning(t("canvas.projectPage.clipboardReadDenied"));
+            return true;
+        }
+        return false;
     }, [createImageFileNode, createTextNodeFromClipboard, getCanvasCenter, message, t]);
 
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
             const target = event.target instanceof Element ? event.target : null;
-            if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || target?.closest("[contenteditable='true'],[data-canvas-no-zoom],[data-canvas-shortcuts-ignore]")) return;
+            if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || target?.closest("[contenteditable='true'],[data-canvas-no-zoom],[data-canvas-shortcuts-ignore],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
 
             const key = event.key.toLowerCase();
             const isModifierShortcut = event.metaKey || event.ctrlKey;
@@ -2182,15 +2353,47 @@ function InfiniteCanvasPage() {
 
             if (isModifierShortcut && !event.altKey && key === "v") {
                 event.preventDefault();
-                void pasteCopiedNodes().then((pasted) => {
-                    if (!pasted) void pasteSystemClipboard();
+                void pasteCopiedNodes().then(async (pasted) => {
+                    if (!pasted && !(await pasteSystemClipboard())) message.info(t("canvas.shell.pasteEmpty"));
                 });
+                return;
+            }
+
+            // 第二批新增快捷键（Tab 新建/Ctrl+D 复制/Ctrl+Alt+G 合并组/Ctrl+L 连线/Ctrl+F 搜索/
+            // V/H 工具/Ctrl+0 适应画布/. 适应选中）：分类在 canvas-shell-actions，与上方既有分支互斥。
+            const shellAction = classifyShellShortcut(event);
+            if (shellAction) {
+                event.preventDefault();
+                if (shellAction === "createNode") {
+                    setBlankMenu(null);
+                    setNodeCreatePosition(lastMouseWorldRef.current || getCanvasCenter());
+                } else if (shellAction === "duplicateSelection") {
+                    if (selectedNodeIdsRef.current.size) duplicateSelectedNodes();
+                    else message.warning(t("canvas.shell.duplicateNeedSelection"));
+                } else if (shellAction === "mergeGroups") {
+                    mergeSelectedGroups();
+                } else if (shellAction === "connectMode") {
+                    startKeyboardConnect();
+                } else if (shellAction === "searchNodes") {
+                    setNodeSearchQuery("");
+                    setNodeSearchOpen(true);
+                } else if (shellAction === "toolSelect") {
+                    setCanvasTool("select");
+                } else if (shellAction === "toolPan") {
+                    setCanvasTool("pan");
+                } else if (shellAction === "fitCanvas") {
+                    resetViewport();
+                } else if (shellAction === "fitSelection") {
+                    const selected = nodesRef.current.filter((node) => selectedNodeIdsRef.current.has(node.id));
+                    if (selected.length) setViewport(fitViewportToNodes(selected, size));
+                    else message.info(t("canvas.shell.fitSelectionNeedSelection"));
+                }
                 return;
             }
 
             if (event.key === "Delete" || event.key === "Backspace") {
                 if (selectedNodeIdsRef.current.size) {
-                    deleteNodes(new Set(selectedNodeIdsRef.current));
+                    requestDeleteNodes(new Set(selectedNodeIdsRef.current));
                 } else if (selectedConnectionId) {
                     deleteConnection(selectedConnectionId);
                 }
@@ -2211,16 +2414,88 @@ function InfiniteCanvasPage() {
                 setCropNodeId(null);
                 setMaskEditNodeId(null);
                 setPendingConnectionCreate(null);
+                setBlankMenu(null);
+                setConnectionMenu(null);
+                setPortMenu(null);
+                setNodeSearchOpen(false);
             }
         };
 
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [copySelectedNodes, deleteConnection, deleteNodes, groupSelection, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectedConnectionId, setConnecting, setReconnect, undoCanvas, ungroupSelection]);
+    }, [copySelectedNodes, deleteConnection, duplicateSelectedNodes, getCanvasCenter, groupSelection, mergeSelectedGroups, message, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, requestDeleteNodes, resetViewport, selectedConnectionId, setConnecting, setReconnect, size, startKeyboardConnect, t, undoCanvas, ungroupSelection]);
+
+    // Space 按住平移（第二批）：捕获阶段接管画布内左键拖动（含节点上方），不触发节点拖拽/框选；
+    // 面板、菜单、输入控件内不接管。xhcy-canvas 的背景 Space 平移被 stopPropagation 挡住，不会双重平移。
+    useEffect(() => {
+        const isEditableTarget = (target: EventTarget | null) => {
+            const element = target instanceof Element ? target : null;
+            return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || Boolean(element?.closest("[contenteditable='true'],.ant-modal,.ant-popover,.ant-dropdown"));
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.code !== "Space" || isEditableTarget(event.target)) return;
+            event.preventDefault();
+            spacePanRef.current.held = true;
+        };
+        const onKeyUp = (event: KeyboardEvent) => {
+            if (event.code === "Space") spacePanRef.current.held = false;
+        };
+        const onPointerDown = (event: PointerEvent) => {
+            if (!spacePanRef.current.held || event.button !== 0) return;
+            const container = containerRef.current;
+            const target = event.target instanceof Element ? event.target : null;
+            if (!container || !target || !container.contains(target)) return;
+            if (target.closest("[data-node-panel],[data-canvas-no-zoom],[data-canvas-shortcuts-ignore],input,textarea,select,button,a,[contenteditable='true']")) return;
+            event.preventDefault();
+            event.stopPropagation();
+            spacePanRef.current.panning = { startX: event.clientX, startY: event.clientY, viewportX: viewportRef.current.x, viewportY: viewportRef.current.y };
+            setContextMenu(null);
+            setBlankMenu(null);
+            setConnectionMenu(null);
+            setPortMenu(null);
+            document.body.style.cursor = "grabbing";
+        };
+        const onPointerMove = (event: PointerEvent) => {
+            const panning = spacePanRef.current.panning;
+            if (!panning) return;
+            const next = { ...viewportRef.current, x: panning.viewportX + event.clientX - panning.startX, y: panning.viewportY + event.clientY - panning.startY };
+            viewportRef.current = next;
+            setViewport(next);
+        };
+        const endPan = () => {
+            if (!spacePanRef.current.panning) return;
+            spacePanRef.current.panning = null;
+            document.body.style.cursor = "";
+        };
+        const onBlur = () => {
+            spacePanRef.current.held = false;
+            endPan();
+        };
+        window.addEventListener("keydown", onKeyDown);
+        window.addEventListener("keyup", onKeyUp);
+        window.addEventListener("pointerdown", onPointerDown, true);
+        window.addEventListener("pointermove", onPointerMove, true);
+        window.addEventListener("pointerup", endPan, true);
+        window.addEventListener("pointercancel", endPan, true);
+        window.addEventListener("blur", onBlur);
+        return () => {
+            window.removeEventListener("keydown", onKeyDown);
+            window.removeEventListener("keyup", onKeyUp);
+            window.removeEventListener("pointerdown", onPointerDown, true);
+            window.removeEventListener("pointermove", onPointerMove, true);
+            window.removeEventListener("pointerup", endPan, true);
+            window.removeEventListener("pointercancel", endPan, true);
+            window.removeEventListener("blur", onBlur);
+        };
+    }, []);
 
     const handleConnectStart = useCallback(
         (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => {
             event.stopPropagation();
+            connectStartRef.current = { x: event.clientX, y: event.clientY, at: Date.now(), handle: { nodeId, handleType } };
+            setPortMenu(null);
+            setBlankMenu(null);
+            setConnectionMenu(null);
             setMouseWorld(screenToCanvas(event.clientX, event.clientY));
             setReconnect(null);
             setConnecting({ nodeId, handleType });
@@ -2647,6 +2922,136 @@ function InfiniteCanvasPage() {
                 message.success(t(result.hasAudio ? "canvas.videoCrop.success" : "canvas.videoCrop.successSilent"));
             } catch (error) {
                 message.error(`${t("canvas.videoCrop.failed")}：${error instanceof Error ? error.message : String(error)}`);
+            }
+        },
+        [message, t],
+    );
+
+    // 拆音轨/去音轨落地（第二批泳道C，仿 cropVideoNode）：产物落存储后旁建节点+连线+选中；
+    // 处理失败已在弹窗内显形，这里只处理落地失败并带原文提示。
+    const landVideoSplitResult = useCallback(
+        async (node: CanvasNodeData, result: VideoSplitResult) => {
+            try {
+                if (result.mode === "extractAudio") {
+                    const uploaded = await uploadMediaFile(result.blob, "audio");
+                    const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                    const childId = nanoid();
+                    const child: CanvasNodeData = {
+                        id: childId,
+                        type: CanvasNodeType.Audio,
+                        title: t("canvas.videoSplit.audioNodeTitle"),
+                        position: { x: node.position.x + node.width + 96, y: node.position.y },
+                        width: spec.width,
+                        height: spec.height,
+                        metadata: { ...audioMetadata(uploaded), durationMs: result.durationMs, prompt: node.metadata?.prompt },
+                    };
+                    setNodes((prev) => [...prev, child]);
+                    setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+                    setSelectedNodeIds(new Set([childId]));
+                    message.success(t("canvas.videoSplit.successExtract"));
+                } else {
+                    const uploaded = await uploadMediaFile(result.blob, "video");
+                    const width = Math.min(Math.max(node.width, 220), Math.max(220, result.width));
+                    const childId = nanoid();
+                    const child: CanvasNodeData = {
+                        id: childId,
+                        type: CanvasNodeType.Video,
+                        title: t("canvas.videoSplit.mutedNodeTitle"),
+                        position: { x: node.position.x + node.width + 96, y: node.position.y },
+                        width,
+                        height: width * (result.height / Math.max(1, result.width)),
+                        metadata: { ...videoMetadata(uploaded), naturalWidth: result.width, naturalHeight: result.height, durationMs: result.durationMs, prompt: node.metadata?.prompt },
+                    };
+                    setNodes((prev) => [...prev, child]);
+                    setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+                    setSelectedNodeIds(new Set([childId]));
+                    message.success(t("canvas.videoSplit.successMute"));
+                }
+                setVideoSplit(null);
+            } catch (error) {
+                message.error(`${t("canvas.videoSplit.failed")}：${error instanceof Error ? error.message : String(error)}`);
+            }
+        },
+        [message, t],
+    );
+
+    // 从生成历史添加（第二批泳道B）：草稿映射在 create-menu-search；落点由调用方给（左轨=画布中心，菜单=菜单位置）。
+    const addNodeFromHistory = useCallback(
+        (entry: UnifiedGenerationHistoryEntry, position?: Position) => {
+            const draft = historyEntryToNodeDraft(entry);
+            if (!draft) {
+                message.warning(t(entry.status === "failed" ? "canvas.createMenu.historyFailed" : "canvas.createMenu.historyNoPreview"));
+                return;
+            }
+            const node = createCanvasNode(draft.type, position || getCanvasCenter(), draft.metadata);
+            if (draft.title) node.title = draft.title;
+            setNodes((prev) => [...prev, node]);
+            setSelectedNodeIds(new Set([node.id]));
+            setSelectedConnectionId(null);
+        },
+        [getCanvasCenter, message, t],
+    );
+
+    // 连线模板插入（第二批泳道B）：labels 按当前语言组装，整组平移到画布中心，唯一 seed 防撞 id；不自动生成。
+    const addEmptyCanvasTemplate = useCallback(
+        (templateId: EmptyCanvasTemplateId) => {
+            const built = buildEmptyCanvasTemplate(
+                templateId,
+                {
+                    ideaText: t("canvas.emptyTemplates.nodes.ideaText"),
+                    imageConfig: t("canvas.emptyTemplates.nodes.imageConfig"),
+                    sourceImage: t("canvas.emptyTemplates.nodes.sourceImage"),
+                    videoConfig: t("canvas.emptyTemplates.nodes.videoConfig"),
+                    reverseText: t("canvas.emptyTemplates.nodes.reverseText"),
+                    audioConfig: t("canvas.emptyTemplates.nodes.audioConfig"),
+                    soundtrackPrompt: t("canvas.emptyTemplates.nodes.soundtrackPrompt"),
+                    clipGroup: t("canvas.emptyTemplates.nodes.clipGroup"),
+                    clip: t("canvas.emptyTemplates.nodes.clip"),
+                    documentText: t("canvas.emptyTemplates.nodes.documentText"),
+                },
+                `${templateId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            );
+            const minX = Math.min(...built.nodes.map((node) => node.position.x));
+            const minY = Math.min(...built.nodes.map((node) => node.position.y));
+            const maxX = Math.max(...built.nodes.map((node) => node.position.x + node.width));
+            const maxY = Math.max(...built.nodes.map((node) => node.position.y + node.height));
+            const center = getCanvasCenter();
+            const offsetX = center.x - (minX + maxX) / 2;
+            const offsetY = center.y - (minY + maxY) / 2;
+            const placed = built.nodes.map((node) => ({ ...node, position: { x: node.position.x + offsetX, y: node.position.y + offsetY } }));
+            setNodes((prev) => [...prev, ...placed]);
+            setConnections((prev) => [...prev, ...built.connections]);
+            setSelectedNodeIds(new Set(placed.map((node) => node.id)));
+            setSelectedConnectionId(null);
+        },
+        [getCanvasCenter, t],
+    );
+
+    // 音频工具产物落地（第二批泳道D）：WAV 落存储后旁建音频节点，切分多条纵向排开，源→结果连线。
+    const landAudioToolResults = useCallback(
+        async (node: CanvasNodeData, results: CanvasAudioToolResult[]) => {
+            try {
+                const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                const children: CanvasNodeData[] = [];
+                for (const [index, result] of results.entries()) {
+                    const uploaded = await uploadMediaFile(result.blob, "audio");
+                    children.push({
+                        id: nanoid(),
+                        type: CanvasNodeType.Audio,
+                        title: result.title,
+                        position: { x: node.position.x + node.width + 96, y: node.position.y + index * (spec.height + 32) },
+                        width: spec.width,
+                        height: spec.height,
+                        metadata: { ...audioMetadata(uploaded), durationMs: result.durationMs, prompt: node.metadata?.prompt },
+                    });
+                }
+                if (!children.length) return;
+                setNodes((prev) => [...prev, ...children]);
+                setConnections((prev) => [...prev, ...children.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }))]);
+                setSelectedNodeIds(new Set(children.map((child) => child.id)));
+                message.success(t("canvas.audioTools.resultCreated", { count: children.length }));
+            } catch (error) {
+                message.error(`${t("canvas.audioTools.resultFailed")}：${error instanceof Error ? error.message : String(error)}`);
             }
         },
         [message, t],
@@ -3321,6 +3726,21 @@ function InfiniteCanvasPage() {
         imageInputRef.current?.click();
     }, []);
 
+    // 音频空状态直达（第二批泳道D）：上传走既有上传替换；配音打开本节点音频生成面板（不自动生成）。
+    const handleEmptyAudioAction = useCallback(
+        (node: CanvasNodeData, action: CanvasEmptyAudioAction) => {
+            if (action === "upload") {
+                handleUploadRequest(node.id);
+                return;
+            }
+            setSelectedNodeIds(new Set([node.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(node.id);
+        },
+        [handleUploadRequest],
+    );
+
+
     const handleImageInputChange = useCallback(
         async (event: ReactChangeEvent<HTMLInputElement>) => {
             const files = Array.from(event.target.files || []).filter(
@@ -3496,11 +3916,31 @@ function InfiniteCanvasPage() {
         setTitleEditing(false);
     }, [projectId, renameProject, titleDraft]);
 
-    const preventCanvasContextMenu = useCallback((event: ReactMouseEvent) => {
-        if ((event.target as HTMLElement).closest("[data-node-id]")) return;
-        event.preventDefault();
-        setContextMenu(null);
-    }, []);
+    // 画布空白右键菜单（第二批）：节点右键由节点自身处理、连线右键由连线路径处理（均 stopPropagation），
+    // 到这里的都是空白处右键。
+    const handleCanvasBlankContextMenu = useCallback(
+        (event: ReactMouseEvent) => {
+            const target = event.target as HTMLElement;
+            if (target.closest("[data-node-id],[data-node-panel]")) return;
+            event.preventDefault();
+            const connectionId = target.closest<HTMLElement>("[data-connection-id]")?.dataset.connectionId;
+            if (connectionId) {
+                setSelectedConnectionId(connectionId);
+                setSelectedNodeIds(new Set());
+                setContextMenu(null);
+                setBlankMenu(null);
+                setPortMenu(null);
+                setConnectionMenu({ x: event.clientX, y: event.clientY, connectionId });
+                return;
+            }
+            if (target.closest("[data-canvas-no-zoom]")) return;
+            setContextMenu(null);
+            setConnectionMenu(null);
+            setPortMenu(null);
+            setBlankMenu({ x: event.clientX, y: event.clientY, world: screenToCanvas(event.clientX, event.clientY) });
+        },
+        [screenToCanvas],
+    );
 
 
 
@@ -3747,6 +4187,9 @@ function InfiniteCanvasPage() {
         event.stopPropagation();
         setSelectedNodeIds((current) => (current.has(nodeId) ? current : new Set([nodeId])));
         setSelectedConnectionId(null);
+        setBlankMenu(null);
+        setConnectionMenu(null);
+        setPortMenu(null);
         setContextMenu({ type: "node", x: event.clientX, y: event.clientY, nodeId });
     }, []);
 
@@ -3838,12 +4281,28 @@ function InfiniteCanvasPage() {
     }
     const retainedPreview = retainedPreviewRef.current;
 
+    // 画布壳浮层派生数据（第二批）：连线菜单的任务 ID、端口菜单候选、节点搜索结果、键盘连线源节点名。
+    const shellNodeTypeLabel = (node: CanvasNodeData) => (isBuiltinType(node.type) ? t(`canvas.nodeTypes.${node.type}`) : getNodeDefinition(node.type)?.title || node.type);
+    const connectionMenuConnection = connectionMenu ? connections.find((connection) => connection.id === connectionMenu.connectionId) : undefined;
+    const connectionMenuTaskId = connectionMenuConnection ? connectionTaskId(connectionMenuConnection, nodes) : "";
+    const portMenuCandidates = portMenu ? portConnectCandidates(portMenu.handle, nodes, connections).map((node) => ({ id: node.id, title: node.title || t("canvas.node.untitled"), typeLabel: shellNodeTypeLabel(node) })) : [];
+    const nodeSearchResults = nodeSearchOpen ? searchCanvasNodes(nodes, nodeSearchQuery).map((match) => ({ id: match.node.id, title: match.node.title || t("canvas.node.untitled"), typeLabel: shellNodeTypeLabel(match.node) })) : [];
+    const keyboardConnectNode = keyboardConnectNodeId ? nodeById.get(keyboardConnectNodeId) : undefined;
+
     if (!projectLoaded) return <CanvasRefreshShell />;
 
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
             <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onNodesChange={setNodes} />
-            <section className="relative min-w-0 flex-1 overflow-hidden">
+            <section
+                className="relative min-w-0 flex-1 overflow-hidden"
+                onMouseMoveCapture={(event) => {
+                    const rect = containerRef.current?.getBoundingClientRect();
+                    if (rect && event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
+                        lastMouseWorldRef.current = screenToCanvas(event.clientX, event.clientY);
+                    }
+                }}
+            >
                 <CanvasTopBar
                     title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
                     titleDraft={titleDraft}
@@ -3871,7 +4330,7 @@ function InfiniteCanvasPage() {
                     onOpenTasks={() => chromeTogglePanel("tasks")}
                 />
 
-                <CanvasLeftRail activePanel={chromeActivePanel} onTogglePanel={chromeTogglePanel} timelineOpen={chromeTimelineOpen} onToggleTimeline={chromeToggleTimeline} onAddNode={(type) => createNode(type)} onUpload={() => handleUploadRequest()} />
+                <CanvasLeftRail activePanel={chromeActivePanel} onTogglePanel={chromeTogglePanel} timelineOpen={chromeTimelineOpen} onToggleTimeline={chromeToggleTimeline} onAddNode={(type) => createNode(type)} onUpload={() => handleUploadRequest()} onAddFromHistory={(entry) => addNodeFromHistory(entry)} onAddTemplate={addEmptyCanvasTemplate} />
                 <CanvasAgentFab />
 
                 <InfiniteCanvas
@@ -3882,6 +4341,9 @@ function InfiniteCanvasPage() {
                     onViewportChange={(next) => {
                         setViewport(next);
                         setContextMenu(null);
+                        setBlankMenu(null);
+                        setConnectionMenu(null);
+                        setPortMenu(null);
                     }}
                     onCanvasMouseDown={(event) => {
                         chromeClosePanel();
@@ -3900,7 +4362,7 @@ function InfiniteCanvasPage() {
                         setContextMenu(null);
                         setNodeCreatePosition(screenToCanvas(event.clientX, event.clientY));
                     }}
-                    onContextMenu={preventCanvasContextMenu}
+                    onContextMenu={handleCanvasBlankContextMenu}
                     onDrop={handleDrop}
                 >
                     <svg className="absolute left-0 top-0 h-[10000px] w-[10000px] overflow-visible" style={{ pointerEvents: "none", transform: "translateZ(0)", zIndex: 0 }}>
@@ -3923,7 +4385,10 @@ function InfiniteCanvasPage() {
                                 onContextMenu={(event) => {
                                     setSelectedConnectionId(connection.id);
                                     setSelectedNodeIds(new Set());
-                                    setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: connection.id });
+                                    setContextMenu(null);
+                                    setBlankMenu(null);
+                                    setPortMenu(null);
+                                    setConnectionMenu({ x: event.clientX, y: event.clientY, connectionId: connection.id });
                                 }}
                             />
                         ))}
@@ -4006,6 +4471,8 @@ function InfiniteCanvasPage() {
                             onContextMenu={handleNodeContextMenu}
                             onEmptyImageAction={handleEmptyImageAction}
                             onEmptyTextAction={handleEmptyTextAction}
+                            onEmptyAudioAction={handleEmptyAudioAction}
+                            onAudioToolResult={(node, results) => void landAudioToolResults(node, results)}
                             emptyTextMusicAvailable={false}
                         />
                     ))}
@@ -4032,12 +4499,35 @@ function InfiniteCanvasPage() {
                                 createNode(type, nodeCreatePosition);
                                 setNodeCreatePosition(null);
                             }}
+                            onAddFromHistory={(entry) => {
+                                addNodeFromHistory(entry, nodeCreatePosition);
+                                setNodeCreatePosition(null);
+                            }}
                             onClose={() => setNodeCreatePosition(null)}
                         />
                     ) : null}
                 </InfiniteCanvas>
 
                 {referencePickerNodeId ? <button type="button" className="absolute left-1/2 top-4 z-[90] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} onClick={exitNodeReferenceSelection}>{t(emptyActionPicker ? (emptyActionPicker.action === "upscale" ? "canvas.node.emptyPickUpscaleHint" : "canvas.node.emptyPickReverseHint") : "canvas.references.selectingHint")}</button> : null}
+
+                {keyboardConnectNode ? (
+                    <div role="status" className="absolute left-1/2 top-4 z-[90] -translate-x-1/2 whitespace-nowrap rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}>
+                        {t("canvas.shell.connectModeHint", { name: keyboardConnectNode.title || t("canvas.node.untitled") })}
+                    </div>
+                ) : null}
+
+                {nodeSearchOpen ? (
+                    <CanvasNodeSearchBox
+                        results={nodeSearchResults}
+                        query={nodeSearchQuery}
+                        onQueryChange={setNodeSearchQuery}
+                        onPick={(nodeId) => {
+                            setNodeSearchOpen(false);
+                            focusNode(nodeId);
+                        }}
+                        onClose={() => setNodeSearchOpen(false)}
+                    />
+                ) : null}
 
                 {saveError ? (
                     <div role="alert" className="absolute left-1/2 top-4 z-[90] max-w-[80%] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}>
@@ -4106,6 +4596,8 @@ function InfiniteCanvasPage() {
                     }}
                     onCrop={(node) => setCropNodeId(node.id)}
                     onCropVideo={(node) => setVideoCropNodeId(node.id)}
+                    onSplitAudio={(node) => setVideoSplit({ nodeId: node.id, mode: "extractAudio" })}
+                    onMuteVideo={(node) => setVideoSplit({ nodeId: node.id, mode: "mute" })}
                     onSplit={(node) => setSplitNodeId(node.id)}
                     onUpscale={(node) => setUpscaleNodeId(node.id)}
                     onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
@@ -4117,7 +4609,7 @@ function InfiniteCanvasPage() {
                     onReversePrompt={createImageReversePromptNodes}
                     onRetry={(node) => void handleRetryNode(node)}
                     onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
-                    onDelete={(node) => deleteNodes(new Set([node.id]))}
+                    onDelete={(node) => requestDeleteNodes(new Set([node.id]))}
                     onUngroup={(node) => ungroupSelection(new Set([node.id]))}
                     onGroupRun={handleGroupRun}
                     onGroupZip={(node) => void handleGroupZip(node)}
@@ -4157,7 +4649,7 @@ function InfiniteCanvasPage() {
                     onUndo={undoCanvas}
                     onRedo={redoCanvas}
                     onUpload={() => handleUploadRequest()}
-                    onDelete={() => deleteNodes(new Set(selectedNodeIds))}
+                    onDelete={() => requestDeleteNodes(new Set(selectedNodeIds))}
                     onClear={() => setClearConfirmOpen(true)}
                     onTidyCanvas={tidyCanvas}
                     onCanvasToolChange={setCanvasTool}
@@ -4235,11 +4727,109 @@ function InfiniteCanvasPage() {
                         }}
                         onDelete={() => {
                             if (contextMenu.type === "node") {
-                                deleteNodes(new Set([contextMenu.nodeId]));
+                                requestDeleteNodes(new Set([contextMenu.nodeId]));
                             } else {
                                 deleteConnection(contextMenu.connectionId);
                             }
                             setContextMenu(null);
+                        }}
+                    />
+                ) : null}
+
+                {blankMenu ? (
+                    <CanvasBlankContextMenu
+                        x={blankMenu.x}
+                        y={blankMenu.y}
+                        canUndo={historyState.canUndo}
+                        canRedo={historyState.canRedo}
+                        onClose={() => setBlankMenu(null)}
+                        onUpload={() => {
+                            const world = blankMenu.world;
+                            setBlankMenu(null);
+                            handleUploadRequest(undefined, world);
+                        }}
+                        onAddNode={() => {
+                            setNodeCreatePosition(blankMenu.world);
+                            setBlankMenu(null);
+                        }}
+                        onUndo={() => {
+                            setBlankMenu(null);
+                            undoCanvas();
+                        }}
+                        onRedo={() => {
+                            setBlankMenu(null);
+                            redoCanvas();
+                        }}
+                        onPaste={() => {
+                            const world = blankMenu.world;
+                            setBlankMenu(null);
+                            void pasteCopiedNodes(world).then(async (pasted) => {
+                                if (!pasted && !(await pasteSystemClipboard())) message.info(t("canvas.shell.pasteEmpty"));
+                            });
+                        }}
+                        onSelectAll={() => {
+                            setBlankMenu(null);
+                            setSelectedNodeIds(new Set(nodesRef.current.map((node) => node.id)));
+                            setSelectedConnectionId(null);
+                            setSelectionBox(null);
+                        }}
+                        onTidy={() => {
+                            setBlankMenu(null);
+                            tidyCanvas();
+                        }}
+                    />
+                ) : null}
+
+                {connectionMenu && connectionMenuConnection ? (
+                    <CanvasConnectionContextMenu
+                        x={connectionMenu.x}
+                        y={connectionMenu.y}
+                        taskId={connectionMenuTaskId}
+                        onClose={() => setConnectionMenu(null)}
+                        onDelete={() => deleteConnection(connectionMenuConnection.id)}
+                        onSelectUpstream={() => {
+                            setSelectedNodeIds(new Set([connectionMenuConnection.fromNodeId]));
+                            setSelectedConnectionId(null);
+                            setConnectionMenu(null);
+                        }}
+                        onSelectDownstream={() => {
+                            setSelectedNodeIds(new Set([connectionMenuConnection.toNodeId]));
+                            setSelectedConnectionId(null);
+                            setConnectionMenu(null);
+                        }}
+                        onSelectBoth={() => {
+                            setSelectedNodeIds(new Set([connectionMenuConnection.fromNodeId, connectionMenuConnection.toNodeId]));
+                            setSelectedConnectionId(null);
+                            setConnectionMenu(null);
+                        }}
+                        onCopyTaskId={() => {
+                            setConnectionMenu(null);
+                            if (connectionMenuTaskId) copyText(connectionMenuTaskId, t("canvas.contextMenu.copyTaskIdSuccess"));
+                        }}
+                    />
+                ) : null}
+
+                {portMenu ? (
+                    <CanvasPortConnectMenu
+                        x={portMenu.x}
+                        y={portMenu.y}
+                        candidates={portMenuCandidates}
+                        onClose={() => setPortMenu(null)}
+                        onPick={(nodeId) => {
+                            const handle = portMenu.handle;
+                            setPortMenu(null);
+                            connectNodes(handle, nodeId);
+                        }}
+                        onCreateNew={() => {
+                            const handle = portMenu.handle;
+                            const source = nodeById.get(handle.nodeId);
+                            setPortMenu(null);
+                            if (!source) return;
+                            const position =
+                                handle.handleType === "source"
+                                    ? { x: source.position.x + source.width + 160, y: source.position.y + source.height / 2 }
+                                    : { x: source.position.x - 160, y: source.position.y + source.height / 2 };
+                            setPendingConnectionCreate({ connection: handle, position });
                         }}
                     />
                 ) : null}
@@ -4266,6 +4856,10 @@ function InfiniteCanvasPage() {
 
                 {videoCropNode?.metadata?.content ? (
                     <CanvasNodeVideoCropDialog src={videoCropNode.metadata.content} title={videoCropNode.title} open={Boolean(videoCropNode)} onClose={() => setVideoCropNodeId(null)} onConfirm={(result) => void cropVideoNode(videoCropNode, result)} />
+                ) : null}
+
+                {videoSplit && videoSplitNode?.metadata?.content ? (
+                    <CanvasVideoSplitDialog src={videoSplitNode.metadata.content} title={videoSplitNode.title} mode={videoSplit.mode} open onClose={() => setVideoSplit(null)} onConfirm={(result) => void landVideoSplitResult(videoSplitNode, result)} />
                 ) : null}
 
                 {splitNode?.metadata?.content ? <CanvasNodeSplitDialog dataUrl={splitNode.metadata.content} open={Boolean(splitNode)} onClose={() => setSplitNodeId(null)} onConfirm={(params) => void splitImageNode(splitNode!, params)} /> : null}

@@ -18,6 +18,7 @@ import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
+import { insertVideoPresetPrompt } from "@/lib/canvas/video-camera-presets";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import type { TextSettingKey, TextSettingValue } from "@/components/text-settings-panel";
 import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
@@ -60,7 +61,7 @@ type CanvasNodePromptPanelProps = {
 };
 
 export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, onFocusNode, modeOverride }: CanvasNodePromptPanelProps) {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
@@ -363,7 +364,16 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                     ) : mode === "video" ? (
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                            <CanvasVideoSettingsPopover
+                                config={config}
+                                buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3"
+                                onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))}
+                                onInsertPrompt={(fragment, insertMode) => {
+                                    const result = insertVideoPresetPrompt(prompt, fragment, insertMode, i18n.language);
+                                    if (result.inserted) updatePrompt(result.prompt);
+                                    return result.inserted;
+                                }}
+                            />
                         </>
                     ) : mode === "audio" ? (
                         <>
@@ -475,6 +485,7 @@ function textConfigPatch(key: TextSettingKey, value: TextSettingValue): Partial<
 }
 
 function videoConfigPatch(key: keyof AiConfig, value: string) {
+    if (key === "count") return { count: Number(value) || 1 };
     if (key === "videoSeconds") return { seconds: value };
     if (key === "videoGenerateAudio") return { generateAudio: value };
     if (key === "videoWatermark") return { watermark: value };

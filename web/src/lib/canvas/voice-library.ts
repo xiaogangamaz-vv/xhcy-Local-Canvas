@@ -18,6 +18,19 @@ import { localForageStorage } from "@/lib/localforage-storage";
 export const VOICE_LIBRARY_STORAGE_KEY = "xhcy-canvas:voice_library";
 export const VOICE_LIBRARY_VERSION = 1;
 
+/**
+ * 存为音色的参考样本（泳道D）：生成/上传音频命名存入时记下样本出处。
+ * 平台暂无声音克隆模型，样本只是参考/试听，应用预设时不会把样本发给上游，
+ * 实际生效的仍是 voice/format/speed/instructions 参数组（UI 必须如实说明）。
+ * storageKey 优先（本地媒体存储），content 只存非 data: 的短 URL，避免大 base64 进音色库。
+ */
+export type VoicePresetSample = {
+    storageKey?: string;
+    content?: string;
+    durationMs?: number;
+    mimeType?: string;
+};
+
 export type VoicePreset = {
     id: string;
     name: string;
@@ -31,6 +44,8 @@ export type VoicePreset = {
     speed: string;
     /** 声音指令（语气/风格描述），可空。 */
     instructions: string;
+    /** 参考样本（存为音色时写入；纯参数预设无此字段，旧存量解析不受影响）。 */
+    sample?: VoicePresetSample;
     createdAt: string;
     updatedAt: string;
 };
@@ -42,6 +57,7 @@ export type NewVoicePreset = {
     format: string;
     speed: string;
     instructions?: string;
+    sample?: VoicePresetSample;
 };
 
 /** 预设落到 AiConfig 上的参数组（与 buildAudioGenerationMetadata 读取的字段同名）。 */
@@ -64,6 +80,18 @@ function parseSpeed(value: unknown): string | null {
     return normalizeAudioSpeedValue(String(value));
 }
 
+/** 样本消毒：只留字符串/有限数，content 拒绝 data: 与超长串（防 base64 撑爆音色库）；无有效出处返回 undefined。 */
+export function sanitizeVoiceSample(value: unknown): VoicePresetSample | undefined {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const raw = value as Record<string, unknown>;
+    const sample: VoicePresetSample = {};
+    if (typeof raw.storageKey === "string" && raw.storageKey) sample.storageKey = raw.storageKey;
+    if (typeof raw.content === "string" && raw.content && !raw.content.startsWith("data:") && raw.content.length <= 2048) sample.content = raw.content;
+    if (typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs) && raw.durationMs >= 0) sample.durationMs = raw.durationMs;
+    if (typeof raw.mimeType === "string" && raw.mimeType) sample.mimeType = raw.mimeType;
+    return sample.storageKey || sample.content ? sample : undefined;
+}
+
 export function createVoicePreset(input: NewVoicePreset, options?: { id?: string; now?: string }): VoicePreset {
     const now = options?.now ?? new Date().toISOString();
     return {
@@ -74,6 +102,7 @@ export function createVoicePreset(input: NewVoicePreset, options?: { id?: string
         format: isKnownFormat(input.format) ? input.format : "mp3",
         speed: parseSpeed(input.speed) ?? "1",
         instructions: typeof input.instructions === "string" ? input.instructions : "",
+        ...(sanitizeVoiceSample(input.sample) ? { sample: sanitizeVoiceSample(input.sample) } : {}),
         createdAt: now,
         updatedAt: now,
     };
@@ -90,6 +119,7 @@ export function updateVoicePreset(presets: VoicePreset[], id: string, patch: Par
                   voice: patch.voice !== undefined ? (isKnownVoice(patch.voice) ? patch.voice : preset.voice) : preset.voice,
                   format: patch.format !== undefined ? (isKnownFormat(patch.format) ? patch.format : preset.format) : preset.format,
                   speed: patch.speed !== undefined ? (parseSpeed(patch.speed) ?? preset.speed) : preset.speed,
+                  sample: patch.sample !== undefined ? sanitizeVoiceSample(patch.sample) : preset.sample,
                   id: preset.id,
                   createdAt: preset.createdAt,
                   updatedAt: now ?? new Date().toISOString(),
@@ -133,6 +163,9 @@ function parseVoicePreset(value: unknown): VoicePreset | null {
     const speed = parseSpeed(raw.speed);
     if (speed === null) return null;
     if (raw.instructions !== undefined && typeof raw.instructions !== "string") return null;
+    if (raw.sample !== undefined && (typeof raw.sample !== "object" || raw.sample === null || Array.isArray(raw.sample))) return null;
+    const sample = raw.sample === undefined ? undefined : sanitizeVoiceSample(raw.sample);
+    if (raw.sample !== undefined && !sample) return null;
     if (typeof raw.createdAt !== "string" || typeof raw.updatedAt !== "string") return null;
     return {
         id: raw.id,
@@ -142,6 +175,7 @@ function parseVoicePreset(value: unknown): VoicePreset | null {
         format: raw.format,
         speed,
         instructions: typeof raw.instructions === "string" ? raw.instructions : "",
+        ...(sample ? { sample } : {}),
         createdAt: raw.createdAt,
         updatedAt: raw.updatedAt,
     };

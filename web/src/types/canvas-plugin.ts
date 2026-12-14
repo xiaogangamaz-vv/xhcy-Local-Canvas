@@ -116,6 +116,10 @@ export type CanvasEmptyImageAction = "upload" | "imageToImage" | "upscale";
 // reversePrompt=进入参考选择模式，选中图片后复用本节点作反推预设文本、建 text 配置连线；
 // importText=打开文本文件选择，读入内容填本节点。
 export type CanvasEmptyTextAction = "textToVideo" | "reversePrompt" | "music" | "importText";
+// 音频空状态直达（第二批泳道D）：upload=对本节点上传替换；dubbing=打开本节点音频生成面板。
+export type CanvasEmptyAudioAction = "upload" | "dubbing";
+// 音频工具产物（截取/变速/切分，WAV Blob）：宿主落存储后旁建音频节点。
+export type CanvasAudioToolResult = { blob: Blob; title: string; durationMs: number; kind: "trim" | "speed" | "split" };
 
 // Full render props handed by the canvas-node skeleton to a node's InternalContent renderer.
 // Editing state, batch callbacks and mention references live in the skeleton, so built-in
@@ -147,6 +151,8 @@ export type CanvasNodeContentProps = {
     // 空状态直达动作回调（可选：未接线时内容渲染器不渲染动作行，杜绝点了没反应）。
     onEmptyImageAction?: (node: CanvasNodeData, action: CanvasEmptyImageAction) => void;
     onEmptyTextAction?: (node: CanvasNodeData, action: CanvasEmptyTextAction) => void;
+    onEmptyAudioAction?: (node: CanvasNodeData, action: CanvasEmptyAudioAction) => void;
+    onAudioToolResult?: (node: CanvasNodeData, results: CanvasAudioToolResult[]) => void;
     // 生音乐模型门控：false 时「生音乐」按钮禁用并显形原因（reason 缺省用内置文案）；undefined 视为可用。
     emptyTextMusicAvailable?: boolean;
     emptyTextMusicUnavailableReason?: string;

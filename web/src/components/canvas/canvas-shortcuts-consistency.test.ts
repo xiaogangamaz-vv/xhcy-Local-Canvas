@@ -110,7 +110,7 @@ const ROWS: Row[] = [
         bindings: [
             ["page handler", /event\.key === "Delete"/],
             ["page handler", /event\.key === "Backspace"/],
-            ["page handler", /deleteNodes\(/],
+            ["page handler", /requestDeleteNodes\(/],
         ],
     },
     {
@@ -174,6 +174,18 @@ const ROWS: Row[] = [
             ["canvas node", /pluginContext\?\.openPanel\(\)/],
         ],
     },
+    // 第二批新增（泳道A）：分类在 canvas-shell-actions，绑定证据为 handler 分支 + 分类函数。
+    { name: "tab creates a node", declaration: 'keys={["Tab"]} value={t("canvas.shortcut.createNode")}', bindings: [["page handler", /classifyShellShortcut\(event\)/], ["page handler", /shellAction === "createNode"/]] },
+    { name: "duplicate selection (Ctrl/Cmd+D)", declaration: 'keys={["Ctrl / Cmd", "D"]} value={t("canvas.shortcut.duplicate")}', bindings: [["page handler", /shellAction === "duplicateSelection"/], ["page handler", /duplicateSelectedNodes\(\)/]] },
+    { name: "alt + drag duplicates node", declaration: 'keys={["Alt", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.altDuplicate")}', bindings: [["page", /altDuplicate: event\.altKey/]] },
+    { name: "merge groups (Ctrl/Cmd+Alt+G)", declaration: 'keys={["Ctrl / Cmd", "Alt", "G"]} value={t("canvas.shortcut.mergeGroups")}', bindings: [["page handler", /shellAction === "mergeGroups"/], ["page handler", /mergeSelectedGroups\(\)/]] },
+    { name: "keyboard connect mode (Ctrl/Cmd+L)", declaration: 'keys={["Ctrl / Cmd", "L"]} value={t("canvas.shortcut.connectMode")}', bindings: [["page handler", /shellAction === "connectMode"/], ["page handler", /startKeyboardConnect\(\)/]] },
+    { name: "search nodes (Ctrl/Cmd+F)", declaration: 'keys={["Ctrl / Cmd", "F"]} value={t("canvas.shortcut.searchNodes")}', bindings: [["page handler", /shellAction === "searchNodes"/], ["page handler", /setNodeSearchOpen\(true\)/]] },
+    { name: "select tool (V)", declaration: 'keys={["V"]} value={t("canvas.shortcut.toolSelect")}', bindings: [["page handler", /shellAction === "toolSelect"/]] },
+    { name: "pan tool (H)", declaration: 'keys={["H"]} value={t("canvas.shortcut.toolPan")}', bindings: [["page handler", /shellAction === "toolPan"/]] },
+    { name: "hold space + drag pans", declaration: 'keys={["Space", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.spacePan")}', bindings: [["page", /spacePanRef\.current\.held = true/]] },
+    { name: "fit canvas (Ctrl/Cmd+0)", declaration: 'keys={["Ctrl / Cmd", "0"]} value={t("canvas.shortcut.fitCanvas")}', bindings: [["page handler", /shellAction === "fitCanvas"/], ["page handler", /resetViewport\(\)/]] },
+    { name: "fit selection (.)", declaration: 'keys={["."]} value={t("canvas.shortcut.fitSelection")}', bindings: [["page handler", /shellAction === "fitSelection"/], ["page handler", /fitViewportToNodes\(selected, size\)/]] },
     {
         name: "dropping media files uploads them as nodes",
         declaration: 'keys={[t("canvas.shortcut.dropMedia")]}',

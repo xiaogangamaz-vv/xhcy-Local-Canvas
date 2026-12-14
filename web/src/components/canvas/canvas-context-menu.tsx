@@ -1,6 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { BetweenHorizontalStart, Braces, Copy, Download, FileText, Hash, LayoutDashboard, GalleryHorizontalEnd, GalleryHorizontal, Group, LayoutGrid, Lock, LockOpen, Plus, Star, Trash2, Ungroup, UserPlus, Zap } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, BetweenHorizontalStart, Braces, ClipboardPaste, Copy, Download, FileText, Hash, LayoutDashboard, GalleryHorizontalEnd, GalleryHorizontal, Group, LayoutGrid, Link2, Lock, LockOpen, Plus, Redo2, Search, SquareDashedMousePointer, Star, Trash2, Undo2, Ungroup, Upload, UserPlus, Waypoints, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -81,13 +81,276 @@ export function CanvasNodeContextMenu({ menu, node, canCaptureVideoFrame, canCop
     );
 }
 
-function MenuButton({ icon, label, onClick, danger = false }: { icon: ReactNode; label: string; onClick?: () => void; danger?: boolean }) {
+function MenuButton({ icon, label, onClick, danger = false, disabled = false, hint }: { icon: ReactNode; label: string; onClick?: () => void; danger?: boolean; disabled?: boolean; hint?: string }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     return (
-        <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:opacity-80" style={{ color: danger ? theme.error.text : theme.node.text }} onClick={onClick}>
+        <button
+            type="button"
+            disabled={disabled}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors enabled:hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-45"
+            style={{ color: danger ? theme.error.text : theme.node.text }}
+            onClick={onClick}
+        >
             {icon}
-            <span>{label}</span>
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+            {hint ? (
+                <span className="shrink-0 text-[10px]" style={{ color: theme.node.muted }}>
+                    {hint}
+                </span>
+            ) : null}
         </button>
+    );
+}
+
+function MenuDivider() {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    return <div className="my-1 border-t" style={{ borderColor: theme.toolbar.border }} />;
+}
+
+/** 浮层菜单外壳：点任意处关闭（与节点右键菜单同一口径，ant 弹层内点击不关）。 */
+function ShellMenuShell({ x, y, onClose, children }: { x: number; y: number; onClose: () => void; children: ReactNode }) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    useEffect(() => {
+        const close = (event: PointerEvent) => {
+            const target = event.target;
+            if (target instanceof Element && target.closest(".ant-popover")) return;
+            onClose();
+        };
+        window.addEventListener("pointerdown", close);
+        return () => window.removeEventListener("pointerdown", close);
+    }, [onClose]);
+    // 菜单不溢出视口右/下缘：按估算宽高钳制（与节点菜单的固定定位同口径）。
+    const left = Math.max(8, Math.min(x, window.innerWidth - 232));
+    const top = Math.max(8, Math.min(y, window.innerHeight - 320));
+    return (
+        <div
+            className="fixed z-[80] max-h-[70vh] min-w-44 overflow-y-auto rounded-xl border py-1 shadow-2xl thin-scrollbar"
+            style={{ left, top, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.preventDefault()}
+        >
+            {children}
+        </div>
+    );
+}
+
+/** 画布空白右键菜单（ComfyReel 第二批）：上传/添加节点/撤销/重做/粘贴/全选/整理布局，全部复用页面既有动作。 */
+export function CanvasBlankContextMenu({
+    x,
+    y,
+    canUndo,
+    canRedo,
+    onClose,
+    onUpload,
+    onAddNode,
+    onUndo,
+    onRedo,
+    onPaste,
+    onSelectAll,
+    onTidy,
+}: {
+    x: number;
+    y: number;
+    canUndo: boolean;
+    canRedo: boolean;
+    onClose: () => void;
+    onUpload: () => void;
+    onAddNode: () => void;
+    onUndo: () => void;
+    onRedo: () => void;
+    onPaste: () => void;
+    onSelectAll: () => void;
+    onTidy: () => void;
+}) {
+    const { t } = useTranslation();
+    return (
+        <ShellMenuShell x={x} y={y} onClose={onClose}>
+            <MenuButton icon={<Upload className="size-4" />} label={t("canvas.toolbar.upload")} onClick={onUpload} />
+            <MenuButton icon={<Plus className="size-4" />} label={t("canvas.shell.addNode")} hint="Tab" onClick={onAddNode} />
+            <MenuDivider />
+            <MenuButton icon={<Undo2 className="size-4" />} label={t("canvas.undo")} hint="Ctrl+Z" disabled={!canUndo} onClick={onUndo} />
+            <MenuButton icon={<Redo2 className="size-4" />} label={t("canvas.redo")} hint="Ctrl+Shift+Z" disabled={!canRedo} onClick={onRedo} />
+            <MenuButton icon={<ClipboardPaste className="size-4" />} label={t("canvas.shell.paste")} hint="Ctrl+V" onClick={onPaste} />
+            <MenuDivider />
+            <MenuButton icon={<SquareDashedMousePointer className="size-4" />} label={t("canvas.shortcut.selectAll")} hint="Ctrl+A" onClick={onSelectAll} />
+            <MenuButton icon={<LayoutDashboard className="size-4" />} label={t("canvas.toolbar.tidy")} onClick={onTidy} />
+        </ShellMenuShell>
+    );
+}
+
+/** 连线右键菜单（ComfyReel 第二批）：删线/选上游/选下游/选两端/复制任务 ID（无任务 ID 禁用并注明原因）。 */
+export function CanvasConnectionContextMenu({
+    x,
+    y,
+    taskId,
+    onClose,
+    onDelete,
+    onSelectUpstream,
+    onSelectDownstream,
+    onSelectBoth,
+    onCopyTaskId,
+}: {
+    x: number;
+    y: number;
+    taskId: string;
+    onClose: () => void;
+    onDelete: () => void;
+    onSelectUpstream: () => void;
+    onSelectDownstream: () => void;
+    onSelectBoth: () => void;
+    onCopyTaskId: () => void;
+}) {
+    const { t } = useTranslation();
+    return (
+        <ShellMenuShell x={x} y={y} onClose={onClose}>
+            <MenuButton icon={<ArrowUpFromLine className="size-4" />} label={t("canvas.shell.selectUpstream")} onClick={onSelectUpstream} />
+            <MenuButton icon={<ArrowDownToLine className="size-4" />} label={t("canvas.shell.selectDownstream")} onClick={onSelectDownstream} />
+            <MenuButton icon={<Waypoints className="size-4" />} label={t("canvas.shell.selectBothEnds")} onClick={onSelectBoth} />
+            <MenuDivider />
+            <MenuButton
+                icon={<Hash className="size-4" />}
+                label={t("canvas.contextMenu.copyTaskId")}
+                hint={taskId ? undefined : t("canvas.shell.noTaskId")}
+                disabled={!taskId}
+                onClick={onCopyTaskId}
+            />
+            <MenuDivider />
+            <MenuButton icon={<Trash2 className="size-4" />} label={t("canvas.shell.deleteConnection")} onClick={onDelete} danger />
+        </ShellMenuShell>
+    );
+}
+
+/**
+ * 点端口弹菜单选连节点（ComfyReel 第二批）：候选已按连线准入过滤（页面侧 portConnectCandidates），
+ * 点选即连线；底部「新建节点并连线」触发现有连线创建菜单。无候选时明示原因，不给空菜单。
+ */
+export function CanvasPortConnectMenu({
+    x,
+    y,
+    candidates,
+    onClose,
+    onPick,
+    onCreateNew,
+}: {
+    x: number;
+    y: number;
+    candidates: Array<{ id: string; title: string; typeLabel: string }>;
+    onClose: () => void;
+    onPick: (nodeId: string) => void;
+    onCreateNew: () => void;
+}) {
+    const { t } = useTranslation();
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    return (
+        <ShellMenuShell x={x} y={y} onClose={onClose}>
+            <div className="px-3 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wide" style={{ color: theme.node.muted }}>
+                {t("canvas.shell.connectTo")}
+            </div>
+            {candidates.length ? (
+                candidates.map((candidate) => (
+                    <MenuButton key={candidate.id} icon={<Link2 className="size-4" />} label={candidate.title} hint={candidate.typeLabel} onClick={() => onPick(candidate.id)} />
+                ))
+            ) : (
+                <div className="px-3 py-2 text-xs" style={{ color: theme.node.muted }}>
+                    {t("canvas.shell.noConnectableNodes")}
+                </div>
+            )}
+            <MenuDivider />
+            <MenuButton icon={<Plus className="size-4" />} label={t("canvas.shell.createAndConnect")} onClick={onCreateNew} />
+        </ShellMenuShell>
+    );
+}
+
+/**
+ * 节点搜索浮层（Ctrl/Cmd+F）：输入过滤、上下键移动、回车定位并选中、Esc 关闭。
+ * 结果由页面侧 searchCanvasNodes 给出；本组件只管输入与高亮行。
+ */
+export function CanvasNodeSearchBox({
+    results,
+    query,
+    onQueryChange,
+    onPick,
+    onClose,
+}: {
+    results: Array<{ id: string; title: string; typeLabel: string }>;
+    query: string;
+    onQueryChange: (query: string) => void;
+    onPick: (nodeId: string) => void;
+    onClose: () => void;
+}) {
+    const { t } = useTranslation();
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const inputRef = useRef<HTMLInputElement>(null);
+    const [activeIndex, setActiveIndex] = useState(0);
+    useEffect(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+    }, []);
+    useEffect(() => setActiveIndex(0), [query]);
+    const active = results[Math.min(activeIndex, Math.max(0, results.length - 1))];
+    return (
+        <div
+            data-canvas-shortcuts-ignore
+            data-canvas-no-zoom
+            className="absolute left-1/2 top-16 z-[95] w-[min(420px,calc(100%-32px))] -translate-x-1/2 overflow-hidden rounded-2xl border shadow-2xl"
+            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+        >
+            <div className="flex items-center gap-2 border-b px-3 py-2.5" style={{ borderColor: theme.toolbar.border }}>
+                <Search className="size-4 shrink-0" style={{ color: theme.node.muted }} />
+                <input
+                    ref={inputRef}
+                    value={query}
+                    placeholder={t("canvas.shell.searchNodesPlaceholder")}
+                    aria-label={t("canvas.shell.searchNodesPlaceholder")}
+                    className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+                    onChange={(event) => onQueryChange(event.target.value)}
+                    onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.key === "Escape") {
+                            event.preventDefault();
+                            onClose();
+                        } else if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            setActiveIndex((index) => (results.length ? (index + 1) % results.length : 0));
+                        } else if (event.key === "ArrowUp") {
+                            event.preventDefault();
+                            setActiveIndex((index) => (results.length ? (index - 1 + results.length) % results.length : 0));
+                        } else if (event.key === "Enter" && active) {
+                            event.preventDefault();
+                            onPick(active.id);
+                        }
+                    }}
+                />
+                <span className="shrink-0 text-[10px]" style={{ color: theme.node.muted }}>
+                    Esc
+                </span>
+            </div>
+            <div className="max-h-[320px] overflow-y-auto py-1 thin-scrollbar">
+                {results.length ? (
+                    results.map((result, index) => (
+                        <button
+                            key={result.id}
+                            type="button"
+                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:opacity-80"
+                            style={{ background: index === activeIndex ? theme.toolbar.activeBg : "transparent", color: theme.node.text }}
+                            onMouseEnter={() => setActiveIndex(index)}
+                            onClick={() => onPick(result.id)}
+                        >
+                            <span className="min-w-0 flex-1 truncate">{result.title}</span>
+                            <span className="shrink-0 text-[10px]" style={{ color: theme.node.muted }}>
+                                {result.typeLabel}
+                            </span>
+                        </button>
+                    ))
+                ) : (
+                    <div className="px-3 py-3 text-xs" style={{ color: theme.node.muted }}>
+                        {t("canvas.shell.searchNoResults")}
+                    </div>
+                )}
+            </div>
+        </div>
     );
 }

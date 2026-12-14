@@ -1,21 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { App, Button, Input, Popconfirm, Select } from "antd";
-import { Check, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Check, Pencil, Play, Plus, Trash2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { audioVoiceLabel } from "@/lib/audio-generation";
+import { getMediaBlob } from "@/services/file-storage";
 import type { CanvasTheme } from "@/lib/canvas-theme";
-import {
-    createVoicePreset,
-    loadVoiceLibrary,
-    removeVoicePreset,
-    saveVoiceLibrary,
-    updateVoicePreset,
-    voicePresetConfig,
-    type VoiceLibraryLoad,
-    type VoicePreset,
-    type VoicePresetConfig,
-} from "@/lib/canvas/voice-library";
+import { createVoicePreset, loadVoiceLibrary, removeVoicePreset, saveVoiceLibrary, updateVoicePreset, voicePresetConfig, type VoiceLibraryLoad, type VoicePreset, type VoicePresetConfig } from "@/lib/canvas/voice-library";
 
 /**
  * 音色库的读写 hook：先加载已保存音色、加载完成前不许写（#12b），变更即落盘
@@ -25,6 +16,9 @@ import {
  * 已保存的整份音色库覆盖成空基线上的新列表——故写操作一律等 loaded；
  * 加载本身失败（存储读不到）显形为 loadError 并同样禁写，不静默当空库。
  */
+/** 音色库变更广播：音频节点「存为音色」与预设条是不同 hook 实例，靠此事件同步刷新。 */
+export const VOICE_LIBRARY_CHANGED_EVENT = "xhcy:voice-library-changed";
+
 export function useVoiceLibrary() {
     const { message } = App.useApp();
     const { t } = useTranslation();
@@ -34,26 +28,34 @@ export function useVoiceLibrary() {
 
     useEffect(() => {
         let live = true;
-        void loadVoiceLibrary().then(
-            (next) => {
-                if (!live) return;
-                setState(next);
-                setLoaded(true);
-            },
-            (error: unknown) => {
-                if (!live) return;
-                setLoadError(error instanceof Error ? error.message : String(error));
-            },
-        );
+        const load = () =>
+            loadVoiceLibrary().then(
+                (next) => {
+                    if (!live) return;
+                    setState(next);
+                    setLoaded(true);
+                },
+                (error: unknown) => {
+                    if (!live) return;
+                    setLoadError(error instanceof Error ? error.message : String(error));
+                },
+            );
+        void load();
+        const onChanged = () => void load();
+        window.addEventListener(VOICE_LIBRARY_CHANGED_EVENT, onChanged);
         return () => {
             live = false;
+            window.removeEventListener(VOICE_LIBRARY_CHANGED_EVENT, onChanged);
         };
     }, []);
 
     const commit = useCallback(
         (next: VoicePreset[]) => {
             setState((current) => ({ ...current, presets: next }));
-            void saveVoiceLibrary(next).catch(() => message.error(t("settingsPanels.audio.presets.saveFailed")));
+            void saveVoiceLibrary(next).then(
+                () => window.dispatchEvent(new Event(VOICE_LIBRARY_CHANGED_EVENT)),
+                () => message.error(t("settingsPanels.audio.presets.saveFailed")),
+            );
         },
         [message, t],
     );
@@ -157,7 +159,7 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                 loading={!library.loaded && !library.loadError}
                 value={selectedId}
                 placeholder={t("settingsPanels.audio.presets.selectPlaceholder")}
-                options={library.presets.map((preset) => ({ value: preset.id, label: `${preset.name} · ${audioVoiceLabel(preset.voice)}` }))}
+                options={library.presets.map((preset) => ({ value: preset.id, label: `${preset.name} · ${audioVoiceLabel(preset.voice)}${preset.sample ? ` · ${t("canvas.audioTools.voiceSampleBadge")}` : ""}` }))}
                 onChange={applyPreset}
                 allowClear
                 onClear={() => setSelectedId(undefined)}
@@ -179,17 +181,70 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                             <div key={preset.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5" style={{ background: theme.node.fill }}>
                                 {renamingId === preset.id ? (
                                     <>
-                                        <Input size="small" value={renameText} onChange={(event) => setRenameText(event.target.value)} autoFocus onPressEnter={() => { if (renameText.trim()) library.update(preset.id, { name: renameText.trim() }); setRenamingId(null); }} />
-                                        <Button type="text" size="small" icon={<Check className="size-3.5" />} onClick={() => { if (renameText.trim()) library.update(preset.id, { name: renameText.trim() }); setRenamingId(null); }} />
+                                        <Input
+                                            size="small"
+                                            value={renameText}
+                                            onChange={(event) => setRenameText(event.target.value)}
+                                            autoFocus
+                                            onPressEnter={() => {
+                                                if (renameText.trim()) library.update(preset.id, { name: renameText.trim() });
+                                                setRenamingId(null);
+                                            }}
+                                        />
+                                        <Button
+                                            type="text"
+                                            size="small"
+                                            icon={<Check className="size-3.5" />}
+                                            onClick={() => {
+                                                if (renameText.trim()) library.update(preset.id, { name: renameText.trim() });
+                                                setRenamingId(null);
+                                            }}
+                                        />
                                         <Button type="text" size="small" icon={<X className="size-3.5" />} onClick={() => setRenamingId(null)} />
                                     </>
                                 ) : (
                                     <>
-                                        <span className="min-w-0 flex-1 truncate text-sm">{preset.name}</span>
+                                        <span className="min-w-0 flex-1 truncate text-sm">
+                                            {preset.name}
+                                            {preset.sample ? (
+                                                <span className="ml-1.5 rounded px-1 py-0.5 text-[10px]" style={{ background: theme.toolbar.activeBg, color: muted }} title={t("canvas.audioTools.voiceSampleNote")}>
+                                                    {t("canvas.audioTools.voiceSampleBadge")}
+                                                </span>
+                                            ) : null}
+                                        </span>
+                                        {preset.sample ? (
+                                            <Button
+                                                type="text"
+                                                size="small"
+                                                icon={<Play className="size-3.5" />}
+                                                title={t("canvas.audioTools.voiceSamplePlay")}
+                                                onClick={() => {
+                                                    void (async () => {
+                                                        const sample = preset.sample!;
+                                                        const src = sample.storageKey
+                                                            ? await getMediaBlob(sample.storageKey)
+                                                                  .then((blob) => (blob ? URL.createObjectURL(blob) : null))
+                                                                  .catch(() => null)
+                                                            : sample.content;
+                                                        if (!src) return message.error(t("canvas.node.mediaSourceMissing"));
+                                                        await new Audio(src).play().catch((error: unknown) => message.error(error instanceof Error ? error.message : String(error)));
+                                                    })();
+                                                }}
+                                            />
+                                        ) : null}
                                         <span className="shrink-0 text-xs" style={{ color: muted }}>
                                             {audioVoiceLabel(preset.voice)} · {preset.model || t("settingsPanels.audio.presets.modelCurrent")}
                                         </span>
-                                        <Button type="text" size="small" icon={<Pencil className="size-3.5" />} disabled={unavailable} onClick={() => { setRenamingId(preset.id); setRenameText(preset.name); }} />
+                                        <Button
+                                            type="text"
+                                            size="small"
+                                            icon={<Pencil className="size-3.5" />}
+                                            disabled={unavailable}
+                                            onClick={() => {
+                                                setRenamingId(preset.id);
+                                                setRenameText(preset.name);
+                                            }}
+                                        />
                                         <Popconfirm title={t("settingsPanels.audio.presets.deleteConfirm")} onConfirm={() => library.remove(preset.id)} okText={t("settingsPanels.audio.presets.delete")} cancelText={t("canvas.dubbing.close")}>
                                             <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} disabled={unavailable} />
                                         </Popconfirm>
@@ -198,18 +253,26 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                             </div>
                         ))
                     ) : (
-                        <div className="text-xs" style={{ color: muted }}>{t("settingsPanels.audio.presets.empty")}</div>
+                        <div className="text-xs" style={{ color: muted }}>
+                            {t("settingsPanels.audio.presets.empty")}
+                        </div>
                     )}
                 </div>
             ) : null}
             {!library.loaded && !library.loadError ? (
-                <div className="text-xs" style={{ color: muted }}>{t("settingsPanels.audio.presets.loading")}</div>
+                <div className="text-xs" style={{ color: muted }}>
+                    {t("settingsPanels.audio.presets.loading")}
+                </div>
             ) : null}
             {library.loadError ? (
-                <div className="text-xs" style={{ color: theme.error.strong }}>{t("settingsPanels.audio.presets.loadFailed", { error: library.loadError })}</div>
+                <div className="text-xs" style={{ color: theme.error.strong }}>
+                    {t("settingsPanels.audio.presets.loadFailed", { error: library.loadError })}
+                </div>
             ) : null}
             {library.corrupt ? (
-                <div className="text-xs" style={{ color: theme.error.strong }}>{t("settingsPanels.audio.presets.corrupt")}</div>
+                <div className="text-xs" style={{ color: theme.error.strong }}>
+                    {t("settingsPanels.audio.presets.corrupt")}
+                </div>
             ) : null}
             <div className="text-xs leading-5" style={{ color: muted }}>
                 {t("settingsPanels.audio.presets.hint")}

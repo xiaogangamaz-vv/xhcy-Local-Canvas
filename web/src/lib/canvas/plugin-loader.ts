@@ -1,6 +1,7 @@
 import { registerNodeDefinitions, unregisterPluginNodes } from "@/lib/canvas/node-registry";
 import { derivePluginCapabilities, validatePluginManifest } from "@/lib/canvas/plugin-admission";
 import { getPluginRuntime } from "@/lib/canvas/plugin-runtime";
+import { registerPreinstalledNodes, restorePreinstalledNodes } from "@/lib/canvas/preinstalled-nodes";
 import { evaluateIfTrusted, hashPluginSource, pluginTrustState, type PluginTrustState } from "@/lib/canvas/plugin-trust";
 import { usePluginStore, type DeclaredPluginMeta, type InstalledPlugin } from "@/stores/canvas/use-plugin-store";
 import type { CanvasPlugin } from "@/types/canvas-plugin";
@@ -59,6 +60,8 @@ export function deactivatePlugin(pluginId: string) {
     cleanups.get(pluginId)?.();
     cleanups.delete(pluginId);
     unregisterPluginNodes(pluginId);
+    // 预装等价节点（memo/全景）回落：同名插件停用/卸载后类型仍开箱可用，不落缺失占位。
+    restorePreinstalledNodes(pluginId);
 }
 
 // 失败原文摘录：单行化并截断，够定位问题又不把整页 HTML 灌进管理面。
@@ -275,6 +278,7 @@ let loaded = false;
 export async function ensurePluginsLoaded() {
     if (loaded) return;
     loaded = true;
+    registerPreinstalledNodes(); // 先注册预装等价节点，已安装的同名插件随后激活覆盖。
     await usePluginStore.persist.rehydrate();
     await loadLocalPlugins(); // Stage local plugins first (no evaluation), then activate trusted enabled records.
     const records = usePluginStore.getState().plugins.filter((record) => record.enabled);

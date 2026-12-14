@@ -80,6 +80,9 @@ export type CanvasNodeMetadata = {
     seed?: string;
     negativePrompt?: string;
     count?: number;
+    // 第二批：文本节点背景色板 id（text-node-appearance）与预装节点（便利贴等）颜色。
+    textBackground?: string;
+    pluginColor?: string;
     textCount?: number;
     texts?: CanvasNodeText[];
     primaryTextId?: string;

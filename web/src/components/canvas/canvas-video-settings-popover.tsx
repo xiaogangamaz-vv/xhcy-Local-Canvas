@@ -1,21 +1,31 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Settings2 } from "lucide-react";
+import { Clapperboard, Settings2 } from "lucide-react";
 import { Button } from "antd";
+import { useTranslation } from "react-i18next";
 
 import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { VIDEO_COUNT_MAX, VIDEO_COUNT_MIN, VIDEO_QUALITY_TIER_OPTIONS, clampVideoCount, planParallelVideoGeneration } from "@/lib/canvas/video-generation-params";
+import { CanvasVideoPresetDialog, type VideoPresetInsertMode } from "./canvas-video-preset-dialog";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 
 type CanvasVideoSettingsPopoverProps = {
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
+    /**
+     * 预设片段插入提示词（协调员在提示词面板/配置面板接线：用 insertVideoPresetPrompt
+     * 组装后 setPrompt + onPromptChange，返回是否真插入）。未接线时预设弹窗降级为复制片段并明示。
+     */
+    onInsertPrompt?: (fragment: string, mode: VideoPresetInsertMode) => boolean;
     buttonClassName?: string;
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
 };
 
-export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
+export function CanvasVideoSettingsPopover({ config, onConfigChange, onInsertPrompt, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
+    const [presetOpen, setPresetOpen] = useState(false);
+    const videoCount = clampVideoCount(config.count);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
@@ -43,7 +53,7 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
         };
     }, [open]);
 
-    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} /> : null;
+    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} onOpenPresets={() => setPresetOpen(true)} /> : null;
 
     return (
         <>
@@ -51,10 +61,12 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="truncate">
                         {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)} · {videoSecondsLabel(config.videoSeconds)} · {videoModeLabel(config.videoMode)}
+                        {videoCount > 1 ? ` · ×${videoCount}` : ""}
                     </span>
                 </Button>
             </span>
             {panel}
+            <CanvasVideoPresetDialog open={presetOpen} onClose={() => setPresetOpen(false)} onInsertPrompt={onInsertPrompt} />
         </>
     );
 }
@@ -66,6 +78,7 @@ function VideoSettingsPortal({
     theme,
     config,
     onConfigChange,
+    onOpenPresets,
 }: {
     buttonRect: DOMRect;
     panelRef: RefObject<HTMLDivElement | null>;
@@ -73,7 +86,11 @@ function VideoSettingsPortal({
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
+    onOpenPresets: () => void;
 }) {
+    const { t } = useTranslation();
+    const videoCount = clampVideoCount(config.count);
+    const plan = planParallelVideoGeneration(videoCount, config.seed);
     const width = 356;
     const gap = 8;
     const margin = 12;
@@ -105,6 +122,55 @@ function VideoSettingsPortal({
             onClick={(event) => event.stopPropagation()}
         >
             <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <div className="mt-4 space-y-4">
+                <div className="space-y-2.5">
+                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                        {t("canvas.videoParams.count")}
+                    </div>
+                    <div className="grid grid-cols-4 gap-2.5">
+                        {Array.from({ length: VIDEO_COUNT_MAX - VIDEO_COUNT_MIN + 1 }, (_, index) => VIDEO_COUNT_MIN + index).map((count) => (
+                            <button
+                                key={count}
+                                type="button"
+                                className="h-9 cursor-pointer rounded-full border px-2 text-sm transition hover:opacity-80"
+                                style={{ background: "transparent", borderColor: videoCount === count ? theme.node.text : theme.node.stroke, color: theme.node.text }}
+                                onMouseDown={(event) => event.stopPropagation()}
+                                onClick={() => onConfigChange("count", String(count))}
+                            >
+                                {count}
+                            </button>
+                        ))}
+                    </div>
+                    <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                        {videoCount > 1 ? t("canvas.videoParams.countParallelHint", { count: videoCount, concurrent: plan.maxConcurrent, queued: plan.queuedCount }) : t("canvas.videoParams.countHint")}
+                    </p>
+                </div>
+                <div className="space-y-2.5">
+                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                        {t("canvas.videoParams.qualityTier")}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                        {VIDEO_QUALITY_TIER_OPTIONS.map((tier) => (
+                            <button key={tier} type="button" disabled title={t("canvas.videoParams.qualityTierUnsupported")} className="h-9 cursor-not-allowed rounded-full border px-2 text-sm opacity-35" style={{ background: "transparent", borderColor: theme.node.stroke, color: theme.node.text }}>
+                                {t(`canvas.videoParams.qualityTier_${tier}`)}
+                            </button>
+                        ))}
+                    </div>
+                    <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                        {t("canvas.videoParams.qualityTierUnsupported")}
+                    </p>
+                </div>
+                <button
+                    type="button"
+                    className="flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border px-2 text-sm transition hover:opacity-80"
+                    style={{ background: "transparent", borderColor: theme.node.stroke, color: theme.node.text }}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={onOpenPresets}
+                >
+                    <Clapperboard className="size-3.5" />
+                    {t("canvas.videoPresets.open")}
+                </button>
+            </div>
         </div>,
         document.body,
     );

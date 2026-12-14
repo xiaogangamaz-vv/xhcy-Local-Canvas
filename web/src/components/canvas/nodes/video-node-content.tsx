@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Play, RefreshCw, Video, VideoOff } from "lucide-react";
+import { Image as ImageIcon, Images, Play, RefreshCw, Upload, Video, VideoOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { CanvasTheme } from "@/lib/canvas-theme";
+import { imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
+import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { clampRestorePosition, clampVolume, shouldApplyRestoreSeek, shouldSavePlaybackPosition, videoPlaybackFingerprint, type VideoPlaybackEntry } from "@/lib/canvas/video-playback";
 import { requestVideoPoster, videoPosterKey } from "@/lib/canvas/video-poster";
-import { getMediaBlob } from "@/services/file-storage";
-import { getImagePreviewRevision, isVideoPosterFailed, subscribeImagePreviews, videoPosterUrlFor } from "@/services/image-storage";
+import { getMediaBlob, uploadMediaFile } from "@/services/file-storage";
+import { getImagePreviewRevision, isVideoPosterFailed, subscribeImagePreviews, uploadImage, videoPosterUrlFor } from "@/services/image-storage";
+import { CanvasNodeType } from "@/types/canvas";
 import { loadVideoPlayback, saveVideoPlayback } from "@/services/video-playback-storage";
 import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
 import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
 
-export function VideoNodeContent({ node, theme, onRetry }: CanvasNodeContentProps) {
+export function VideoNodeContent({ node, theme, onRetry, pluginContext }: CanvasNodeContentProps) {
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const hoverPlayEnabled = useCanvasPreferencesStore((state) => state.videoHoverPlay);
@@ -136,13 +139,7 @@ export function VideoNodeContent({ node, theme, onRetry }: CanvasNodeContentProp
         [],
     );
 
-    if (!content)
-        return (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
-                <Video className="size-7 opacity-35" />
-                <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
-            </div>
-        );
+    if (!content) return <EmptyVideoContent node={node} theme={theme} pluginContext={pluginContext} />;
     const handleSourceError = () => {
         const atContent = content;
         if (!storageKey) {
@@ -263,5 +260,166 @@ function VideoPlayButton({ theme, label, showIcon, onPlay }: { theme: CanvasThem
                 </span>
             ) : null}
         </button>
+    );
+}
+
+/**
+ * 视频空状态直达动作（ComfyReel 第二批泳道C）：上传视频 / 首帧选 1 图 / 首尾帧选 2 图。
+ * 选图后在本节点左侧建图片节点并连线、把本节点设为首尾帧模式（videoMode="frames"，
+ * 参考顺序即连线顺序：先连首帧、后连尾帧），不自动生成。建节点/连线走宿主既有
+ * pluginContext.applyOps（与 Agent ops 同一落地与连线准入校验），无需 project.tsx 新增接线；
+ * 宿主未注入 pluginContext 时不渲染动作行，杜绝点了没反应（与图片空状态同口径）。
+ * 已有上游图片时首/尾帧顺序会被既有参考占位，明确拦截并给出原因，不假装设好了首尾帧。
+ */
+function EmptyVideoContent({ node, theme, pluginContext }: Pick<CanvasNodeContentProps, "node" | "theme" | "pluginContext">) {
+    const { t } = useTranslation();
+    const videoInputRef = useRef<HTMLInputElement>(null);
+    const frameInputRef = useRef<HTMLInputElement>(null);
+    const frameCountRef = useRef<1 | 2>(1);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+
+    const run = async (action: () => Promise<void>) => {
+        if (busy) return;
+        setBusy(true);
+        setError("");
+        try {
+            await action();
+        } catch (actionError) {
+            setError(actionError instanceof Error ? actionError.message : String(actionError));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleUploadVideo = (file: File | undefined) => {
+        if (!file || !pluginContext) return;
+        void run(async () => {
+            const video = await uploadMediaFile(file, "video");
+            const size = fitNodeSize(video.width || 1280, video.height || 720, 420, 420);
+            pluginContext.updateNode({ title: file.name, width: size.width, height: size.height });
+            pluginContext.updateMetadata({ ...videoMetadata(video), errorDetails: undefined, uploading: undefined });
+        });
+    };
+
+    const handlePickFrames = (files: File[]) => {
+        if (!pluginContext) return;
+        const expected = frameCountRef.current;
+        void run(async () => {
+            if (files.length !== expected) throw new Error(t(expected === 1 ? "canvas.node.emptyVideoFirstFrameCount" : "canvas.node.emptyVideoFirstLastCount", { count: files.length }));
+            const upstreamImages = pluginContext.getUpstream().filter((item) => item.type === CanvasNodeType.Image && item.metadata?.content);
+            if (upstreamImages.length) throw new Error(t("canvas.node.emptyVideoFramesBlocked"));
+            const uploaded = await Promise.all(files.map((file) => uploadImage(file)));
+            const gap = 96;
+            const ids = uploaded.map((_, index) => `image-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`);
+            const sizes = uploaded.map((image) => fitNodeSize(image.width, image.height));
+            const totalHeight = sizes.reduce((sum, size) => sum + size.height, 0) + (sizes.length - 1) * 24;
+            let cursorY = node.position.y + node.height / 2 - totalHeight / 2;
+            const ops: Parameters<typeof pluginContext.applyOps>[0] = [];
+            uploaded.forEach((image, index) => {
+                const size = sizes[index];
+                ops.push({
+                    type: "add_node",
+                    id: ids[index],
+                    nodeType: CanvasNodeType.Image,
+                    title: expected === 2 ? t(index === 0 ? "canvas.node.emptyVideoFirstFrameTitle" : "canvas.node.emptyVideoLastFrameTitle") : t("canvas.node.emptyVideoFirstFrameTitle"),
+                    position: { x: node.position.x - gap - size.width, y: cursorY },
+                    width: size.width,
+                    height: size.height,
+                    metadata: imageMetadata(image),
+                });
+                cursorY += size.height + 24;
+            });
+            // 连线顺序即首/尾帧顺序：先首帧、后尾帧（dispatch 按参考顺序取 [0]=首帧、[1]=尾帧）。
+            ids.forEach((id) => ops.push({ type: "connect_nodes", fromNodeId: id, toNodeId: node.id }));
+            ops.push({ type: "update_node", id: node.id, metadata: { videoMode: "frames" } });
+            ops.push({ type: "select_nodes", ids: [node.id] });
+            pluginContext.applyOps(ops);
+            pluginContext.openPanel();
+        });
+    };
+
+    const actions = pluginContext
+        ? [
+              { key: "upload", icon: <Upload className="size-3.5" />, label: t("canvas.nodeToolbar.uploadVideo"), title: t("canvas.node.emptyVideoUploadTitle"), onClick: () => videoInputRef.current?.click() },
+              {
+                  key: "firstFrame",
+                  icon: <ImageIcon className="size-3.5" />,
+                  label: t("canvas.node.emptyVideoFirstFrame"),
+                  title: t("canvas.node.emptyVideoFirstFrameTitleHint"),
+                  onClick: () => {
+                      frameCountRef.current = 1;
+                      if (frameInputRef.current) frameInputRef.current.multiple = false;
+                      frameInputRef.current?.click();
+                  },
+              },
+              {
+                  key: "firstLastFrames",
+                  icon: <Images className="size-3.5" />,
+                  label: t("canvas.node.emptyVideoFirstLastFrames"),
+                  title: t("canvas.node.emptyVideoFirstLastFramesTitle"),
+                  onClick: () => {
+                      frameCountRef.current = 2;
+                      if (frameInputRef.current) frameInputRef.current.multiple = true;
+                      frameInputRef.current?.click();
+                  },
+              },
+          ]
+        : [];
+
+    return (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-3" style={{ color: theme.node.placeholder }}>
+            <Video className="size-7 opacity-35" />
+            <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
+            {actions.length ? (
+                <div className="flex flex-wrap items-center justify-center gap-1">
+                    {actions.map((item) => (
+                        <button
+                            key={item.key}
+                            type="button"
+                            title={item.title}
+                            disabled={busy}
+                            className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/10"
+                            style={{ color: theme.node.text }}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                item.onClick();
+                            }}
+                        >
+                            {item.icon}
+                            {busy ? t("canvas.node.emptyVideoWorking") : item.label}
+                        </button>
+                    ))}
+                </div>
+            ) : null}
+            {error ? (
+                <span className="max-w-full text-center text-xs leading-5" style={{ color: theme.error.text }}>
+                    {error}
+                </span>
+            ) : null}
+            <input
+                ref={videoInputRef}
+                type="file"
+                accept="video/*"
+                className="hidden"
+                onChange={(event) => {
+                    handleUploadVideo(event.target.files?.[0]);
+                    event.target.value = "";
+                }}
+            />
+            <input
+                ref={frameInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(event) => {
+                    handlePickFrames(Array.from(event.target.files || []));
+                    event.target.value = "";
+                }}
+            />
+        </div>
     );
 }

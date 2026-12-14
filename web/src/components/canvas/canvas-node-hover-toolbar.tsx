@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Camera, Copy, Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { Camera, Copy, Download, Ellipsis, FolderPlus, Hash, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { GROUP_COLORS, sanitizeGroupColor } from "@/lib/canvas/group-actions";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
+import { extractNodeTaskId } from "@/lib/canvas/node-context-actions";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 import type { CanvasNodeToolbarItem } from "@/types/canvas-plugin";
 import { ImageToolSettingsModal, type ImageToolbarSettingsTool } from "./canvas-image-toolbar-settings-modal";
+import { VideoToolSettingsModal } from "./canvas-video-toolbar-settings-modal";
+import { VIDEO_QUICK_TOOLS_STORAGE_KEY, buildVideoToolbarTools, defaultVideoQuickToolIds, moveVideoQuickToolId, readVideoQuickToolsConfig, resetVideoQuickToolsConfig, setVideoQuickToolVisible, sortByVideoQuickToolOrder, type VideoQuickToolId } from "@/lib/canvas/video-toolbar-tools";
+import { probeVideoSource, type VideoAudioPresence } from "@/lib/canvas/video-split";
 import { IMAGE_QUICK_TOOLS_LEGACY_STORAGE_KEY, IMAGE_QUICK_TOOLS_NEW_TOOL_IDS, IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, moveImageQuickToolId, readImageQuickToolsConfig, resetImageQuickToolsConfig, setImageQuickToolVisible, sortByImageQuickToolOrder, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
 
 type CanvasNodeHoverToolbarProps = {
@@ -52,6 +56,9 @@ type CanvasNodeHoverToolbarProps = {
     onGroupRun?: (node: CanvasNodeData) => void;
     onGroupZip?: (node: CanvasNodeData) => void;
     onGroupColor?: (node: CanvasNodeData, color: string | undefined) => void;
+    /** 拆音轨/去音轨（第二批泳道C）：未接线时视频工具栏不渲染这两项的宿主动作，整条走旧工具集。 */
+    onSplitAudio?: (node: CanvasNodeData) => void;
+    onMuteVideo?: (node: CanvasNodeData) => void;
     extraTools?: CanvasNodeToolbarItem[];
 };
 
@@ -63,6 +70,7 @@ type ToolbarTool = {
     onClick: () => void;
     active?: boolean;
     danger?: boolean;
+    disabled?: boolean;
 };
 
 export function CanvasNodeHoverToolbar({
@@ -102,6 +110,8 @@ export function CanvasNodeHoverToolbar({
     onGroupRun,
     onGroupZip,
     onGroupColor,
+    onSplitAudio,
+    onMuteVideo,
     extraTools = [],
 }: CanvasNodeHoverToolbarProps) {
     const [quickImageToolIds, setQuickImageToolIds] = useState<ImageQuickToolId[]>(defaultImageQuickToolIds);
@@ -109,6 +119,13 @@ export function CanvasNodeHoverToolbar({
     const [draftImageToolIds, setDraftImageToolIds] = useState<ImageQuickToolId[]>(defaultImageQuickToolIds);
     const [draftShowImageToolLabels, setDraftShowImageToolLabels] = useState(false);
     const [imageToolSettingsOpen, setImageToolSettingsOpen] = useState(false);
+    const [quickVideoToolIds, setQuickVideoToolIds] = useState<VideoQuickToolId[]>(defaultVideoQuickToolIds);
+    const [showVideoToolLabels, setShowVideoToolLabels] = useState(true);
+    const [draftVideoToolIds, setDraftVideoToolIds] = useState<VideoQuickToolId[]>(defaultVideoQuickToolIds);
+    const [draftShowVideoToolLabels, setDraftShowVideoToolLabels] = useState(true);
+    const [videoToolSettingsOpen, setVideoToolSettingsOpen] = useState(false);
+    // 音轨探针缓存（key=node.id+content）：探针失败记 unknown，不误禁用拆/去音轨。
+    const [videoAudioProbe, setVideoAudioProbe] = useState<Record<string, VideoAudioPresence>>({});
     const { message, modal } = App.useApp();
     const { t } = useTranslation();
     const copyText = useCopyText();
@@ -139,7 +156,37 @@ export function CanvasNodeHoverToolbar({
 
     useEffect(() => {
         setImageToolSettingsOpen(false);
+        setVideoToolSettingsOpen(false);
     }, [node?.id]);
+
+    useEffect(() => {
+        try {
+            const stored = window.localStorage.getItem(VIDEO_QUICK_TOOLS_STORAGE_KEY);
+            if (!stored) return;
+            const config = readVideoQuickToolsConfig(JSON.parse(stored) as unknown);
+            setQuickVideoToolIds(config.ids);
+            setShowVideoToolLabels(config.showLabels);
+        } catch {
+            window.localStorage.removeItem(VIDEO_QUICK_TOOLS_STORAGE_KEY);
+        }
+    }, []);
+
+    const probeKey = node?.type === CanvasNodeType.Video && node.metadata?.content ? `${node.id}\n${node.metadata.content}` : null;
+    useEffect(() => {
+        if (!probeKey || videoAudioProbe[probeKey]) return;
+        const src = probeKey.slice(probeKey.indexOf("\n") + 1);
+        let cancelled = false;
+        probeVideoSource(src)
+            .then((result) => {
+                if (!cancelled) setVideoAudioProbe((prev) => ({ ...prev, [probeKey]: result.audio }));
+            })
+            .catch(() => {
+                if (!cancelled) setVideoAudioProbe((prev) => ({ ...prev, [probeKey]: "unknown" }));
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [probeKey, videoAudioProbe]);
 
     if (!node) return null;
 
@@ -212,10 +259,31 @@ export function CanvasNodeHoverToolbar({
         ...(isImage && !hasImage ? [{ id: "uploadImage", title: t("canvas.nodeToolbar.uploadImage"), label: t("canvas.nodeToolbar.uploadImage"), icon: <Upload className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(isVideo ? [{ id: "uploadVideo", title: t(hasVideo ? "canvas.nodeToolbar.replaceVideo" : "canvas.nodeToolbar.uploadVideo"), label: t(hasVideo ? "canvas.nodeToolbar.replaceVideo" : "canvas.nodeToolbar.uploadVideo"), icon: <Video className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(isAudio ? [{ id: "uploadAudio", title: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), label: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), icon: <Music2 className="size-4" />, onClick: () => onUpload(node) }] : []),
-        ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
+        ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, disabled: tool.disabled, onClick: tool.onClick })) : []),
     ];
+    // TaskID 一键复制（第二批）：有任务 ID 才出现；图片工具栏走用户排序过滤，此项不进排序配置、始终缀在末尾保证可达。
+    const nodeTaskId = extractNodeTaskId(node);
+    const copyTaskIdTool: ToolbarTool[] = nodeTaskId
+        ? [{ id: "copyTaskId", title: `${t("canvas.contextMenu.copyTaskId")}: ${nodeTaskId}`, label: t("canvas.shell.taskId"), icon: <Hash className="size-4" />, onClick: () => copyText(nodeTaskId, t("canvas.contextMenu.copyTaskIdSuccess")) }]
+        : [];
+    // 视频工具栏（第二批泳道C）：工具集/禁用原因/排序走 video-toolbar-tools，宿主动作由 project 传；
+    // retry/queryVideoTask 不在自定义集内，始终缀在后面保证可达（与图片 copyTaskId 同口径）。
+    const videoTools =
+        isVideo && onSplitAudio && onMuteVideo
+            ? buildVideoToolbarTools(
+                  node,
+                  { onInfo, onDelete, onSaveAsset, onDownload, onCaptureFrame, onCropVideo, onSplitAudio, onMuteVideo, onToggleDialog, onUpload },
+                  { hasContent: hasVideo, audio: probeKey ? (videoAudioProbe[probeKey] ?? "unknown") : "unknown", durationSec: node.metadata?.durationMs ? node.metadata.durationMs / 1000 : null },
+              )
+            : null;
+    const quickVideoToolIdSet = new Set(quickVideoToolIds);
+    const videoRetryTools = nodeToolbarTools.filter((tool) => tool.id === "retry" || tool.id === "queryVideoTask");
     // 图片工具栏按用户已选顺序渲染（quickImageToolIds 序），不再是工具定义序。
-    const toolbarTools = hasImage ? sortByImageQuickToolOrder([...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)), quickImageToolIds) : [...baseToolbarTools, ...nodeToolbarTools, ...extraTools];
+    const toolbarTools = hasImage
+        ? [...sortByImageQuickToolOrder([...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)), quickImageToolIds), ...copyTaskIdTool]
+        : videoTools
+          ? [...sortByVideoQuickToolOrder(videoTools.filter((tool) => quickVideoToolIdSet.has(tool.id)), quickVideoToolIds), ...videoRetryTools, ...extraTools, ...copyTaskIdTool]
+          : [...baseToolbarTools, ...nodeToolbarTools, ...extraTools, ...copyTaskIdTool];
     const selectableImageToolbarTools = [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => tool.id !== "retry") as ImageToolbarSettingsTool[];
 
     const closeImageToolSettings = () => {
@@ -237,6 +305,26 @@ export function CanvasNodeHoverToolbar({
         setDraftShowImageToolLabels(config.showLabels);
     };
 
+    function openVideoToolSettings() {
+        onKeep(activeNode.id);
+        setDraftVideoToolIds(quickVideoToolIds);
+        setDraftShowVideoToolLabels(showVideoToolLabels);
+        setVideoToolSettingsOpen(true);
+    }
+
+    const closeVideoToolSettings = () => {
+        setVideoToolSettingsOpen(false);
+        onLeave();
+    };
+
+    const saveVideoToolSettings = () => {
+        const config = { ids: draftVideoToolIds, showLabels: draftShowVideoToolLabels };
+        setQuickVideoToolIds(config.ids);
+        setShowVideoToolLabels(config.showLabels);
+        window.localStorage.setItem(VIDEO_QUICK_TOOLS_STORAGE_KEY, JSON.stringify(config));
+        closeVideoToolSettings();
+    };
+
     const saveImageToolSettings = () => {
         const config = { ids: draftImageToolIds, showLabels: draftShowImageToolLabels };
         setQuickImageToolIds(config.ids);
@@ -253,15 +341,16 @@ export function CanvasNodeHoverToolbar({
                 style={{ left, top, background: theme.toolbar.surface, color: theme.toolbar.surfaceText, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow, "--xhcy-surface-hover": theme.toolbar.surfaceHover } as CSSProperties}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
-                    if (!imageToolSettingsOpen) onLeave();
+                    if (!imageToolSettingsOpen && !videoToolSettingsOpen) onLeave();
                 }}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
             >
                 {toolbarTools.map((tool) => (
-                    <ToolbarAction key={tool.id} {...tool} showLabel={isImage ? showImageToolLabels : true} />
+                    <ToolbarAction key={tool.id} {...tool} showLabel={isImage ? showImageToolLabels : videoTools ? showVideoToolLabels : true} />
                 ))}
                 {hasImage ? <ToolbarAction id="more" title={t("canvas.imageTools.configure")} label={t("canvas.imageTools.more")} icon={<Ellipsis className="size-4" />} active={imageToolSettingsOpen} onClick={openImageToolSettings} showLabel={showImageToolLabels} /> : null}
+                {videoTools ? <ToolbarAction id="moreVideo" title={t("canvas.videoTools.configure")} label={t("canvas.imageTools.more")} icon={<Ellipsis className="size-4" />} active={videoToolSettingsOpen} onClick={openVideoToolSettings} showLabel={showVideoToolLabels} /> : null}
             </div>
             {node.type === CanvasNodeType.Group && onGroupColor ? (
                 <div
@@ -294,6 +383,24 @@ export function CanvasNodeHoverToolbar({
                         />
                     ))}
                 </div>
+            ) : null}
+            {videoTools ? (
+                <VideoToolSettingsModal
+                    open={videoToolSettingsOpen}
+                    tools={videoTools}
+                    selectedIds={draftVideoToolIds}
+                    showLabels={draftShowVideoToolLabels}
+                    onToggle={(id, visible) => setDraftVideoToolIds((current) => setVideoQuickToolVisible(current, id, visible))}
+                    onMove={(id, direction) => setDraftVideoToolIds((current) => moveVideoQuickToolId(current, id, direction))}
+                    onResetDefault={() => {
+                        const config = resetVideoQuickToolsConfig();
+                        setDraftVideoToolIds(config.ids);
+                        setDraftShowVideoToolLabels(config.showLabels);
+                    }}
+                    onShowLabelsChange={setDraftShowVideoToolLabels}
+                    onCancel={closeVideoToolSettings}
+                    onSave={saveVideoToolSettings}
+                />
             ) : null}
             {hasImage ? (
                 <ImageToolSettingsModal
@@ -385,12 +492,12 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
     );
 }
 
-function ToolbarAction({ title, label, icon, onClick, showLabel, active = false, danger = false }: ToolbarTool & { showLabel: boolean }) {
+function ToolbarAction({ title, label, icon, onClick, showLabel, active = false, danger = false, disabled = false }: ToolbarTool & { showLabel: boolean }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const hasText = showLabel && Boolean(label);
     return (
         <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color={theme.toolbar.surface} styles={{ root: { color: theme.toolbar.surfaceText, boxShadow: theme.toolbar.tooltipShadow, fontSize: 13, fontWeight: 500 } }}>
-            <button type="button" className="group relative flex h-12 items-center whitespace-nowrap px-1.5" style={danger ? { color: theme.error.strong } : undefined} onClick={onClick} aria-label={title}>
+            <button type="button" disabled={disabled} className={`group relative flex h-12 items-center whitespace-nowrap px-1.5 ${disabled ? "cursor-not-allowed opacity-40" : ""}`} style={danger && !disabled ? { color: theme.error.strong } : undefined} onClick={disabled ? undefined : onClick} aria-label={title} aria-disabled={disabled || undefined}>
                 <span className={`flex h-9 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition group-hover:[background-color:var(--xhcy-surface-hover)]`} style={active ? { backgroundColor: theme.toolbar.surfaceActive } : undefined}>
                     {icon}
                     {hasText ? <span>{label}</span> : null}

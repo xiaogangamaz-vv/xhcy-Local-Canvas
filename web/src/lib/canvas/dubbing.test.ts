@@ -56,11 +56,11 @@ describe("dubbing node specs", () => {
         let n = 0;
         const specs = buildDubbingNodeSpecs({ position: { x: 100, y: 50 }, width: 300 }, segments, () => `node-${(n += 1)}`, { voicePresetId: "p1", voicePresetName: "旁白" });
         expect(specs[0].position).toEqual({ x: 496, y: 50 });
-        expect(specs[1].position.y).toBe(50 + 120 + 24);
+        expect(specs[1].position.y).toBe(50 + 220 + 24); // 音频节点默认高度 220（第二批波形工具）
         expect(specs[0].metadata).toMatchObject({ prompt: "一句", status: "loading", voicePresetId: "p1", voicePresetName: "旁白" });
         expect(specs[1].metadata).toMatchObject({ shotId: "s2", shotNo: 2, speaker: "儿子" });
         expect(specs[0].width).toBe(340);
-        expect(specs[0].height).toBe(120);
+        expect(specs[0].height).toBe(220);
     });
 });
 

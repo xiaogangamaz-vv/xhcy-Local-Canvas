@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Lock, Puzzle, RefreshCw, Star, TriangleAlert, X } from "lucide-react";
+import { Hash, LoaderCircle, Lock, Puzzle, RefreshCw, Star, TriangleAlert, X } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
@@ -15,8 +15,13 @@ import type { ConnectionDragTargetState } from "@/lib/canvas/canvas-node-geometr
 import { getSandboxNodeFields } from "@/lib/canvas/plugin-sandbox-bridge";
 import { SandboxNodeFrame } from "@/components/canvas/nodes/sandbox-node-frame";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useCopyText } from "@/hooks/use-copy-text";
+import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
+import { getGenerationQueuePosition } from "@/lib/canvas/generation-scheduler";
+import { extractNodeTaskId } from "@/lib/canvas/node-context-actions";
+import { nodeMediaSize, nodeRunStatus, nodeShotNo } from "@/lib/canvas/canvas-shell-actions";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/types/canvas";
-import type { CanvasEmptyImageAction, CanvasEmptyTextAction, CanvasNodeContentProps, CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
+import type { CanvasAudioToolResult, CanvasEmptyAudioAction, CanvasEmptyImageAction, CanvasEmptyTextAction, CanvasNodeContentProps, CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useTranslation } from "react-i18next";
 
@@ -87,6 +92,8 @@ type CanvasNodeProps = {
     /** 空状态直达动作（图片/文本）：宿主接线后空节点面才渲染动作行；生音乐门控一并透传。 */
     onEmptyImageAction?: (node: CanvasNodeData, action: CanvasEmptyImageAction) => void;
     onEmptyTextAction?: (node: CanvasNodeData, action: CanvasEmptyTextAction) => void;
+    onEmptyAudioAction?: (node: CanvasNodeData, action: CanvasEmptyAudioAction) => void;
+    onAudioToolResult?: (node: CanvasNodeData, results: CanvasAudioToolResult[]) => void;
     emptyTextMusicAvailable?: boolean;
     emptyTextMusicUnavailableReason?: string;
     onSelectReference?: (nodeId: string) => void;
@@ -143,6 +150,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     onViewImage,
     onEmptyImageAction,
     onEmptyTextAction,
+    onEmptyAudioAction,
+    onAudioToolResult,
     emptyTextMusicAvailable,
     emptyTextMusicUnavailableReason,
     onSelectReference,
@@ -162,6 +171,20 @@ export const CanvasNode = React.memo(function CanvasNode({
     const isGroup = data.type === CanvasNodeType.Group;
     const groupColor = isGroup ? sanitizeGroupColor(data.metadata?.groupColor) : undefined;
     const batchCount = data.type === CanvasNodeType.Image ? data.metadata?.images?.length || 0 : data.type === CanvasNodeType.Text ? data.metadata?.texts?.length || 0 : 0;
+    // 标题行徽标（第二批）：媒体自然尺寸、镜头号、任务 ID 一键复制；无数据不渲染，不编造。
+    const mediaSize = nodeMediaSize(data);
+    const shotNo = nodeShotNo(data);
+    const taskId = extractNodeTaskId(data);
+    const copyText = useCopyText();
+    // 运行状态条数据：绑定任务记录（metadata.taskId 优先，否则按 nodeId 找进行中任务）+ 调度器队列位置。
+    // 选择器只返回原始字符串，任务表变化时未受影响的节点不重渲染。
+    const runTaskKey = useGenerationTaskStore((state) => {
+        if (data.metadata?.status !== "loading" || data.metadata?.uploading) return "";
+        const task = (data.metadata?.taskId && state.tasks.find((item) => item.id === data.metadata?.taskId)) || state.tasks.find((item) => item.nodeId === data.id && (item.status === "queued" || item.status === "running"));
+        return task ? `${task.status}:${task.status === "queued" ? getGenerationQueuePosition(task.id) : 0}` : "";
+    });
+    const [runTaskStatus, runQueuePosition] = runTaskKey ? runTaskKey.split(":") : [undefined, "0"];
+    const runStatus = nodeRunStatus(data, runTaskStatus, Number(runQueuePosition) || 0);
     const isBatchRoot = batchCount > 1;
     // Nodes with the interaction/move toggle ignore content pointer events in move mode and allow interaction in interactive mode.
     // forceInteractive states such as editing stay interactive, as do empty nodes so their upload and generation actions remain usable.
@@ -457,13 +480,13 @@ export const CanvasNode = React.memo(function CanvasNode({
             }}
         >
             {!referenceSelectionState && (showNodeTitles || isSelected || hovered || isEditingTitle) && (
-                <div className="absolute left-3 top-[-28px] z-[65] max-w-[calc(100%-24px)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+                <div className="absolute left-3 top-[-28px] z-[65] flex max-w-[calc(100%-24px)] items-center gap-1.5" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                     {isEditingTitle ? (
                         <input
                             ref={titleInputRef}
                             value={titleDraft}
                             maxLength={64}
-                            className="h-6 max-w-full border-0 border-b border-dashed bg-transparent px-0 text-left text-xs font-medium outline-none"
+                            className="h-6 min-w-0 flex-1 border-0 border-b border-dashed bg-transparent px-0 text-left text-xs font-medium outline-none"
                             style={{ borderColor: theme.node.muted, color: theme.node.text }}
                             onChange={(event) => setTitleDraft(event.target.value)}
                             onBlur={finishTitleEditing}
@@ -478,7 +501,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                     ) : (
                         <button
                             type="button"
-                            className="block max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
+                            className="block min-w-0 truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
                             style={{ color: theme.node.text }}
                             title={t("canvas.node.renameHint")}
                             onDoubleClick={(event) => {
@@ -489,6 +512,32 @@ export const CanvasNode = React.memo(function CanvasNode({
                             {data.title || t("canvas.node.untitled")}
                         </button>
                     )}
+                    {shotNo !== null ? (
+                        <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none" style={{ background: theme.node.activeStroke, color: theme.node.panel }}>
+                            {t("canvas.shell.shotBadge", { no: shotNo })}
+                        </span>
+                    ) : null}
+                    {mediaSize ? (
+                        <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none" style={{ background: theme.toolbar.panel, color: theme.node.muted, border: `1px solid ${theme.toolbar.border}` }}>
+                            {mediaSize.width}×{mediaSize.height}
+                        </span>
+                    ) : null}
+                    {taskId ? (
+                        <button
+                            type="button"
+                            className="flex max-w-[132px] shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none transition hover:opacity-80"
+                            style={{ background: theme.toolbar.panel, color: theme.node.muted, border: `1px solid ${theme.toolbar.border}` }}
+                            title={`${t("canvas.contextMenu.copyTaskId")}: ${taskId}`}
+                            aria-label={t("canvas.contextMenu.copyTaskId")}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                copyText(taskId, t("canvas.contextMenu.copyTaskIdSuccess"));
+                            }}
+                        >
+                            <Hash className="size-3 shrink-0" />
+                            <span className="truncate">{taskId}</span>
+                        </button>
+                    ) : null}
                 </div>
             )}
 
@@ -573,6 +622,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onViewBatchImage={(imageId) => onViewImage?.(data, imageId)}
                         onEmptyImageAction={onEmptyImageAction}
                         onEmptyTextAction={onEmptyTextAction}
+                        onEmptyAudioAction={onEmptyAudioAction}
+                        onAudioToolResult={onAudioToolResult}
                         emptyTextMusicAvailable={emptyTextMusicAvailable}
                         emptyTextMusicUnavailableReason={emptyTextMusicUnavailableReason}
                         groupChildCount={groupChildCount}
@@ -639,6 +690,43 @@ export const CanvasNode = React.memo(function CanvasNode({
 
                 {/* 错误底条在渐变层之后渲染（不被洗淡）、参考选择 overlay 之前（选择模式下让位）。 */}
                 {data.metadata?.status === "error" && data.metadata?.errorDetails ? <NodeErrorBar details={data.metadata.errorDetails} /> : null}
+
+                {/* 运行状态环+状态条（第二批）：生成中环绕描边动画 + 节点内状态条，只显示真实状态（排队位次/生成中/上传中）。 */}
+                {runStatus ? (
+                    <>
+                        <svg className="pointer-events-none absolute -inset-[3px] z-[58] h-[calc(100%+6px)] w-[calc(100%+6px)] overflow-visible" aria-hidden="true">
+                            <style>{`@keyframes canvas-node-run-ring { to { stroke-dashoffset: -28; } }`}</style>
+                            <rect
+                                x="1.5"
+                                y="1.5"
+                                rx="26"
+                                fill="none"
+                                stroke={theme.selection.stroke}
+                                strokeWidth="2.5"
+                                strokeDasharray="10 6"
+                                style={{ width: "calc(100% - 3px)", height: "calc(100% - 3px)", animation: "canvas-node-run-ring 0.9s linear infinite" }}
+                            />
+                        </svg>
+                        <div
+                            role="status"
+                            className="pointer-events-none absolute left-1/2 top-2 z-[59] flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium shadow-sm"
+                            style={{ background: theme.toolbar.panel, color: theme.node.text, border: `1px solid ${theme.toolbar.border}` }}
+                        >
+                            <LoaderCircle className="size-3.5 animate-spin" style={{ color: theme.selection.stroke }} />
+                            <span>
+                                {runStatus.kind === "uploading"
+                                    ? t("canvas.node.uploading")
+                                    : runStatus.kind === "queued"
+                                      ? runStatus.ahead === null
+                                          ? t("canvas.generationTask.statusQueued")
+                                          : runStatus.ahead > 0
+                                            ? t("canvas.shell.queuedAhead", { count: runStatus.ahead })
+                                            : t("canvas.shell.queuedNext")
+                                      : t("canvas.node.generating")}
+                            </span>
+                        </div>
+                    </>
+                ) : null}
 
                 {referenceSelectionState && (referenceSelectionState !== "available" || hovered) ? (
                     <div className="pointer-events-none absolute inset-0 z-[60] grid place-items-center rounded-[inherit]" style={{ background: `color-mix(in srgb, ${theme.canvas.background} ${referenceSelectionState === "target" ? 78 : referenceSelectionState === "disabled" ? 60 : 34}%, transparent)`, boxShadow: referenceSelectionState === "available" ? `inset 0 0 0 2px ${theme.selection.stroke}` : undefined }}>

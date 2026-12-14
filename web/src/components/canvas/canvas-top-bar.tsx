@@ -191,6 +191,17 @@ export function CanvasTopBar({
                     <Shortcut keys={["Esc"]} value={t("canvas.shortcut.escape")} />
                     <Shortcut keys={["↑ ↓ ← →"]} value={t("canvas.shortcut.moveSelected")} />
                     <Shortcut keys={["Enter"]} value={t("canvas.shortcut.openNodePanel")} />
+                    <Shortcut keys={["Tab"]} value={t("canvas.shortcut.createNode")} />
+                    <Shortcut keys={["Ctrl / Cmd", "D"]} value={t("canvas.shortcut.duplicate")} />
+                    <Shortcut keys={["Alt", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.altDuplicate")} />
+                    <Shortcut keys={["Ctrl / Cmd", "Alt", "G"]} value={t("canvas.shortcut.mergeGroups")} />
+                    <Shortcut keys={["Ctrl / Cmd", "L"]} value={t("canvas.shortcut.connectMode")} />
+                    <Shortcut keys={["Ctrl / Cmd", "F"]} value={t("canvas.shortcut.searchNodes")} />
+                    <Shortcut keys={["V"]} value={t("canvas.shortcut.toolSelect")} />
+                    <Shortcut keys={["H"]} value={t("canvas.shortcut.toolPan")} />
+                    <Shortcut keys={["Space", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.spacePan")} />
+                    <Shortcut keys={["Ctrl / Cmd", "0"]} value={t("canvas.shortcut.fitCanvas")} />
+                    <Shortcut keys={["."]} value={t("canvas.shortcut.fitSelection")} />
                     <Shortcut keys={[t("canvas.shortcut.dropMedia")]} value={t("canvas.shortcut.upload")} />
                 </div>
             </Modal>

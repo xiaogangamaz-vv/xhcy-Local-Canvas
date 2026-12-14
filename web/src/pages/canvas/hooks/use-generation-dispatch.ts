@@ -32,6 +32,8 @@ import { buildInputFingerprintParts, computeInputFingerprint } from "@/lib/canva
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { registerGenerationControls } from "@/lib/canvas/generation-controls";
 import { acquireGenerationSlot, cancelQueuedGeneration, releaseGenerationSlot } from "@/lib/canvas/generation-scheduler";
+import { planParallelVideoGeneration } from "@/lib/canvas/video-generation-params";
+import { appendTextVersion } from "@/lib/canvas/text-node-appearance";
 import { generationCanceledNoteKey, generationStopCopyKeys, resolveGenerationStopPhase } from "@/lib/canvas/generation-stop-copy";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -531,7 +533,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     }
                     finishActiveTask(hasSuccess ? { status: "succeeded", ...(hasFailure ? { error: firstError } : {}) } : { status: "failed", error: firstError || t("canvas.projectPage.generationFailed") });
                     if (hasFailure) {
-                        message.error(hasSuccess ? t("canvas.projectPage.partialFailed") : firstError || t("canvas.projectPage.generationFailed"));
+                        message.error(hasSuccess ? t("canvas.shell.partialVideoFailed") : firstError || t("canvas.projectPage.generationFailed"));
                     }
                     setNodes((prev) =>
                         prev.map((node) =>
@@ -549,6 +551,105 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     const spec = nodeSizeFromRatio(generationConfig.size, NODE_DEFAULT_SIZE[CanvasNodeType.Video].width, NODE_DEFAULT_SIZE[CanvasNodeType.Video].height) || NODE_DEFAULT_SIZE[CanvasNodeType.Video];
                     const isEmptyVideoNode = sourceNode?.type === CanvasNodeType.Video && !sourceNode.metadata?.content;
                     const reuseVideoNode = sourceNode?.type === CanvasNodeType.Video && (overwriteExisting || isEmptyVideoNode);
+                    // 视频数量 2–4（第二批泳道C）：渠道不支持单请求多条，改并行派发 count 个独立任务
+                    // （每条独立计费、seed 错开、全局并发上限排队）；count=1 走下方既有单任务路径不变。
+                    const videoPlan = planParallelVideoGeneration(generationConfig.count, generationConfig.seed);
+                    if (videoPlan.count > 1) {
+                        const parent = sourceNode?.position || { x: 0, y: 0 };
+                        const baseX = parent.x + (sourceNode?.width || spec.width) + 96;
+                        const jobs = Array.from({ length: videoPlan.taskCount }, (_, index) => {
+                            const reuse = index === 0 && reuseVideoNode;
+                            const jobNodeId = reuse ? nodeId : nanoid();
+                            const task = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "video", nodeId: jobNodeId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
+                            const jobConfig = { ...generationConfig, seed: videoPlan.seeds[index] ?? "" };
+                            const jobNode: CanvasNodeData = {
+                                id: jobNodeId,
+                                type: CanvasNodeType.Video,
+                                title: effectivePrompt.slice(0, 32) || "Generated Video",
+                                position: reuse ? sourceNode.position : { x: baseX, y: parent.y + index * (spec.height + 32) },
+                                width: reuse ? sourceNode.width : spec.width,
+                                height: reuse ? sourceNode.height : spec.height,
+                                metadata: {
+                                    prompt: effectivePrompt,
+                                    status: NODE_STATUS_LOADING,
+                                    model: generationConfig.model,
+                                    size: generationConfig.size,
+                                    seconds: generationConfig.videoSeconds,
+                                    vquality: generationConfig.vquality,
+                                    generateAudio: generationConfig.videoGenerateAudio,
+                                    watermark: generationConfig.videoWatermark,
+                                    videoMode: generationConfig.videoMode,
+                                    count: videoPlan.count,
+                                    ...(jobConfig.seed.trim() ? { seed: jobConfig.seed.trim() } : {}),
+                                    references: generationReferenceUrls(generationContext),
+                                    taskId: task.id,
+                                    taskClientOperationId: task.clientOperationId,
+                                    ...directorProvenance,
+                                    ...fingerprintMetadata(reuse),
+                                },
+                            };
+                            return { index, reuse, jobNodeId, task, jobConfig, jobNode };
+                        });
+                        pendingChildIds = jobs.map((job) => job.jobNodeId);
+                        setNodes((prev) => {
+                            const replaced = jobs[0].reuse ? prev.map((node) => (node.id === nodeId ? { ...node, ...jobs[0].jobNode } : node)) : prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node));
+                            return [...replaced, ...jobs.filter((job) => !job.reuse).map((job) => job.jobNode)];
+                        });
+                        setConnections((prev) => [...prev, ...jobs.filter((job) => !job.reuse).map((job) => ({ id: nanoid(), fromNodeId: nodeId, toNodeId: job.jobNodeId }))]);
+                        // 单任务失败只标该节点/该任务，不连坐其余（allSettled 汇总后统一提示）。
+                        const settled = await Promise.allSettled(
+                            jobs.map(async (job) => {
+                                const controller = startGenerationRequest(job.jobNodeId, nodeId, nodeId, new AbortController());
+                                try {
+                                    await acquireGenerationSlot(job.task.id, controller.signal);
+                                    await completeVideoNodeTask(
+                                        job.jobNodeId,
+                                        job.jobConfig,
+                                        effectivePrompt,
+                                        generationContext.referenceImages,
+                                        controller.signal,
+                                        {
+                                            size: generationConfig.size,
+                                            seconds: generationConfig.videoSeconds,
+                                            vquality: generationConfig.vquality,
+                                            generateAudio: generationConfig.videoGenerateAudio,
+                                            watermark: generationConfig.videoWatermark,
+                                            videoMode: generationConfig.videoMode,
+                                            count: videoPlan.count,
+                                            references: generationReferenceUrls(generationContext),
+                                            ...directorProvenance,
+                                        },
+                                        generationContext.referenceVideos,
+                                        generationContext.referenceAudios,
+                                    );
+                                    useGenerationTaskStore.getState().finishTask(job.task.id, { status: "succeeded" });
+                                } catch (error) {
+                                    const canceled = isGenerationCanceled(error);
+                                    const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
+                                    useGenerationTaskStore.getState().finishTask(job.task.id, canceled ? { status: "cancelled" } : { status: "failed", error: errorDetails });
+                                    if (!canceled) {
+                                        setNodes((prev) =>
+                                            prev.map((node) =>
+                                                node.id === job.jobNodeId
+                                                    ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails, ...(isVideoTaskFailed(error) || isVideoTaskLost(error) ? { videoTaskId: undefined } : {}) } }
+                                                    : node,
+                                            ),
+                                        );
+                                    }
+                                    throw error;
+                                } finally {
+                                    releaseGenerationSlot(job.task.id);
+                                    finishGenerationRequest(job.jobNodeId, controller);
+                                }
+                            }),
+                        );
+                        const failures = settled.filter((item): item is PromiseRejectedResult => item.status === "rejected" && !isGenerationCanceled(item.reason));
+                        if (failures.length) {
+                            const firstError = scrubPresentedErrorText(failures[0].reason instanceof Error ? failures[0].reason.message : t("canvas.projectPage.generationFailed"));
+                            message.error(failures.length < jobs.length ? t("canvas.shell.partialVideoFailed") : firstError);
+                        }
+                        return;
+                    }
                     const videoId = reuseVideoNode ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
                     activeTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "video", nodeId: videoId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
@@ -675,8 +776,13 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         model: generationConfig.model,
                         reasoningEffort: generationConfig.reasoningEffort,
                         textCount,
-                        texts: textIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "" })),
-                        primaryTextId: textIds[0],
+                        // 改写已有文本（第二批泳道B）：原文先立为旧版本保留，新稿流式写入新版本槽，
+                        // 完成时 appendTextVersion 追加为当前版，翻页可回看原文，不覆盖丢失。
+                        texts: [
+                            ...(editingTextNode ? (sourceNode?.metadata?.texts?.length ? sourceNode.metadata.texts : [{ id: nanoid(), status: NODE_STATUS_SUCCESS, content: sourceTextContent }]) : []),
+                            ...textIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "" })),
+                        ],
+                        primaryTextId: editingTextNode ? (sourceNode?.metadata?.primaryTextId ?? undefined) : textIds[0],
                         taskId: activeTask.id,
                         taskClientOperationId: activeTask.clientOperationId,
                         ...fingerprintMetadata(reuseTextNode),
@@ -765,13 +871,27 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     prev.map((node) => {
                         if (node.id === rootId) {
                             const primaryText = completedTexts.find((text) => text.id === node.metadata?.primaryTextId) || firstText;
+                            // 改写留版本：旧版本表 + 新稿逐条 appendTextVersion 追加（新稿与当前版相同不重复追加）。
+                            let versionedTexts: CanvasNodeText[] = completedTexts;
+                            let versionedPrimaryId: string | undefined = primaryText?.id;
+                            if (editingTextNode && completedTexts.length) {
+                                let versionMeta: CanvasNodeData["metadata"] = sourceNode?.metadata;
+                                for (const completed of completedTexts) {
+                                    const patch = appendTextVersion(versionMeta, completed.content, nanoid);
+                                    if (patch.texts) versionMeta = { ...versionMeta, ...patch };
+                                }
+                                if (versionMeta?.texts?.length) {
+                                    versionedTexts = versionMeta.texts;
+                                    versionedPrimaryId = versionMeta.primaryTextId;
+                                }
+                            }
                             return {
                                 ...node,
                                 metadata: {
                                     ...node.metadata,
                                     content: primaryText?.content || "",
-                                    texts: completedTexts,
-                                    primaryTextId: primaryText?.id,
+                                    texts: versionedTexts,
+                                    primaryTextId: versionedPrimaryId,
                                     status: primaryText ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
                                     // 节点级错误必须落第一条失败原文（与任务记录、toast 同一份），不许压成泛化文案。
                                     errorDetails: primaryText ? undefined : failedTexts[0]?.errorDetails || t("canvas.projectPage.generationFailed"),
