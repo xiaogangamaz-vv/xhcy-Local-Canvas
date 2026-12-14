@@ -38,6 +38,9 @@ import { CanvasNodeVideoCropDialog, type VideoCropResult } from "@/components/ca
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
+import { CanvasNodeAnnotateDialog } from "@/components/canvas/canvas-node-annotate-dialog";
+import { CanvasNodeTransformDialog, type CanvasImageTransformResult } from "@/components/canvas/canvas-node-transform-dialog";
+import { CanvasImagePresetDialog } from "@/components/canvas/canvas-image-preset-dialog";
 import { buildNodeGenerationInputs, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "@/components/canvas/canvas-node-hover-toolbar";
 import { CanvasSelectionToolbar } from "@/components/canvas/canvas-selection-toolbar";
@@ -59,7 +62,11 @@ import { DocumentWorkspacePanel } from "@/components/canvas/document-workspace-p
 import { sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
 import { addProjectToTrash, createProjectSnapshot, type ProjectSnapshotEntry, type ProjectTrashEntry } from "@/lib/canvas/project-versions";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
-import { buildErasePrompt, runErase, runOutpaint, runRemoveBackground, type ImageToolSource } from "@/lib/canvas/image-tools";
+import { buildErasePrompt, runErase, runImageToolEdit, runOutpaint, runRemoveBackground, toImageToolReference, type ImageToolSource } from "@/lib/canvas/image-tools";
+import { expandBatchPlan, extractNodeCopyText, extractNodeTaskId, nodeJsonForCopy, primaryBatchImage, saveImageNodeAsSubject } from "@/lib/canvas/node-context-actions";
+import type { ImagePresetId } from "@/lib/canvas/image-presets";
+import { useCopyText } from "@/hooks/use-copy-text";
+import type { CanvasEmptyImageAction, CanvasEmptyTextAction } from "@/types/canvas-plugin";
 import type { Subject, SubjectReference } from "@/lib/canvas/subject-library";
 import { buildCharacterDeployment, buildCharacterSheetDeployment, type CharacterSheetKind } from "@/lib/canvas/character-studio";
 import { useAgentStore } from "@/stores/use-agent-store";
@@ -342,6 +349,15 @@ function InfiniteCanvasPage() {
     const [upscaleNodeId, setUpscaleNodeId] = useState<string | null>(null);
     const [superResolveNodeId, setSuperResolveNodeId] = useState<string | null>(null);
     const [angleNodeId, setAngleNodeId] = useState<string | null>(null);
+    const [annotateNodeId, setAnnotateNodeId] = useState<string | null>(null);
+    const [transformNodeId, setTransformNodeId] = useState<string | null>(null);
+    const [presetNodeId, setPresetNodeId] = useState<string | null>(null);
+    // 空状态直达动作的选图拦截：进入参考选择模式后，点选已有图片不走普通连线，
+    // 按动作语义消费（高清=复制进本节点再打开放大；反推=复用本文本节点组装反推配置）。
+    const [emptyActionPicker, setEmptyActionPicker] = useState<{ nodeId: string; action: "upscale" | "reversePrompt" } | null>(null);
+    const importTextTargetRef = useRef<string | null>(null);
+    const importTextInputRef = useRef<HTMLInputElement | null>(null);
+    const copyText = useCopyText();
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
     const [hoverPreviewNodeId, setHoverPreviewNodeId] = useState<string | null>(null);
     const [previewImageId, setPreviewImageId] = useState<string | null>(null);
@@ -850,6 +866,9 @@ function InfiniteCanvasPage() {
     const outpaintNode = outpaintNodeId ? nodeById.get(outpaintNodeId) || null : null;
     const superResolveNode = superResolveNodeId ? nodeById.get(superResolveNodeId) || null : null;
     const angleNode = angleNodeId ? nodeById.get(angleNodeId) || null : null;
+    const annotateNode = annotateNodeId ? nodeById.get(annotateNodeId) || null : null;
+    const transformNode = transformNodeId ? nodeById.get(transformNodeId) || null : null;
+    const presetNode = presetNodeId ? nodeById.get(presetNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
     const previewContent = previewImageId ? previewNode?.metadata?.images?.find((image) => image.id === previewImageId)?.content : previewNode?.metadata?.content;
@@ -1166,12 +1185,82 @@ function InfiniteCanvasPage() {
         setSelectedNodeIds(new Set([referencePickerNodeId]));
         setDialogNodeId(referencePickerNodeId);
         setReferencePickerNodeId(null);
+        setEmptyActionPicker(null);
     }, [referencePickerNodeId]);
 
     const selectNodeReference = useCallback((fromNodeId: string) => {
         if (!referencePickerNodeId || referenceConnectedNodeIds.has(fromNodeId)) return;
         const source = nodesRef.current.find((node) => node.id === fromNodeId);
         if (!source || !isCanvasReferenceNode(source, nodesRef.current)) return;
+        // 空状态直达选图拦截：不走普通连线，按动作消费选中的图片节点。
+        if (emptyActionPicker && emptyActionPicker.nodeId === referencePickerNodeId) {
+            const target = nodesRef.current.find((node) => node.id === referencePickerNodeId);
+            const primary = source.type === CanvasNodeType.Image ? primaryBatchImage(source) : undefined;
+            const content = primary?.content || source.metadata?.content || "";
+            if (!target || source.type !== CanvasNodeType.Image || !content) {
+                message.warning(t("canvas.node.emptyPickImageOnly"));
+                return;
+            }
+            setEmptyActionPicker(null);
+            setReferencePickerNodeId(null);
+            if (emptyActionPicker.action === "upscale") {
+                const size = fitNodeSize(primary?.naturalWidth || source.metadata?.naturalWidth || target.width, primary?.naturalHeight || source.metadata?.naturalHeight || target.height);
+                setNodes((prev) =>
+                    prev.map((node) =>
+                        node.id === target.id
+                            ? {
+                                  ...node,
+                                  width: size.width,
+                                  height: size.height,
+                                  metadata: {
+                                      ...node.metadata,
+                                      content,
+                                      storageKey: primary?.storageKey || source.metadata?.storageKey,
+                                      naturalWidth: primary?.naturalWidth || source.metadata?.naturalWidth,
+                                      naturalHeight: primary?.naturalHeight || source.metadata?.naturalHeight,
+                                      bytes: primary?.bytes || source.metadata?.bytes,
+                                      mimeType: primary?.mimeType || source.metadata?.mimeType,
+                                      status: NODE_STATUS_SUCCESS,
+                                      errorDetails: undefined,
+                                  },
+                              }
+                            : node,
+                    ),
+                );
+                setSelectedNodeIds(new Set([target.id]));
+                setSelectedConnectionId(null);
+                setUpscaleNodeId(target.id);
+                return;
+            }
+            // reversePrompt：本文本节点填反推预设，建 text 配置节点，图片与文本连入配置。
+            const configSpec = getNodeSpec(CanvasNodeType.Config);
+            const configNode = {
+                ...createCanvasNode(
+                    CanvasNodeType.Config,
+                    { x: target.position.x + target.width + 96 + configSpec.width / 2, y: target.position.y + target.height / 2 },
+                    {
+                        generationMode: "text",
+                        model: effectiveConfig.textModel || effectiveConfig.model || defaultConfig.textModel,
+                        count: 1,
+                        composerContent: t("canvas.reverseComposer", { imageId: source.id, textId: target.id }),
+                    },
+                ),
+                title: t("canvas.projectPage.reverseConfigTitle"),
+            };
+            setNodes((prev) => [
+                ...prev.map((node) => (node.id === target.id ? { ...node, metadata: { ...node.metadata, content: t("canvas.projectPage.reversePreset"), prompt: t("canvas.projectPage.reversePreset"), status: NODE_STATUS_SUCCESS } } : node)),
+                configNode,
+            ]);
+            setConnections((prev) => [
+                ...prev,
+                { id: nanoid(), fromNodeId: source.id, toNodeId: configNode.id },
+                { id: nanoid(), fromNodeId: target.id, toNodeId: configNode.id },
+            ]);
+            setSelectedNodeIds(new Set([configNode.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(configNode.id);
+            return;
+        }
         // 参考图选择器与手动建线共用同一份准入：选参考的语义与准入冲突时（自环、目标不消费
         // 该类输入、成环等）按准入拒绝并把原因弹给用户，不许绕过准入静默连上。
         const validation = validateConnection(fromNodeId, referencePickerNodeId, nodesRef.current, connectionsRef.current);
@@ -1180,7 +1269,7 @@ function InfiniteCanvasPage() {
             return;
         }
         setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: validation.fromNodeId, toNodeId: validation.toNodeId }]);
-    }, [referenceConnectedNodeIds, referencePickerNodeId, warnConnectionRejected]);
+    }, [effectiveConfig.model, effectiveConfig.textModel, emptyActionPicker, message, referenceConnectedNodeIds, referencePickerNodeId, t, warnConnectionRejected]);
 
     useEffect(() => {
         if (!referencePickerNodeId) return;
@@ -2920,6 +3009,150 @@ function InfiniteCanvasPage() {
         [effectiveConfig, finishGenerationRequest, imageToolSource, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
     );
 
+    // 本地图片工具落点（标注/旋转镜像）：与裁剪/放大同口径——新节点 + 连线 + 选中，失败显形带原文。
+    const placeLocalImageResult = useCallback(
+        async (node: CanvasNodeData, dataUrl: string, title: string) => {
+            const image = await uploadImage(dataUrl);
+            const size = fitNodeSize(image.width, image.height);
+            const childId = nanoid();
+            const child: CanvasNodeData = {
+                id: childId,
+                type: CanvasNodeType.Image,
+                title,
+                position: { x: node.position.x + node.width + 96, y: node.position.y },
+                width: size.width,
+                height: size.height,
+                metadata: { ...imageMetadata(image), prompt: node.metadata?.prompt },
+            };
+            setNodes((prev) => [...prev, child]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+            setSelectedNodeIds(new Set([childId]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(childId);
+        },
+        [],
+    );
+
+    const annotateImageNode = useCallback(
+        async (node: CanvasNodeData, dataUrl: string) => {
+            setAnnotateNodeId(null);
+            try {
+                await placeLocalImageResult(node, dataUrl, t("canvas.annotate.resultTitle"));
+            } catch (error) {
+                message.error(`${t("canvas.annotate.failed")}：${error instanceof Error ? error.message : String(error)}`);
+            }
+        },
+        [message, placeLocalImageResult, t],
+    );
+
+    const transformImageNode = useCallback(
+        async (node: CanvasNodeData, dataUrl: string, _size: CanvasImageTransformResult) => {
+            setTransformNodeId(null);
+            try {
+                await placeLocalImageResult(node, dataUrl, t("canvas.transform.resultTitle"));
+            } catch (error) {
+                message.error(`${t("canvas.transform.failed")}：${error instanceof Error ? error.message : String(error)}`);
+            }
+        },
+        [message, placeLocalImageResult, t],
+    );
+
+    // 图片预设 6 项：弹窗组装提示词、确认后走现有编辑渠道（原图作参考），与去背景同骨架。
+    const runImagePresetOnNode = useCallback(
+        async (node: CanvasNodeData, presetId: ImagePresetId, prompt: string) => {
+            setPresetNodeId(null);
+            const title = t(`canvas.imagePresets.preset.${presetId}.name`);
+            await runImageToolOnNode(node, title, (config, signal) =>
+                runImageToolEdit(
+                    config,
+                    { prompt, references: [toImageToolReference(imageToolSource(node), "source.png")], configOverrides: { count: "1", size: node.metadata?.size || "auto" } },
+                    { signal },
+                ),
+            );
+        },
+        [imageToolSource, runImageToolOnNode, t],
+    );
+
+    // 节点右键电商高频子集（创建主体/展开全部/复制文本/下载/复制 JSON/复制任务 ID）。
+    const createSubjectFromNode = useCallback(
+        async (node: CanvasNodeData) => {
+            setContextMenu(null);
+            try {
+                const subject = await saveImageNodeAsSubject(node, {
+                    ensureStorageKey: async (content) => (await uploadImage(content)).storageKey,
+                });
+                message.success(t("canvas.contextMenu.createSubjectSuccess", { name: subject.name }));
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : String(error));
+            }
+        },
+        [message, t],
+    );
+
+    const expandAllBatchNode = useCallback(
+        (node: CanvasNodeData) => {
+            setContextMenu(null);
+            const plan = expandBatchPlan(node);
+            if (!plan.length) {
+                message.warning(t("canvas.contextMenu.expandAllEmpty"));
+                return;
+            }
+            const children: CanvasNodeData[] = plan.map((item) => ({
+                id: nanoid(),
+                type: item.kind === "image" ? CanvasNodeType.Image : CanvasNodeType.Text,
+                title: item.title,
+                position: item.position,
+                width: item.width,
+                height: item.height,
+                metadata: item.metadata,
+            }));
+            setNodes((prev) => [...prev, ...children]);
+            setConnections((prev) => [...prev, ...children.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }))]);
+            setSelectedNodeIds(new Set(children.map((child) => child.id)));
+            setSelectedConnectionId(null);
+            message.success(t("canvas.contextMenu.expandAllSuccess", { count: children.length }));
+        },
+        [message, t],
+    );
+
+    const copyNodeText = useCallback(
+        (node: CanvasNodeData) => {
+            setContextMenu(null);
+            const text = extractNodeCopyText(node);
+            if (!text.trim()) return message.warning(t("canvas.contextMenu.copyTextEmpty"));
+            copyText(text, t("canvas.contextMenu.copyTextSuccess"));
+        },
+        [copyText, message, t],
+    );
+
+    const downloadContextNode = useCallback(
+        (node: CanvasNodeData) => {
+            setContextMenu(null);
+            const primary = node.type === CanvasNodeType.Image ? primaryBatchImage(node) : undefined;
+            const target = primary?.content && !node.metadata?.content ? { ...node, metadata: { ...node.metadata, content: primary.content, mimeType: primary.mimeType } } : node;
+            downloadNodeImage(target);
+        },
+        [downloadNodeImage],
+    );
+
+    const copyNodeJson = useCallback(
+        (node: CanvasNodeData) => {
+            setContextMenu(null);
+            copyText(nodeJsonForCopy(node), t("canvas.contextMenu.copyJsonSuccess"));
+        },
+        [copyText, t],
+    );
+
+    const copyNodeTaskId = useCallback(
+        (node: CanvasNodeData) => {
+            setContextMenu(null);
+            const taskId = extractNodeTaskId(node);
+            if (!taskId) return message.warning(t("canvas.contextMenu.copyTaskIdEmpty"));
+            copyText(taskId, t("canvas.contextMenu.copyTaskIdSuccess"));
+        },
+        [copyText, message, t],
+    );
+
     // 主体库「用于生成」：把主体设定落成一个文本节点、锁定图逐张落成图片节点，排在当前视口中心附近。
     const applySubjectToCanvas = useCallback(
         (subject: Subject, references: SubjectReference[]) => {
@@ -3323,6 +3556,79 @@ function InfiniteCanvasPage() {
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message, t],
     );
 
+    // 空状态直达动作（图片）：上传走既有上传替换；图生图选图进入参考选择连入本节点；
+    // 高清选图进入选图拦截，选中图片复制进本节点后打开放大弹窗（不留空孤儿节点）。
+    const handleEmptyImageAction = useCallback(
+        (node: CanvasNodeData, action: CanvasEmptyImageAction) => {
+            if (action === "upload") {
+                handleUploadRequest(node.id);
+                return;
+            }
+            if (action === "upscale") setEmptyActionPicker({ nodeId: node.id, action: "upscale" });
+            startNodeReferenceSelection(node.id);
+        },
+        [handleUploadRequest, startNodeReferenceSelection],
+    );
+
+    // 空状态直达动作（文本）：文生视频/生音乐建下游配置节点连线并打开面板（不自动生成）；
+    // 反推进入选图拦截复用本文本节点；导入文本读本地 .txt/.md 填入本节点。
+    const handleEmptyTextAction = useCallback(
+        (node: CanvasNodeData, action: CanvasEmptyTextAction) => {
+            if (action === "importText") {
+                importTextTargetRef.current = node.id;
+                importTextInputRef.current?.click();
+                return;
+            }
+            if (action === "reversePrompt") {
+                setEmptyActionPicker({ nodeId: node.id, action: "reversePrompt" });
+                startNodeReferenceSelection(node.id);
+                return;
+            }
+            const mode = action === "textToVideo" ? "video" : "audio";
+            const configSpec = getNodeSpec(CanvasNodeType.Config);
+            const configNode = {
+                ...createCanvasNode(
+                    CanvasNodeType.Config,
+                    { x: node.position.x + node.width + 96 + configSpec.width / 2, y: node.position.y + node.height / 2 },
+                    {
+                        generationMode: mode,
+                        model: mode === "video" ? effectiveConfig.videoModel || effectiveConfig.model : effectiveConfig.audioModel || effectiveConfig.model,
+                        count: 1,
+                    },
+                ),
+                title: t(mode === "video" ? "canvas.node.emptyTextToVideo" : "canvas.node.emptyTextMusic"),
+            };
+            setNodes((prev) => [...prev, configNode]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: configNode.id }]);
+            setSelectedNodeIds(new Set([configNode.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(configNode.id);
+        },
+        [effectiveConfig.audioModel, effectiveConfig.model, effectiveConfig.videoModel, startNodeReferenceSelection, t],
+    );
+
+    const handleImportTextFile = useCallback(
+        async (event: ReactChangeEvent<HTMLInputElement>) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            const targetId = importTextTargetRef.current;
+            importTextTargetRef.current = null;
+            if (!file || !targetId) return;
+            try {
+                const content = await file.text();
+                if (!content.trim()) {
+                    message.warning(t("canvas.node.emptyTextImportEmpty"));
+                    return;
+                }
+                setNodes((prev) => prev.map((node) => (node.id === targetId ? { ...node, metadata: { ...node.metadata, content, prompt: content, status: NODE_STATUS_SUCCESS } } : node)));
+                message.success(t("canvas.node.emptyTextImportSuccess", { name: file.name }));
+            } catch (error) {
+                message.error(`${t("canvas.node.emptyTextImportFailed")}：${error instanceof Error ? error.message : String(error)}`);
+            }
+        },
+        [message, t],
+    );
+
     const insertAssistantImage = useCallback(
         async (image: CanvasAssistantImage) => {
             const storedImage = image.storageKey ? { url: image.dataUrl, storageKey: image.storageKey, width: 1, height: 1, bytes: 0, mimeType: "image/png" } : await uploadImage(image.dataUrl);
@@ -3698,6 +4004,9 @@ function InfiniteCanvasPage() {
                             onViewImage={handleNodeViewImage}
                             onSelectReference={selectNodeReference}
                             onContextMenu={handleNodeContextMenu}
+                            onEmptyImageAction={handleEmptyImageAction}
+                            onEmptyTextAction={handleEmptyTextAction}
+                            emptyTextMusicAvailable={false}
                         />
                     ))}
 
@@ -3728,7 +4037,7 @@ function InfiniteCanvasPage() {
                     ) : null}
                 </InfiniteCanvas>
 
-                {referencePickerNodeId ? <button type="button" className="absolute left-1/2 top-4 z-[90] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} onClick={exitNodeReferenceSelection}>{t("canvas.references.selectingHint")}</button> : null}
+                {referencePickerNodeId ? <button type="button" className="absolute left-1/2 top-4 z-[90] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} onClick={exitNodeReferenceSelection}>{t(emptyActionPicker ? (emptyActionPicker.action === "upscale" ? "canvas.node.emptyPickUpscaleHint" : "canvas.node.emptyPickReverseHint") : "canvas.references.selectingHint")}</button> : null}
 
                 {saveError ? (
                     <div role="alert" className="absolute left-1/2 top-4 z-[90] max-w-[80%] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}>
@@ -3801,6 +4110,9 @@ function InfiniteCanvasPage() {
                     onUpscale={(node) => setUpscaleNodeId(node.id)}
                     onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
                     onAngle={(node) => setAngleNodeId(node.id)}
+                    onAnnotate={(node) => setAnnotateNodeId(node.id)}
+                    onTransform={(node) => setTransformNodeId(node.id)}
+                    onImagePresets={(node) => setPresetNodeId(node.id)}
                     onViewImage={handleNodeViewImage}
                     onReversePrompt={createImageReversePromptNodes}
                     onRetry={(node) => void handleRetryNode(node)}
@@ -3872,6 +4184,13 @@ function InfiniteCanvasPage() {
                 {contextMenu ? (
                     <CanvasNodeContextMenu
                         menu={contextMenu}
+                        node={contextMenuNode}
+                        onCreateSubject={(node) => void createSubjectFromNode(node)}
+                        onExpandAll={expandAllBatchNode}
+                        onCopyText={copyNodeText}
+                        onDownloadNode={downloadContextNode}
+                        onCopyJson={copyNodeJson}
+                        onCopyTaskId={copyNodeTaskId}
                         canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
                         canCopyImage={Boolean(contextMenuNode && primaryImageSource(contextMenuNode))}
                         canGroup={contextMenu.type === "node" && canGroupSelection}
@@ -3926,6 +4245,7 @@ function InfiniteCanvasPage() {
                 ) : null}
 
                 <input ref={imageInputRef} type="file" multiple accept="image/*,video/*,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav" className="hidden" onChange={handleImageInputChange} />
+                <input ref={importTextInputRef} type="file" accept=".txt,.md,text/plain,text/markdown" className="hidden" onChange={(event) => void handleImportTextFile(event)} />
 
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
                 <CanvasPluginManagerModal open={pluginManagerOpen} onClose={() => setPluginManagerOpen(false)} />
@@ -3959,6 +4279,16 @@ function InfiniteCanvasPage() {
                 </Modal>
 
                 {angleNode?.metadata?.content ? <CanvasNodeAngleDialog dataUrl={angleNode.metadata.content} open={Boolean(angleNode)} onClose={() => setAngleNodeId(null)} onConfirm={(params) => void generateAngleNode(angleNode!, params)} /> : null}
+
+                {annotateNode?.metadata?.content ? <CanvasNodeAnnotateDialog dataUrl={annotateNode.metadata.content} open={Boolean(annotateNode)} onClose={() => setAnnotateNodeId(null)} onConfirm={(dataUrl) => void annotateImageNode(annotateNode!, dataUrl)} /> : null}
+
+                {transformNode?.metadata?.content ? (
+                    <CanvasNodeTransformDialog dataUrl={transformNode.metadata.content} open={Boolean(transformNode)} onClose={() => setTransformNodeId(null)} onConfirm={(dataUrl, size) => void transformImageNode(transformNode!, dataUrl, size)} />
+                ) : null}
+
+                {presetNode?.metadata?.content ? (
+                    <CanvasImagePresetDialog dataUrl={presetNode.metadata.content} open={Boolean(presetNode)} onClose={() => setPresetNodeId(null)} onConfirm={(presetId, prompt) => void runImagePresetOnNode(presetNode!, presetId, prompt)} />
+                ) : null}
 
                 <Modal title={t("canvas.imageTools.outpaintDialogTitle")} open={Boolean(outpaintNode?.metadata?.content)} centered footer={null} onCancel={() => setOutpaintNodeId(null)}>
                     <p className="pb-3 pt-2 text-sm text-stone-500">{t("canvas.imageTools.outpaintHint")}</p>

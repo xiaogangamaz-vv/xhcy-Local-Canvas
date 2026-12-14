@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button, Card, Checkbox, Form, Modal, Space, Switch, Tag, Tooltip, Typography, theme as antdTheme } from "antd";
-import { Ellipsis, Image as ImageIcon, Settings2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Ellipsis, Image as ImageIcon, RotateCcw, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -38,6 +38,8 @@ export function ImageToolSettingsModal({
     selectedIds,
     showLabels,
     onToggle,
+    onMove,
+    onResetDefault,
     onShowLabelsChange,
     onCancel,
     onSave,
@@ -47,6 +49,10 @@ export function ImageToolSettingsModal({
     selectedIds: ImageQuickToolId[];
     showLabels: boolean;
     onToggle: (id: ImageQuickToolId, visible: boolean) => void;
+    /** 已选工具上移/下移一位（-1/+1）；未提供时不渲染排序按钮。 */
+    onMove?: (id: ImageQuickToolId, direction: -1 | 1) => void;
+    /** 恢复默认显隐集+默认顺序+默认文字开关（草稿态，点保存才落盘）；未提供时不渲染按钮。 */
+    onResetDefault?: () => void;
     onShowLabelsChange: (value: boolean) => void;
     onCancel: () => void;
     onSave: () => void;
@@ -57,7 +63,11 @@ export function ImageToolSettingsModal({
     const scrollbarTrackRef = useRef<HTMLInputElement>(null);
     const [previewScroll, setPreviewScroll] = useState<PreviewScroll>({ left: 0, max: 0, viewport: 1, content: 1 });
     const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
-    const selectedTools = tools.filter((tool) => selected.has(tool.id));
+    // 预览按用户已选顺序（selectedIds 序），不是工具定义序——预览即工具栏实际顺序。
+    const selectedTools = useMemo(() => {
+        const byId = new Map(tools.map((tool) => [tool.id, tool]));
+        return selectedIds.map((id) => byId.get(id)).filter((tool): tool is ImageToolbarSettingsTool => Boolean(tool));
+    }, [selectedIds, tools]);
     const previewTools: PreviewTool[] = [
         ...selectedTools,
         { id: "more", title: t("canvas.imageTools.configure"), label: t("canvas.imageTools.more"), icon: <Ellipsis className="size-4" />, active: true },
@@ -133,9 +143,16 @@ export function ImageToolSettingsModal({
             destroyOnHidden
             footer={
                 <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                        <span>{t("canvas.imageTools.showLabels")}</span>
-                        <Switch checked={showLabels} onChange={onShowLabelsChange} />
+                    <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2">
+                            <span>{t("canvas.imageTools.showLabels")}</span>
+                            <Switch checked={showLabels} onChange={onShowLabelsChange} />
+                        </div>
+                        {onResetDefault ? (
+                            <Button type="text" icon={<RotateCcw className="size-3.5" />} onClick={onResetDefault}>
+                                {t("canvas.imageTools.resetDefault")}
+                            </Button>
+                        ) : null}
                     </div>
                     <Space>
                         <Button onClick={onCancel}>{t("common.cancel")}</Button>
@@ -206,14 +223,29 @@ export function ImageToolSettingsModal({
                     }
                 >
                     <Checkbox.Group value={selectedIds} className="grid w-full gap-3 md:grid-cols-3" onChange={(values) => updateSelectedTools(values as ImageQuickToolId[])}>
-                        {tools.map((tool) => (
-                            <Checkbox key={tool.id} value={tool.id} className="m-0">
-                                <span className="inline-flex items-center gap-2">
-                                    {tool.icon}
-                                    {tool.label}
+                        {tools.map((tool) => {
+                            const orderIndex = selectedIds.indexOf(tool.id);
+                            return (
+                                <span key={tool.id} className="inline-flex items-center gap-1">
+                                    <Checkbox value={tool.id} className="m-0">
+                                        <span className="inline-flex items-center gap-2">
+                                            {tool.icon}
+                                            {tool.label}
+                                        </span>
+                                    </Checkbox>
+                                    {onMove && orderIndex >= 0 ? (
+                                        <>
+                                            <button type="button" title={t("canvas.imageTools.moveUp")} aria-label={`${tool.label} ${t("canvas.imageTools.moveUp")}`} disabled={orderIndex === 0} className="grid size-6 place-items-center rounded-md transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/10" onClick={() => onMove(tool.id, -1)}>
+                                                <ChevronUp className="size-3.5" />
+                                            </button>
+                                            <button type="button" title={t("canvas.imageTools.moveDown")} aria-label={`${tool.label} ${t("canvas.imageTools.moveDown")}`} disabled={orderIndex === selectedIds.length - 1} className="grid size-6 place-items-center rounded-md transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/10" onClick={() => onMove(tool.id, 1)}>
+                                                <ChevronDown className="size-3.5" />
+                                            </button>
+                                        </>
+                                    ) : null}
                                 </span>
-                            </Checkbox>
-                        ))}
+                            );
+                        })}
                     </Checkbox.Group>
                 </Form.Item>
             </Form>

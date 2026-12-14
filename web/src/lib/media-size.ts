@@ -1,10 +1,22 @@
 export const mediaScaleOptions = ["1k", "2k", "4k", "auto"] as const;
+/**
+ * 图片宽高比选项（11 种 + auto）。口径对齐平台 aspect 枚举（image-platform-compat.ts 的
+ * PLATFORM_ASPECT_RATIOS：1:1/3:2/2:3/3:4/4:3/4:5/5:4/9:16/16:9/21:9）与像素框模型
+ * （gpt-image 家族）的可达范围：4:5 / 5:4 是电商主图常用比例且在平台枚举内，补齐；
+ * 9:21 不在平台枚举内，平台 aspect 模型选中时由 platformAspectParams 抛明确错误（不静默降级），
+ * 像素框模型仍可达，故保留。
+ * nano-banana-2 / gemini-nano-banana-2.1 另有 1:4 / 4:1 / 1:8 / 8:1，但 services/api/image.ts 的
+ * 尺寸闸门 IMAGE_MAX_RATIO=3 在整形前对一切渠道拦截长宽比 >3 的像素框与比例串——现在加进来
+ * 只会是选了必报错的死选项，故不加；待该闸门按渠道放宽（aspect 家族 / Gemini 直连）后再补。
+ */
 export const mediaRatioOptions = [
     { value: "1:1", width: 1, height: 1 },
     { value: "2:3", width: 2, height: 3 },
     { value: "3:2", width: 3, height: 2 },
     { value: "4:3", width: 4, height: 3 },
     { value: "3:4", width: 3, height: 4 },
+    { value: "4:5", width: 4, height: 5 },
+    { value: "5:4", width: 5, height: 4 },
     { value: "16:9", width: 16, height: 9 },
     { value: "9:16", width: 9, height: 16 },
     { value: "21:9", width: 21, height: 9 },
@@ -12,11 +24,37 @@ export const mediaRatioOptions = [
     { value: "auto", width: 0, height: 0 },
 ] as const;
 
+/**
+ * 各分辨率档的像素框。约束（media-size.test.ts 逐条校验）：
+ * - 每框宽高均为 16 的倍数（生图接口尺寸步进）；
+ * - 全部档位 × 比例的框互不重复——platformAspectParams 靠像素框精确反查（档位, 比例），
+ *   重复框会串档；
+ * - 每框落在 image.ts 尺寸闸门内（长边 ≤3840、长宽比 ≤3、总像素 655360–8294400）。
+ * 4:5 / 5:4 三档均为精确比例：1k 1024x1280、2k 1600x2000、4k 2560x3200（及镜像）。
+ */
 export const imageSizePresets: Record<string, Record<string, string>> = {
-    "1k": { "1:1": "1024x1024", "2:3": "1024x1536", "3:2": "1536x1024", "4:3": "1024x768", "3:4": "768x1024", "16:9": "1536x864", "9:16": "864x1536", "21:9": "2016x864", "9:21": "864x2016" },
-    "2k": { "1:1": "2048x2048", "2:3": "1360x2048", "3:2": "2048x1360", "4:3": "2048x1536", "3:4": "1536x2048", "16:9": "2048x1152", "9:16": "1152x2048", "21:9": "2688x1152", "9:21": "1152x2688" },
-    "4k": { "1:1": "2880x2880", "2:3": "2336x3520", "3:2": "3520x2336", "4:3": "3312x2480", "3:4": "2480x3312", "16:9": "3840x2160", "9:16": "2160x3840", "21:9": "3840x1648", "9:21": "1648x3840" },
+    "1k": { "1:1": "1024x1024", "2:3": "1024x1536", "3:2": "1536x1024", "4:3": "1024x768", "3:4": "768x1024", "4:5": "1024x1280", "5:4": "1280x1024", "16:9": "1536x864", "9:16": "864x1536", "21:9": "2016x864", "9:21": "864x2016" },
+    "2k": { "1:1": "2048x2048", "2:3": "1360x2048", "3:2": "2048x1360", "4:3": "2048x1536", "3:4": "1536x2048", "4:5": "1600x2000", "5:4": "2000x1600", "16:9": "2048x1152", "9:16": "1152x2048", "21:9": "2688x1152", "9:21": "1152x2688" },
+    "4k": { "1:1": "2880x2880", "2:3": "2336x3520", "3:2": "3520x2336", "4:3": "3312x2480", "3:4": "2480x3312", "4:5": "2560x3200", "5:4": "3200x2560", "16:9": "3840x2160", "9:16": "2160x3840", "21:9": "3840x1648", "9:21": "1648x3840" },
 };
+
+/**
+ * 背景语义档（对标 ComfyReel 的自动 / 保留 / 透明）：画布只有两档真实语义——
+ * - "keep"（保留原背景）：等价于平台 background=auto / 不下发该参数。现有链路里
+ *   config.background 为空串时 image.ts 的 normalizeBackground 返回 undefined、请求不带
+ *   background 字段，模型按默认处理（编辑时即保留原背景、生成时为默认不透明背景）。
+ *   平台声明值域虽含 auto / opaque，但画布从不下发，保留档不新造发往上游的值。
+ * - "transparent"（透明）：config.background="transparent"，按渠道/模型声明放行。
+ */
+export type ImageBackgroundMode = "keep" | "transparent";
+
+export function imageBackgroundMode(configBackground: string | undefined): ImageBackgroundMode {
+    return configBackground?.trim().toLowerCase() === "transparent" ? "transparent" : "keep";
+}
+
+export function imageBackgroundConfigValue(mode: ImageBackgroundMode): string {
+    return mode === "transparent" ? "transparent" : "";
+}
 
 export function parsePixelSize(value: string) {
     const match = String(value || "").match(/^(\d+)x(\d+)$/i);
@@ -47,7 +85,9 @@ export const VIDEO_SECONDS_MIN = 4;
 export const VIDEO_SECONDS_MAX = 30;
 
 export function normalizeMediaScale(value: string | undefined) {
-    const scale = String(value || "").trim().toLowerCase();
+    const scale = String(value || "")
+        .trim()
+        .toLowerCase();
     if (scale === "2k" || scale === "2048") return "2k";
     if (scale === "4k" || scale === "3840") return "4k";
     if (scale === "auto") return "auto";
@@ -105,7 +145,9 @@ export function clampVideoSeconds(value: string) {
 }
 
 export function parseVideoResolution(value: string | undefined) {
-    const raw = String(value || "").trim().toLowerCase();
+    const raw = String(value || "")
+        .trim()
+        .toLowerCase();
     if (raw === "low") return "480";
     if (raw === "auto" || raw === "high" || raw === "medium") return "720";
     const number = raw.replace(/p$/i, "");

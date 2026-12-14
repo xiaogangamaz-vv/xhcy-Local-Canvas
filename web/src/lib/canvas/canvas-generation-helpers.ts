@@ -63,7 +63,20 @@ export async function resolveMetadataReferences(metadata: CanvasNodeMetadata) {
     return references.every(Boolean) ? (references as ReferenceImage[]) : null;
 }
 
+// dataUrl 图片落本地存储必须串行：首次打开含多张 dataUrl 图的项目时，并行 uploadImage 会同时触发
+// localforage 为 image_files/image_previews 建表升级，升级互相阻塞可让项目打开永久停在骨架屏（实测 18 张必现、8 张正常）。
+// 串行队列只约束落存储这一步，storageKey 解析仍并行。
+function createUploadQueue() {
+    let tail: Promise<unknown> = Promise.resolve();
+    return (content: string) => {
+        const run = tail.then(() => uploadImage(content));
+        tail = run.catch(() => undefined);
+        return run;
+    };
+}
+
 export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
+    const uploadQueued = createUploadQueue();
     return Promise.all(
         nodes.map(async (node) => {
             const metadata = node.metadata;
@@ -88,17 +101,28 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
                 return { ...node, metadata: { ...metadata, content: await resolveImageUrl(metadata.storageKey, content), images } };
             }
             if (!content.startsWith("data:image/")) return node;
-            return { ...node, metadata: { ...metadata, ...imageMetadata(await uploadImage(content)) } };
+            try {
+                return { ...node, metadata: { ...metadata, ...imageMetadata(await uploadQueued(content)) } };
+            } catch {
+                // 单张图片落存储失败（如 SVG 解码/预览生成失败）不许拖垮整个项目打开：
+                // 保留原 dataUrl 内容照常渲染，节点面失败态会如实显形。
+                return node;
+            }
         }),
     );
 }
 
 export async function hydrateAssistantImages(sessions: CanvasAssistantSession[]) {
+    const uploadQueued = createUploadQueue();
     const hydrateItem = async <T extends { dataUrl?: string; storageKey?: string }>(item: T) => {
         if (item.storageKey) return { ...item, dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl) };
         if (item.dataUrl?.startsWith("data:image/")) {
-            const image = await uploadImage(item.dataUrl);
-            return { ...item, dataUrl: image.url, storageKey: image.storageKey };
+            try {
+                const image = await uploadQueued(item.dataUrl);
+                return { ...item, dataUrl: image.url, storageKey: image.storageKey };
+            } catch {
+                return item;
+            }
         }
         return item;
     };

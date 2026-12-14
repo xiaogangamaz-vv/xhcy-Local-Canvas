@@ -1,0 +1,108 @@
+// @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
+import { describe, expect, test } from "bun:test";
+
+import { buildImagePresetPrompt, getImagePreset, IMAGE_PRESETS, imagePresetDefaultValues, missingImagePresetFields, type ImagePresetId } from "./image-presets";
+import { IMAGE_TOOL_MASK_MARK_COLOR } from "./image-tools";
+
+describe("IMAGE_PRESETS 定义", () => {
+    test("六预设齐全且 id 不重复", () => {
+        expect(IMAGE_PRESETS.map((preset) => preset.id)).toEqual(["portrait", "mood", "relight", "complete", "replaceText", "elementEdit"]);
+    });
+
+    test("每个 select 字段都有非空 options，字段 key 在预设内不重复", () => {
+        for (const preset of IMAGE_PRESETS) {
+            const keys = preset.fields.map((field) => field.key);
+            expect(new Set(keys).size).toBe(keys.length);
+            for (const field of preset.fields) {
+                if (field.kind === "select") expect(field.options?.length).toBeGreaterThan(0);
+            }
+        }
+    });
+
+    test("未知预设 id 抛明确错误，不静默降级", () => {
+        expect(() => getImagePreset("nope" as ImagePresetId)).toThrow("未知图片预设");
+    });
+});
+
+describe("buildImagePresetPrompt 模板含用户字段", () => {
+    test("人像：焦点选项与补充要求进模板", () => {
+        const prompt = buildImagePresetPrompt("portrait", { focus: "skin", extra: "保留雀斑" });
+        expect(prompt).toContain("皮肤质感");
+        expect(prompt).toContain("保留雀斑");
+        expect(prompt).toContain("不要换脸");
+    });
+
+    test("情绪：情绪词与强度进模板", () => {
+        const prompt = buildImagePresetPrompt("mood", { emotion: "孤独清冷", intensity: "strong" });
+        expect(prompt).toContain("孤独清冷");
+        expect(prompt).toContain("强烈重塑");
+    });
+
+    test("打光：方向/强度/色温进模板", () => {
+        const prompt = buildImagePresetPrompt("relight", { direction: "back", intensity: "dramatic", colorTemperature: "warm" });
+        expect(prompt).toContain("背后（逆光）");
+        expect(prompt).toContain("强对比戏剧光");
+        expect(prompt).toContain("暖色温");
+    });
+
+    test("补齐画面：缺失部位与风格进模板，且声明不改变画框", () => {
+        const prompt = buildImagePresetPrompt("complete", { missingArea: "被裁掉的左手", style: "写实摄影" });
+        expect(prompt).toContain("被裁掉的左手");
+        expect(prompt).toContain("写实摄影");
+        expect(prompt).toContain("不改变画框尺寸");
+    });
+
+    test("改文字：原文→新文进模板并要求逐字准确", () => {
+        const prompt = buildImagePresetPrompt("replaceText", { originalText: "夏日大促", newText: "秋日上新" });
+        expect(prompt).toContain("「夏日大促」替换为「秋日上新」");
+        expect(prompt).toContain("逐字准确");
+    });
+
+    test("元素编辑：动作/目标/要求进模板，标记约定与蒙版标注口径一致", () => {
+        const prompt = buildImagePresetPrompt("elementEdit", { action: "move", target: "红色水杯", instruction: "移到画面右侧" });
+        expect(prompt).toContain("移动");
+        expect(prompt).toContain("红色水杯");
+        expect(prompt).toContain("移到画面右侧");
+        // 与 buildErasePrompt 同约定：蓝色半透明标注 + 同一标记色 + 结果不留标注。
+        expect(prompt).toContain("蓝色半透明");
+        expect(prompt).toContain(IMAGE_TOOL_MASK_MARK_COLOR);
+        expect(prompt).toContain("不要保留任何蓝色标注");
+    });
+});
+
+describe("空字段降级文案", () => {
+    test("全空字段时六预设都能组装出完整提示词（不出现 undefined/空引号）", () => {
+        for (const preset of IMAGE_PRESETS) {
+            const prompt = buildImagePresetPrompt(preset.id, {});
+            expect(prompt.length).toBeGreaterThan(30);
+            expect(prompt).not.toContain("undefined");
+            expect(prompt).not.toContain("「」");
+        }
+    });
+
+    test("情绪空词降级为默认情绪，改文字无新文降级为文字修复（不臆造文案）", () => {
+        expect(buildImagePresetPrompt("mood", {})).toContain("温暖治愈");
+        const prompt = buildImagePresetPrompt("replaceText", { originalText: "旧标题" });
+        expect(prompt).toContain("修复");
+        expect(prompt).not.toContain("替换为");
+    });
+
+    test("非法 select 值降级为默认档，不把非法值写进提示词", () => {
+        const prompt = buildImagePresetPrompt("relight", { direction: "diagonal-xyz" });
+        expect(prompt).toContain("左侧");
+        expect(prompt).not.toContain("diagonal-xyz");
+    });
+
+    test("默认字段值与空值降级组装结果一致（弹窗显示档位=实际组装档位）", () => {
+        for (const preset of IMAGE_PRESETS) {
+            expect(buildImagePresetPrompt(preset.id, imagePresetDefaultValues(preset.id))).toBe(buildImagePresetPrompt(preset.id, {}));
+        }
+    });
+
+    test("必填字段缺失可被检出（弹窗禁用确认的依据）", () => {
+        expect(missingImagePresetFields("replaceText", {})).toEqual(["newText"]);
+        expect(missingImagePresetFields("replaceText", { newText: "新文" })).toEqual([]);
+        expect(missingImagePresetFields("elementEdit", { target: "  " })).toEqual(["target"]);
+        expect(missingImagePresetFields("portrait", {})).toEqual([]);
+    });
+});

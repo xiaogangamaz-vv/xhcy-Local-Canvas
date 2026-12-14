@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowUp, Clapperboard, LoaderCircle, Maximize2, Mic, Square } from "lucide-react";
-import { Button, Modal, Tooltip } from "antd";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { ArrowUp, ChevronDown, Clapperboard, Languages, LoaderCircle, Maximize2, Mic, PenLine, Sparkles, Square } from "lucide-react";
+import { App, Button, Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
-import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, modelOptionLabel, resolveModelForCapability, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import type { GenerationTaskOrigin } from "@/stores/use-generation-task-store";
+import { requestImageQuestion } from "@/services/api/image";
+import { isImeComposing } from "@/lib/keyboard-event";
+import { evaluateReferenceLimit } from "@/lib/canvas/reference-limit";
+import { buildPromptAssistMessages, buildRewritePresetPrompt, cleanPromptAssistResult, REWRITE_PRESET_IDS, type PromptAssistAction, type RewritePresetId } from "@/lib/canvas/prompt-assist";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { GenerationConfigHint } from "./generation-config-hint";
@@ -19,16 +24,29 @@ import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type 
 import { resolveReferenceRoleOwner, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { sanitizeReferenceOrder, sanitizeReferenceRoles } from "@/lib/canvas/reference-roles";
 import { CanvasNodeReferenceBar, type CanvasReferenceAnnotation } from "./canvas-node-reference-bar";
+import { CanvasReferenceLimitBar } from "./canvas-reference-limit-bar";
+import { buildNodeGenerationContext } from "./canvas-node-generation";
 import { CanvasDubbingDialog } from "./canvas-dubbing-dialog";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
+
+/**
+ * 面板手动生成的附加选项（onGenerate 第 5 参；第 4 参 origin 已被 Agent 桥接占用，
+ * 面板手动生成传 origin=undefined）。
+ * referenceLimit：用户在超限警告条明确选择「只用前 N 个生成」时传入，N 为当前模型
+ * 已核上限；dispatch 须把合并去重后的最终 referenceImages 截断到 N（源图在首位、
+ * 计入 N），未传时超限不得静默截断。
+ */
+export type CanvasNodeGenerateOptions = {
+    referenceLimit?: number;
+};
 
 type CanvasNodePromptPanelProps = {
     node: CanvasNodeData;
     isRunning: boolean;
     onPromptChange: (nodeId: string, prompt: string) => void;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => void;
-    onGenerate: (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => void;
+    onGenerate: (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, origin?: GenerationTaskOrigin, options?: CanvasNodeGenerateOptions) => void;
     onStop: (nodeId: string) => void;
     mentionReferences?: CanvasResourceReference[];
     nodes: CanvasNodeData[];
@@ -72,7 +90,16 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         document.addEventListener("pointerup", stop, { signal: controller.signal });
         document.addEventListener("pointercancel", stop, { signal: controller.signal });
     };
+    const { message } = App.useApp();
     const [dubbingOpen, setDubbingOpen] = useState(false);
+    // 提示词优化/翻译进行中动作（防重复点）；切节点/卸载时中止在途请求，结果不回填到别的节点。
+    const [assistAction, setAssistAction] = useState<PromptAssistAction | null>(null);
+    const assistAbortRef = useRef<AbortController | null>(null);
+    const promptRef = useRef(prompt);
+    promptRef.current = prompt;
+    useEffect(() => {
+        return () => assistAbortRef.current?.abort();
+    }, [node.id]);
     // 配音入口（E1）：文本/音频节点的操作面——整段、按行或按分镜台词逐句生成音频节点。
     const canDub = node.type === CanvasNodeType.Text || node.type === CanvasNodeType.Audio;
     // 参考图角色标注归属直连的配置节点（参考条展开的是它的输入）；写回走既有 onConfigChange 按节点 id 打补丁。
@@ -100,16 +127,109 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         else onPromptChange(node.id, value);
     };
 
-    const submit = () => {
+    // 参考图计数口径与 dispatch 最终发送一致：buildNodeGenerationContext 的连线参考图
+    // （组展开、去重、空内容过滤、previous 不计，与参考条 used 判定同源），再加上图片
+    // 节点编辑自身时 dispatch 前置合并的源图（非覆盖模式且源图未被连线重复计入时占一位）。
+    // 截断语义同此口径：referenceLimit 截的是合并去重后的最终列表，源图在首位计入。
+    const referenceLimitState = useMemo(() => {
+        if (mode !== "image") return null;
+        const context = buildNodeGenerationContext(node.id, nodes, connections, prompt);
+        const includesSourceReference = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content) && globalConfig.nodeRegenerateBehavior !== "overwrite" && !context.referenceImages.some((image) => image.id === node.id);
+        const referenceCount = context.referenceImages.length + (includesSourceReference ? 1 : 0);
+        const evaluation = evaluateReferenceLimit({ model: config.model, referenceCount, candidateModels: selectableModelsByCapability(globalConfig, "image") });
+        return { referenceCount, includesSourceReference, evaluation };
+    }, [config.model, connections, globalConfig, mode, node, nodes, prompt]);
+    const overLimit = referenceLimitState?.evaluation.status === "over" ? referenceLimitState.evaluation : null;
+
+    const submit = (options?: CanvasNodeGenerateOptions) => {
         const text = prompt.trim();
         if (!text || isRunning) return;
+        // 超限且用户未明确选择「只用前 N 个」时拦截：警告条已说明原因与出口，不静默截断。
+        if (overLimit && options?.referenceLimit === undefined) return;
         // 渠道未就绪时发送前拦截：打开配置弹窗并靠面板内的常驻引导说明原因，不让请求发出去撞失败。
         if (!configReady) {
             openConfigDialog(true);
             return;
         }
-        onGenerate(node.id, mode, text);
+        onGenerate(node.id, mode, text, undefined, options);
     };
+
+    // Ctrl/Cmd+Enter 与生成按钮同一路径（含超限拦截与运行中禁用）；普通 Enter 不拦截，
+    // 由编辑器默认换行（主输入框不再传 onSubmit，chip 输入的普通 Enter 提交随之关闭）。
+    const isGenerateShortcut = (event: ReactKeyboardEvent) => event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !isImeComposing(event);
+    const handlePromptKeyDownCapture = (event: ReactKeyboardEvent) => {
+        if (!isGenerateShortcut(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        submit();
+    };
+    const handleExpandedKeyDownCapture = (event: ReactKeyboardEvent) => {
+        if (!isGenerateShortcut(event) || isRunning || !prompt.trim()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        // 关掉放大窗再走同一提交路径，超限警告条/配置引导在主面板可见，不藏在弹窗后。
+        setExpanded(false);
+        submit();
+    };
+
+    // 提示词优化/翻译：走既有文本渠道（requestImageQuestion + buildNodeConfig 的 text
+    // 模型解析，与反推提示词的文本生成同路径），结果回填提示词框供核对，不自动生成。
+    const runPromptAssist = async (action: PromptAssistAction) => {
+        const snapshot = prompt.trim();
+        if (!snapshot || assistAction || mode === "audio") return;
+        const textConfig = buildNodeConfig(globalConfig, node, "text");
+        if (!isAiConfigReady(textConfig, textConfig.model)) {
+            message.warning(t("canvas.promptPanel.assistTextModelNotReady"));
+            openConfigDialog(true);
+            return;
+        }
+        const controller = new AbortController();
+        assistAbortRef.current = controller;
+        setAssistAction(action);
+        try {
+            const answer = await requestImageQuestion(textConfig, buildPromptAssistMessages({ action, mode, prompt: snapshot }), () => undefined, { signal: controller.signal });
+            if (controller.signal.aborted) return;
+            const cleaned = cleanPromptAssistResult(answer);
+            // requestImageQuestion 空返回时回的是 apiErrors.noContent 占位文案，不能当结果回填覆盖提示词。
+            if (!cleaned || cleaned === t("apiErrors.noContent")) throw new Error(t("canvas.promptPanel.assistEmptyResult"));
+            if (promptRef.current.trim() !== snapshot) {
+                message.warning(t("canvas.promptPanel.assistPromptChanged"));
+                return;
+            }
+            updatePrompt(cleaned);
+            message.success(t("canvas.promptPanel.assistDone"));
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            message.error(t("canvas.promptPanel.assistFailed", { error: error instanceof Error ? error.message : String(error) }));
+        } finally {
+            if (assistAbortRef.current === controller) {
+                assistAbortRef.current = null;
+                setAssistAction(null);
+            }
+        }
+    };
+
+    // AI 改写预设：只把改写指令填入提示词框（原文由节点正文/连线文本在生成时拼入），不自动调用。
+    const applyRewritePreset = (presetId: RewritePresetId) => {
+        const hasSourceText = hasTextContent || connectedNodes.some((item) => item.type === CanvasNodeType.Text && Boolean((item.metadata?.content || item.metadata?.prompt)?.trim()));
+        updatePrompt(buildRewritePresetPrompt(presetId, prompt, { hasSourceText }));
+    };
+
+    const renderReferenceLimitBar = (onUseFirst: () => void) =>
+        overLimit && referenceLimitState ? (
+            <CanvasReferenceLimitBar
+                modelLabel={modelOptionLabel(globalConfig, config.model)}
+                limit={overLimit.limit}
+                referenceCount={referenceLimitState.referenceCount}
+                excess={overLimit.excess}
+                includesSourceReference={referenceLimitState.includesSourceReference}
+                switchCandidates={overLimit.switchCandidates.map((candidate) => ({ ...candidate, label: modelOptionLabel(globalConfig, candidate.model) }))}
+                disabled={isRunning}
+                useFirstDisabled={!prompt.trim()}
+                onUseFirst={onUseFirst}
+                onSwitchModel={(model) => onConfigChange(node.id, { model })}
+            />
+        ) : null;
 
     const openExpandedEditor = () => {
         setExpanded(true);
@@ -127,15 +247,16 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
             {/* @ 提及排除只在配置节点 composer 路径生效，本面板不传 mentionText：直连条目按 mode 判定，
                 配置展开条目是上次输入（previous 置灰），与生成侧口径一致。 */}
             <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
-            <CanvasPromptChipInput
-                value={prompt}
-                references={mentionReferences}
-                onChange={updatePrompt}
-                onSubmit={submit}
-                className="thin-scrollbar w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
-                style={{ background: "transparent", color: theme.node.text, height: editorHeight }}
-                placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
-            />
+            <div onKeyDownCapture={handlePromptKeyDownCapture}>
+                <CanvasPromptChipInput
+                    value={prompt}
+                    references={mentionReferences}
+                    onChange={updatePrompt}
+                    className="thin-scrollbar w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
+                    style={{ background: "transparent", color: theme.node.text, height: editorHeight }}
+                    placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+                />
+            </div>
 
             <div
                 role="separator"
@@ -149,6 +270,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                     startResize(event, (_dx, dy) => setEditorHeight(Math.min(520, Math.max(80, startHeight + dy))));
                 }}
             />
+            {renderReferenceLimitBar(() => overLimit && submit({ referenceLimit: overLimit.limit }))}
             {node.metadata?.directorStyle && node.metadata?.configNodeId ? (
                 <div className="mt-2">
                     <button
@@ -166,11 +288,59 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
 
             <GenerationConfigHint config={config} className="mt-2" />
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <Tooltip title={t("canvas.promptPanel.expandEditor")}>
                         <Button type="text" className="!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={openExpandedEditor} aria-label={t("canvas.promptPanel.expandEditor")} />
                     </Tooltip>
                     <CanvasPromptLibrary onSelect={updatePrompt} />
+                    {mode !== "audio" ? (
+                        <>
+                            <Button
+                                type="text"
+                                className="!h-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !px-2"
+                                style={{ color: theme.node.text }}
+                                icon={assistAction === "optimize" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+                                disabled={!prompt.trim() || Boolean(assistAction)}
+                                title={!prompt.trim() ? t("canvas.promptPanel.assistEmpty") : t("canvas.promptPanel.optimizeTitle")}
+                                aria-label={t("canvas.promptPanel.optimize")}
+                                onClick={() => void runPromptAssist("optimize")}
+                            >
+                                <span className="text-xs">{t("canvas.promptPanel.optimize")}</span>
+                            </Button>
+                            <Button
+                                type="text"
+                                className="!h-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !px-2"
+                                style={{ color: theme.node.text }}
+                                icon={assistAction === "translate" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Languages className="size-3.5" />}
+                                disabled={!prompt.trim() || Boolean(assistAction)}
+                                title={!prompt.trim() ? t("canvas.promptPanel.assistEmpty") : t("canvas.promptPanel.translateTitle")}
+                                aria-label={t("canvas.promptPanel.translate")}
+                                onClick={() => void runPromptAssist("translate")}
+                            >
+                                <span className="text-xs">{t("canvas.promptPanel.translate")}</span>
+                            </Button>
+                        </>
+                    ) : null}
+                    {mode === "text" ? (
+                        <Dropdown
+                            trigger={["click"]}
+                            disabled={Boolean(assistAction)}
+                            menu={{
+                                items: REWRITE_PRESET_IDS.map((presetId) => ({
+                                    key: presetId,
+                                    label: t(`canvas.promptPanel.rewritePreset.${presetId}`),
+                                    onClick: () => applyRewritePreset(presetId),
+                                })),
+                            }}
+                        >
+                            <Button type="text" className="!h-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !px-2" style={{ color: theme.node.text }} icon={<PenLine className="size-3.5" />} title={t("canvas.promptPanel.rewriteTitle")} aria-label={t("canvas.promptPanel.rewrite")}>
+                                <span className="flex items-center gap-0.5 text-xs">
+                                    {t("canvas.promptPanel.rewrite")}
+                                    <ChevronDown className="size-3" />
+                                </span>
+                            </Button>
+                        </Dropdown>
+                    ) : null}
                     {canDub ? (
                         <Tooltip title={t("canvas.dubbing.button")}>
                             <Button type="text" className="!h-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !px-2" style={{ color: theme.node.text }} icon={<Mic className="size-3.5" />} onClick={() => setDubbingOpen(true)} aria-label={t("canvas.dubbing.button")}>
@@ -211,9 +381,10 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                     type="primary"
                     className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
                     danger={isRunning}
-                    disabled={!isRunning && !prompt.trim()}
+                    disabled={!isRunning && (!prompt.trim() || Boolean(overLimit))}
                     onClick={() => (isRunning ? onStop(node.id) : submit())}
-                    aria-label={t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
+                    title={isRunning ? t("canvas.promptPanel.stopGeneration") : overLimit && referenceLimitState ? t("canvas.referenceLimit.generateBlocked", { count: referenceLimitState.referenceCount, limit: overLimit.limit }) : t("canvas.promptPanel.generateWithShortcut")}
+                    aria-label={isRunning ? t("canvas.promptPanel.stopGeneration") : overLimit && referenceLimitState ? t("canvas.referenceLimit.generateBlocked", { count: referenceLimitState.referenceCount, limit: overLimit.limit }) : t("canvas.promptPanel.generateWithShortcut")}
                 >
                     <span className="flex items-center gap-1.5">
                         {isRunning ? (
@@ -230,13 +401,18 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
             </div>
             {dubbingOpen ? <CanvasDubbingDialog node={node} open={dubbingOpen} onClose={() => setDubbingOpen(false)} /> : null}
             <Modal title={t("canvas.promptPanel.editorTitle")} open={expanded} centered width={expandedSize.width} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
-                <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
+                <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()} onKeyDownCapture={handleExpandedKeyDownCapture}>
                     <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
+                    {renderReferenceLimitBar(() => {
+                        if (!overLimit) return;
+                        setExpanded(false);
+                        submit({ referenceLimit: overLimit.limit });
+                    })}
                     <CanvasPromptChipInput
                         value={prompt}
                         references={mentionReferences}
                         onChange={updatePrompt}
-                        className="thin-scrollbar w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none"
+                        className={`thin-scrollbar w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none ${overLimit ? "mt-2" : ""}`}
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text, height: expandedSize.height }}
                         placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
                     />

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Image as ImageIcon, ImageOff, RefreshCw, Star, Trash2 } from "lucide-react";
+import { ChevronRight, Copy, Download, Image as ImageIcon, ImageOff, Images, RefreshCw, Star, Trash2, Upload, ZoomIn } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -8,7 +8,7 @@ import { summarizeBatchImages } from "@/lib/canvas/batch-summary";
 import { imageRetryPlan, pickImageSource } from "@/lib/image-thumbnail";
 import { getImageBlob, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
-import type { CanvasNodeData, CanvasNodeImage } from "@/types/canvas";
+import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage } from "@/types/canvas";
 import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
 
 export function ImageNodeContent(props: CanvasNodeContentProps) {
@@ -30,14 +30,48 @@ export function ImageNodeContent(props: CanvasNodeContentProps) {
     );
 }
 
-export function EmptyImageContent({ theme }: CanvasNodeContentProps) {
+export function EmptyImageContent({ node, theme, onEmptyImageAction }: CanvasNodeContentProps) {
     const { t } = useTranslation();
+    // 直达动作行：宿主未接线（无回调）时不渲染，杜绝点了没反应。按钮扁平无底色，
+    // 点击/按下全 stopPropagation（与失败态重试按钮同口径），不触发节点拖拽/选中/双击查看。
+    // 本组件还被 Config 节点借作兜底面（builtin-nodes），动作行只对图片节点渲染。
+    const actions =
+        onEmptyImageAction && node.type === CanvasNodeType.Image
+            ? [
+                  { action: "upload" as const, icon: <Upload className="size-3.5" />, label: t("canvas.nodeToolbar.uploadImage"), title: t("canvas.nodeToolbar.uploadImage") },
+                  { action: "imageToImage" as const, icon: <Images className="size-3.5" />, label: t("canvas.node.emptyImageToImage"), title: t("canvas.node.emptyImageToImageTitle") },
+                  { action: "upscale" as const, icon: <ZoomIn className="size-3.5" />, label: t("canvas.node.emptyImageUpscale"), title: t("canvas.node.emptyImageUpscaleTitle") },
+              ]
+            : [];
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-3" style={{ color: theme.node.placeholder }}>
             <div className="flex size-14 items-center justify-center rounded-2xl" style={{ background: theme.toolbar.activeBg }}>
                 <ImageIcon className="size-6 opacity-30" />
             </div>
             <span className="text-[10px] tracking-[0.18em] opacity-50">{t("canvas.node.emptyImage")}</span>
+            {actions.length ? (
+                <div className="flex flex-wrap items-center justify-center gap-1">
+                    {actions.map((item) => (
+                        <button
+                            key={item.action}
+                            type="button"
+                            title={item.title}
+                            className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: theme.node.text }}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                onEmptyImageAction?.(node, item.action);
+                            }}
+                        >
+                            {item.icon}
+                            {item.label}
+                        </button>
+                    ))}
+                </div>
+            ) : null}
         </div>
     );
 }

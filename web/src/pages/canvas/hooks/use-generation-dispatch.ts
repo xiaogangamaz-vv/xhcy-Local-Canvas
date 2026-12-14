@@ -10,7 +10,8 @@ import { createVideoGenerationTask, isVideoTaskFailed, isVideoTaskLost, storeGen
 import { uploadImage } from "@/services/image-storage";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { buildNodeGenerationContext, buildNodeResponseMessages, hydrateNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
-import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
+import type { CanvasNodeGenerationMode, CanvasNodeGenerateOptions } from "@/components/canvas/canvas-node-prompt-panel";
+import { declaredReferenceLimit } from "@/lib/canvas/reference-limit";
 import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, imageMetadata } from "@/lib/canvas/canvas-node-factory";
 import {
     NODE_STATUS_ERROR,
@@ -55,7 +56,7 @@ function finishBoundGenerationTask(node: CanvasNodeData, patch: Partial<Generati
     if (task && (task.status === "running" || task.status === "queued")) taskStore.finishTask(task.id, patch);
 }
 
-type GenerateNodeFn = (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, origin?: GenerationTaskOrigin) => Promise<void>;
+type GenerateNodeFn = (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, origin?: GenerationTaskOrigin, options?: CanvasNodeGenerateOptions) => Promise<void>;
 
 type GenerationDispatchParams = {
     projectId: string;
@@ -271,7 +272,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
     );
 
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, origin?: GenerationTaskOrigin) => {
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, origin?: GenerationTaskOrigin, options?: CanvasNodeGenerateOptions) => {
             // 只有 Agent 桥接调用会带 origin；面板手动生成一律记 "canvas"。本链内所有 startTask 共用这一份。
             const taskOrigin: { source: "canvas" | "agent"; agentTurnId?: string } = origin?.source === "agent" ? { source: "agent", ...(origin.agentTurnId ? { agentTurnId: origin.agentTurnId } : {}) } : { source: "canvas" };
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
@@ -289,13 +290,20 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                 if (!scene) return;
                 setRunningNodeId(nodeId);
                 const controller = startGenerationRequest(nodeId, nodeId, nodeId);
+                const fullPrompt = (builtinPanel.promptPrefix || "") + scene;
+                const context = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, fullPrompt));
+                const declaredLimit = declaredReferenceLimit(generationConfig.model);
+                if (declaredLimit !== undefined && context.referenceImages.length > declaredLimit && options?.referenceLimit === undefined) {
+                    message.error(t("canvas.referenceLimit.dispatchBlocked", { model: generationConfig.model, count: context.referenceImages.length, limit: declaredLimit }));
+                    finishGenerationRequest(nodeId, controller);
+                    setRunningNodeId(null);
+                    return;
+                }
+                const refs = options?.referenceLimit !== undefined ? context.referenceImages.slice(0, Math.max(0, options.referenceLimit)) : context.referenceImages;
                 const builtinTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "image", nodeId, projectId, model: generationConfig.model, promptSummary: scene, status: "queued" });
                 setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined, taskId: builtinTask.id, taskClientOperationId: builtinTask.clientOperationId } } : node)));
                 try {
                     await acquireGenerationSlot(builtinTask.id, controller.signal);
-                    const fullPrompt = (builtinPanel.promptPrefix || "") + scene;
-                    const context = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, fullPrompt));
-                    const refs = context.referenceImages;
                     const image = refs.length
                         ? await requestEdit({ ...generationConfig, count: "1" }, context.prompt, refs, { signal: controller.signal, clientOperationId: builtinTask.clientOperationId }).then((items) => items[0])
                         : await requestGeneration({ ...generationConfig, count: "1" }, context.prompt, { signal: controller.signal, clientOperationId: builtinTask.clientOperationId }).then((items) => items[0]);
@@ -371,7 +379,19 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         isImageNode && sourceNode?.metadata?.content && !overwriteExisting
                             ? [{ id: sourceNode.id, name: `${sourceNode.title || sourceNode.id}.png`, type: sourceNode.metadata.mimeType || "image/png", dataUrl: sourceNode.metadata.content, storageKey: sourceNode.metadata.storageKey }]
                             : [];
-                    const referenceImages = [...new Map([...sourceReference, ...generationContext.referenceImages].map((image) => [image.id, image])).values()];
+                    const mergedReferenceImages = [...new Map([...sourceReference, ...generationContext.referenceImages].map((image) => [image.id, image])).values()];
+                    // 参考限额兜底拦截：面板路径已在警告条拦截并给出「只用前 N 个/切模型」出口，
+                    // 配置节点等无警告条入口在此兜底——超已核上限且用户未明确选截断时显形报错，
+                    // 不建节点、不建任务、不静默截断。未核模型 declaredLimit 为 undefined 不拦。
+                    const declaredLimit = declaredReferenceLimit(generationConfig.model);
+                    if (declaredLimit !== undefined && mergedReferenceImages.length > declaredLimit && options?.referenceLimit === undefined) {
+                        message.error(t("canvas.referenceLimit.dispatchBlocked", { model: generationConfig.model, count: mergedReferenceImages.length, limit: declaredLimit }));
+                        if (markSourceStatus) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, errorDetails: undefined } } : node)));
+                        finishGenerationRequest(nodeId, runController);
+                        setRunningNodeId(null);
+                        return;
+                    }
+                    const referenceImages = options?.referenceLimit !== undefined ? mergedReferenceImages.slice(0, Math.max(0, options.referenceLimit)) : mergedReferenceImages;
                     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
                     const generationMetadata = buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages);
                     const parentConfig = NODE_DEFAULT_SIZE[isConfigNode ? CanvasNodeType.Config : isImageNode ? CanvasNodeType.Image : CanvasNodeType.Text];

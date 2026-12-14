@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Button, InputNumber, Modal, Tooltip } from "antd";
-import { Grid2x2, ListRestart, PanelTop, Redo2, Rows3, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
+import { Grid2x2, ListRestart, PanelTop, Redo2, Rows3, ScanSearch, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { readImageMeta } from "@/lib/image-utils";
 import { UPSCALE_MULTIPLIERS, type ImageSplitCell, type ImageSplitParams } from "@/lib/canvas/canvas-image-data";
 import { useImageEditorViewport } from "@/components/canvas/use-image-editor-viewport";
+import { detectGridFromPixels } from "@/lib/canvas/grid-detect";
+import { canvasThemes } from "@/lib/canvas-theme";
+import { useThemeStore } from "@/stores/use-theme-store";
 
 /**
  * 切图确认参数：cell 给定时只送该格到画布（宫格格子送画布）；
@@ -15,11 +18,24 @@ export type CanvasImageSplitParams = ImageSplitParams & { cell?: ImageSplitCell;
 
 const defaultParams: CanvasImageSplitParams = { rows: 2, columns: 2, horizontalLines: [0.5], verticalLines: [0.5] };
 const maxGridSize = 12;
+/** N 宫格预设（行×列），一键等分；与自动识别共用 applyGrid 落点。 */
+const gridPresets: { rows: number; columns: number }[] = [
+    { rows: 2, columns: 2 },
+    { rows: 3, columns: 3 },
+    { rows: 2, columns: 3 },
+    { rows: 3, columns: 2 },
+    { rows: 4, columns: 4 },
+    { rows: 1, columns: 3 },
+    { rows: 3, columns: 1 },
+];
 type ActiveLine = { axis: "horizontal" | "vertical"; index: number } | null;
 
 export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { dataUrl: string; open: boolean; onClose: () => void; onConfirm: (params: CanvasImageSplitParams) => void }) {
     const { t } = useTranslation();
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [params, setParams] = useState(defaultParams);
+    const [detectMessage, setDetectMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+    const [detecting, setDetecting] = useState(false);
     const [image, setImage] = useState<{ width: number; height: number } | null>(null);
     const [active, setActive] = useState<ActiveLine>(null);
     const [selectedCell, setSelectedCell] = useState<ImageSplitCell | null>(null);
@@ -47,6 +63,8 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
         redoRef.current = [];
         setHistorySize(0);
         setRedoSize(0);
+        setDetectMessage(null);
+        setDetecting(false);
     }, [dataUrl, open]);
 
     useEffect(() => {
@@ -60,6 +78,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
     }, [open]);
 
     const update = (key: "rows" | "columns", value: string | number | null) => {
+        setDetectMessage(null);
         const count = clampGrid(value ?? params[key]);
         pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
         setActive(null);
@@ -111,6 +130,49 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
         pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
         setActive(null);
         setParams((current) => ({ ...current, horizontalLines: buildGridLines(current.rows), verticalLines: buildGridLines(current.columns) }));
+    };
+    const applyGrid = (nextRows: number, nextColumns: number, nextHorizontalLines: number[], nextVerticalLines: number[]) => {
+        pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
+        setActive(null);
+        setSelectedCell(null);
+        setParams({ rows: nextRows, columns: nextColumns, horizontalLines: nextHorizontalLines, verticalLines: nextVerticalLines });
+    };
+    const applyPreset = (preset: { rows: number; columns: number }) => {
+        setDetectMessage(null);
+        applyGrid(preset.rows, preset.columns, buildGridLines(preset.rows), buildGridLines(preset.columns));
+    };
+    const detectGrid = async () => {
+        setDetecting(true);
+        setDetectMessage(null);
+        try {
+            const source = await loadSplitImage(dataUrl);
+            // 缩到最长边 1024 再投影检测（太小会把细分隔线缩放没）：分隔线判据与分辨率无关，避免大图逐像素卡顿。
+            const scale = Math.min(1, 1024 / Math.max(source.naturalWidth, source.naturalHeight));
+            const width = Math.max(1, Math.round(source.naturalWidth * scale));
+            const height = Math.max(1, Math.round(source.naturalHeight * scale));
+            const canvas = document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            const context = canvas.getContext("2d", { willReadFrequently: true });
+            if (!context) throw new Error(t("canvas.split.detectCanvasFailed"));
+            context.drawImage(source, 0, 0, width, height);
+            const pixels = context.getImageData(0, 0, width, height);
+            const result = detectGridFromPixels(pixels.data, width, height);
+            if (!result.ok) {
+                // 识别失败必须显形并保留当前行列，禁止静默套默认值冒充识别成功。
+                setDetectMessage({ kind: "error", text: t("canvas.split.detectFailed", { reason: t(`canvas.split.detectReason.${result.reason}`) }) });
+                return;
+            }
+            applyGrid(result.rows, result.columns, result.horizontalLines, result.verticalLines);
+            setDetectMessage({ kind: "success", text: t("canvas.split.detectSuccess", { rows: result.rows, columns: result.columns }) });
+        } catch (detectError) {
+            setDetectMessage({
+                kind: "error",
+                text: t("canvas.split.detectError", { error: detectError instanceof Error ? detectError.message : String(detectError) }),
+            });
+        } finally {
+            setDetecting(false);
+        }
     };
     const undoSplit = useCallback(() => {
         const previous = historyRef.current.pop();
@@ -202,6 +264,36 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
                     <div className="space-y-5 py-2">
                         <NumberField label={t("canvas.editors.rows")} value={rows} onChange={(value) => update("rows", value)} />
                         <NumberField label={t("canvas.editors.columns")} value={columns} onChange={(value) => update("columns", value)} />
+                        <div className="space-y-2">
+                            <div className="font-medium opacity-75">{t("canvas.split.presets")}</div>
+                            <div className="grid grid-cols-4 gap-2">
+                                {gridPresets.map((preset) => (
+                                    <Button
+                                        key={`${preset.rows}x${preset.columns}`}
+                                        type={rows === preset.rows && columns === preset.columns ? "primary" : "default"}
+                                        aria-label={t("canvas.split.presetLabel", { rows: preset.rows, columns: preset.columns })}
+                                        onClick={() => applyPreset(preset)}
+                                    >
+                                        {preset.rows}×{preset.columns}
+                                    </Button>
+                                ))}
+                            </div>
+                            <div className="text-xs opacity-55">{t("canvas.split.presetHint")}</div>
+                        </div>
+                        <div className="space-y-2">
+                            <Button className="w-full" icon={<ScanSearch className="size-4" />} loading={detecting} onClick={() => void detectGrid()}>
+                                {t("canvas.split.autoDetect")}
+                            </Button>
+                            {detectMessage ? (
+                                <div
+                                    role={detectMessage.kind === "error" ? "alert" : "status"}
+                                    className="text-xs font-medium leading-5"
+                                    style={{ color: detectMessage.kind === "error" ? theme.error.strong : theme.selection.stroke }}
+                                >
+                                    {detectMessage.text}
+                                </div>
+                            ) : null}
+                        </div>
                         <div className="grid grid-cols-2 gap-2">
                             <Button icon={<Rows3 className="size-4" />} onClick={() => addLine("horizontal")}>
                                 {t("canvas.editors.horizontalLine")}
@@ -355,4 +447,13 @@ function pushHistory(historyRef: { current: CanvasImageSplitParams[] }, redoRef:
     redoRef.current = [];
     setHistorySize(historyRef.current.length);
     setRedoSize(0);
+}
+
+function loadSplitImage(dataUrl: string) {
+    return new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error("image load failed"));
+        image.src = dataUrl;
+    });
 }

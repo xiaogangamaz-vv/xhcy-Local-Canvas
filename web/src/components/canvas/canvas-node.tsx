@@ -16,7 +16,7 @@ import { getSandboxNodeFields } from "@/lib/canvas/plugin-sandbox-bridge";
 import { SandboxNodeFrame } from "@/components/canvas/nodes/sandbox-node-frame";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/types/canvas";
-import type { CanvasNodeContentProps, CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
+import type { CanvasEmptyImageAction, CanvasEmptyTextAction, CanvasNodeContentProps, CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useTranslation } from "react-i18next";
 
@@ -84,6 +84,11 @@ type CanvasNodeProps = {
     onDeleteBatchImage?: (nodeId: string, imageId: string) => void;
     onRetry?: (node: CanvasNodeData) => void;
     onViewImage?: (node: CanvasNodeData, imageId?: string) => void;
+    /** 空状态直达动作（图片/文本）：宿主接线后空节点面才渲染动作行；生音乐门控一并透传。 */
+    onEmptyImageAction?: (node: CanvasNodeData, action: CanvasEmptyImageAction) => void;
+    onEmptyTextAction?: (node: CanvasNodeData, action: CanvasEmptyTextAction) => void;
+    emptyTextMusicAvailable?: boolean;
+    emptyTextMusicUnavailableReason?: string;
     onSelectReference?: (nodeId: string) => void;
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
 };
@@ -136,6 +141,10 @@ export const CanvasNode = React.memo(function CanvasNode({
     onDeleteBatchImage,
     onRetry,
     onViewImage,
+    onEmptyImageAction,
+    onEmptyTextAction,
+    emptyTextMusicAvailable,
+    emptyTextMusicUnavailableReason,
     onSelectReference,
     onContextMenu,
 }: CanvasNodeProps) {
@@ -562,6 +571,10 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onRetryBatchImage={(imageId) => onRetryBatchImage?.(data, imageId)}
                         onDeleteBatchImage={(imageId) => onDeleteBatchImage?.(data.id, imageId)}
                         onViewBatchImage={(imageId) => onViewImage?.(data, imageId)}
+                        onEmptyImageAction={onEmptyImageAction}
+                        onEmptyTextAction={onEmptyTextAction}
+                        emptyTextMusicAvailable={emptyTextMusicAvailable}
+                        emptyTextMusicUnavailableReason={emptyTextMusicUnavailableReason}
                         groupChildCount={groupChildCount}
                         />
                     )}

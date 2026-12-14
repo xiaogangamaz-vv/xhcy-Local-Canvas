@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Settings2 } from "lucide-react";
-import { Button } from "antd";
+import { Button, Segmented } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@/components/image-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { imageBackgroundConfigValue, imageBackgroundMode, type ImageBackgroundMode } from "@/lib/media-size";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 
@@ -119,8 +120,38 @@ function ImageSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <ImageSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <ImageSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" hideBackgroundSwitch />
+            <BackgroundModeRow theme={theme} config={config} onConfigChange={onConfigChange} />
         </div>,
         document.body,
+    );
+}
+
+/**
+ * 背景语义档：保留原背景 / 透明（对标 ComfyReel 自动·保留·透明）。
+ * 「保留」等价于既有 auto 语义——写回空串、请求不带 background 字段，模型默认处理
+ * （编辑保留原背景），不新造发往上游的值（见 media-size.ts 的 ImageBackgroundMode）。
+ * 集成已给 ImageSettingsPanel 加 hideBackgroundSwitch，本行是画布侧唯一背景控件。
+ */
+function BackgroundModeRow({ theme, config, onConfigChange }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes]; config: AiConfig; onConfigChange: (key: keyof AiConfig, value: string) => void }) {
+    const { t } = useTranslation();
+    return (
+        <div className="mt-4 space-y-2">
+            <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                {t("canvas.imageSettings.background")}
+            </div>
+            <Segmented
+                block
+                value={imageBackgroundMode(config.background)}
+                options={[
+                    { label: t("canvas.imageSettings.backgroundKeep"), value: "keep" },
+                    { label: t("canvas.imageSettings.backgroundTransparent"), value: "transparent" },
+                ]}
+                onChange={(value) => onConfigChange("background", imageBackgroundConfigValue(value as ImageBackgroundMode))}
+            />
+            <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                {t("canvas.imageSettings.backgroundKeepHint")}
+            </div>
+        </div>
     );
 }

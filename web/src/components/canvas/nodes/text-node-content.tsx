@@ -1,5 +1,5 @@
 import React from "react";
-import { ChevronRight, Download, Star } from "lucide-react";
+import { ChevronRight, Clapperboard, Download, FileText, FileUp, Music2, Star } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -9,7 +9,7 @@ import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
 import { CanvasResourceMentionTextarea } from "../canvas-resource-mention-textarea";
 import { BatchFrame } from "./image-node-content";
 
-export function TextContent({ node, theme, isEditingContent, textareaRef, mentionReferences, batchExpanded, onContentChange, onStopEditing, onToggleBatch, onSetBatchPrimary, onDownloadBatchText }: CanvasNodeContentProps) {
+export function TextContent({ node, theme, isEditingContent, textareaRef, mentionReferences, batchExpanded, onContentChange, onStopEditing, onToggleBatch, onSetBatchPrimary, onDownloadBatchText, onEmptyTextAction, emptyTextMusicAvailable, emptyTextMusicUnavailableReason }: CanvasNodeContentProps) {
     const { t } = useTranslation();
     const fontSize = node.metadata?.fontSize || 14;
     const textStyle = { fontSize: `${fontSize}px`, lineHeight: `${Math.round(fontSize * 1.65)}px`, color: theme.node.text, boxSizing: "border-box" } as React.CSSProperties;
@@ -53,9 +53,7 @@ export function TextContent({ node, theme, isEditingContent, textareaRef, mentio
                 ) : primaryText ? (
                     <TextSlotStatus text={primaryText} />
                 ) : (
-                    <div className="p-4 font-mono" style={{ color: theme.node.placeholder }}>
-                        {t("canvas.node.editText")}
-                    </div>
+                    <EmptyTextContent node={node} theme={theme} onEmptyTextAction={onEmptyTextAction} emptyTextMusicAvailable={emptyTextMusicAvailable} emptyTextMusicUnavailableReason={emptyTextMusicUnavailableReason} />
                 )}
             </div>
             {isBatchRoot ? (
@@ -76,6 +74,58 @@ export function TextContent({ node, theme, isEditingContent, textareaRef, mentio
                 </button>
             ) : null}
         </BatchFrame>
+    );
+}
+
+// 空文本快捷动作：宿主未接线（无回调）时只保留原「双击编辑」占位，不渲染点了没反应的按钮。
+// 生音乐受模型门控：emptyTextMusicAvailable=false 时按钮禁用且原因在按钮下方显形（不只藏 title）。
+function EmptyTextContent({ node, theme, onEmptyTextAction, emptyTextMusicAvailable, emptyTextMusicUnavailableReason }: Pick<CanvasNodeContentProps, "node" | "theme" | "onEmptyTextAction" | "emptyTextMusicAvailable" | "emptyTextMusicUnavailableReason">) {
+    const { t } = useTranslation();
+    const musicUnavailable = emptyTextMusicAvailable === false;
+    const musicReason = emptyTextMusicUnavailableReason || t("canvas.node.emptyTextMusicUnavailable");
+    const actions = onEmptyTextAction
+        ? [
+              { action: "textToVideo" as const, icon: <Clapperboard className="size-3.5" />, label: t("canvas.node.emptyTextToVideo"), title: t("canvas.node.emptyTextToVideoTitle"), disabled: false },
+              { action: "reversePrompt" as const, icon: <FileText className="size-3.5" />, label: t("canvas.imageTools.reversePrompt"), title: t("canvas.node.emptyTextReversePromptTitle"), disabled: false },
+              { action: "music" as const, icon: <Music2 className="size-3.5" />, label: t("canvas.node.emptyTextMusic"), title: musicUnavailable ? musicReason : t("canvas.node.emptyTextMusicTitle"), disabled: musicUnavailable },
+              { action: "importText" as const, icon: <FileUp className="size-3.5" />, label: t("canvas.node.emptyTextImport"), title: t("canvas.node.emptyTextImportTitle"), disabled: false },
+          ]
+        : [];
+    return (
+        <div className="flex h-full w-full flex-col p-4">
+            <div className="font-mono" style={{ color: theme.node.placeholder }}>
+                {t("canvas.node.editText")}
+            </div>
+            {actions.length ? (
+                <div className="mt-auto flex flex-wrap items-center gap-1 pt-3">
+                    {actions.map((item) => (
+                        <button
+                            key={item.action}
+                            type="button"
+                            title={item.title}
+                            disabled={item.disabled}
+                            className={`flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition ${item.disabled ? "cursor-not-allowed opacity-45" : "hover:bg-black/5 dark:hover:bg-white/10"}`}
+                            style={{ color: theme.node.text }}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                if (!item.disabled) onEmptyTextAction?.(node, item.action);
+                            }}
+                        >
+                            {item.icon}
+                            {item.label}
+                        </button>
+                    ))}
+                    {musicUnavailable ? (
+                        <span className="w-full text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                            {musicReason}
+                        </span>
+                    ) : null}
+                </div>
+            ) : null}
+        </div>
     );
 }
 

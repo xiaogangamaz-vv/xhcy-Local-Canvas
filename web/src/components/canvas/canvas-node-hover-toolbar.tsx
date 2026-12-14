@@ -13,7 +13,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 import type { CanvasNodeToolbarItem } from "@/types/canvas-plugin";
 import { ImageToolSettingsModal, type ImageToolbarSettingsTool } from "./canvas-image-toolbar-settings-modal";
-import { IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, readImageQuickToolsConfig, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
+import { IMAGE_QUICK_TOOLS_LEGACY_STORAGE_KEY, IMAGE_QUICK_TOOLS_NEW_TOOL_IDS, IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, moveImageQuickToolId, readImageQuickToolsConfig, resetImageQuickToolsConfig, setImageQuickToolVisible, sortByImageQuickToolOrder, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
 
 type CanvasNodeHoverToolbarProps = {
     node: CanvasNodeData | null;
@@ -42,6 +42,9 @@ type CanvasNodeHoverToolbarProps = {
     onRemoveBackground: (node: CanvasNodeData) => void;
     onOutpaint: (node: CanvasNodeData) => void;
     onErase: (node: CanvasNodeData) => void;
+    onAnnotate: (node: CanvasNodeData) => void;
+    onTransform: (node: CanvasNodeData) => void;
+    onImagePresets: (node: CanvasNodeData) => void;
     onRetry: (node: CanvasNodeData) => void;
     onToggleFreeResize: (node: CanvasNodeData) => void;
     onDelete: (node: CanvasNodeData) => void;
@@ -89,6 +92,9 @@ export function CanvasNodeHoverToolbar({
     onRemoveBackground,
     onOutpaint,
     onErase,
+    onAnnotate,
+    onTransform,
+    onImagePresets,
     onRetry,
     onToggleFreeResize,
     onDelete,
@@ -112,7 +118,16 @@ export function CanvasNodeHoverToolbar({
     useEffect(() => {
         try {
             const stored = window.localStorage.getItem(IMAGE_QUICK_TOOLS_STORAGE_KEY);
-            if (!stored) return;
+            if (!stored) {
+                const legacy = window.localStorage.getItem(IMAGE_QUICK_TOOLS_LEGACY_STORAGE_KEY);
+                if (!legacy) return;
+                const migrated = readImageQuickToolsConfig(JSON.parse(legacy) as unknown);
+                const ids = [...migrated.ids, ...IMAGE_QUICK_TOOLS_NEW_TOOL_IDS.filter((id) => !migrated.ids.includes(id))];
+                window.localStorage.setItem(IMAGE_QUICK_TOOLS_STORAGE_KEY, JSON.stringify({ ids, showLabels: migrated.showLabels }));
+                setQuickImageToolIds(ids);
+                setShowImageToolLabels(migrated.showLabels);
+                return;
+            }
             const parsed = JSON.parse(stored) as unknown;
             const config = readImageQuickToolsConfig(parsed);
             setQuickImageToolIds(config.ids);
@@ -165,7 +180,7 @@ export function CanvasNodeHoverToolbar({
         }
         copyText(prompt, t("common.promptCopied"));
     };
-    const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onSuperResolve, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt, onRemoveBackground, onOutpaint, onErase });
+    const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onSuperResolve, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt, onRemoveBackground, onOutpaint, onErase, onAnnotate, onTransform, onImagePresets });
 
     function openImageToolSettings() {
         onKeep(activeNode.id);
@@ -199,7 +214,8 @@ export function CanvasNodeHoverToolbar({
         ...(isAudio ? [{ id: "uploadAudio", title: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), label: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), icon: <Music2 className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
     ];
-    const toolbarTools = hasImage ? [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)) : [...baseToolbarTools, ...nodeToolbarTools, ...extraTools];
+    // 图片工具栏按用户已选顺序渲染（quickImageToolIds 序），不再是工具定义序。
+    const toolbarTools = hasImage ? sortByImageQuickToolOrder([...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)), quickImageToolIds) : [...baseToolbarTools, ...nodeToolbarTools, ...extraTools];
     const selectableImageToolbarTools = [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => tool.id !== "retry") as ImageToolbarSettingsTool[];
 
     const closeImageToolSettings = () => {
@@ -208,12 +224,17 @@ export function CanvasNodeHoverToolbar({
     };
 
     const setDraftImageToolVisible = (id: ImageQuickToolId, visible: boolean) => {
-        setDraftImageToolIds((current) => {
-            const selected = new Set(current);
-            if (visible) selected.add(id);
-            else selected.delete(id);
-            return selectableImageToolbarTools.filter((tool) => selected.has(tool.id)).map((tool) => tool.id);
-        });
+        setDraftImageToolIds((current) => setImageQuickToolVisible(current, id, visible));
+    };
+
+    const moveDraftImageTool = (id: ImageQuickToolId, direction: -1 | 1) => {
+        setDraftImageToolIds((current) => moveImageQuickToolId(current, id, direction));
+    };
+
+    const resetDraftImageTools = () => {
+        const config = resetImageQuickToolsConfig();
+        setDraftImageToolIds(config.ids);
+        setDraftShowImageToolLabels(config.showLabels);
     };
 
     const saveImageToolSettings = () => {
@@ -281,6 +302,8 @@ export function CanvasNodeHoverToolbar({
                     selectedIds={draftImageToolIds}
                     showLabels={draftShowImageToolLabels}
                     onToggle={setDraftImageToolVisible}
+                    onMove={moveDraftImageTool}
+                    onResetDefault={resetDraftImageTools}
                     onShowLabelsChange={setDraftShowImageToolLabels}
                     onCancel={closeImageToolSettings}
                     onSave={saveImageToolSettings}
