@@ -34,7 +34,7 @@ export function volumeToDb(volume: number): string {
     return `${db}dB`;
 }
 
-type Asset = { id: string; clip: JianyingClip; path: string };
+type Asset = { id: string; clip: JianyingClip; path: string; durationSec: number };
 
 export type FcpxmlResult = { xml: string; missingTitles: string[]; report: ExportReportEntry[] };
 
@@ -70,9 +70,15 @@ export function buildFcpxml(project: JianyingProject, resourcePaths: string[]): 
 
     const assets = new Map<string, Asset>();
     const assetFor = (clip: JianyingClip, path: string): Asset => {
+        // asset 时长必须覆盖引用它的每个片段的源范围终点（源入点 + 源时长）；
+        // 同一素材被多个分割段引用时取最大终点，否则 FCP 导入会报素材时长不足。
+        const requiredSec = (clip.sourceStartSec ?? 0) + Math.max(clip.sourceDurationSec ?? 0, clip.durationSec * (clip.speed ?? 1));
         const existing = assets.get(path);
-        if (existing) return existing;
-        const asset: Asset = { id: `r${assets.size + 2}`, clip, path };
+        if (existing) {
+            existing.durationSec = Math.max(existing.durationSec, requiredSec);
+            return existing;
+        }
+        const asset: Asset = { id: `r${assets.size + 2}`, clip, path, durationSec: requiredSec };
         assets.set(path, asset);
         return asset;
     };
@@ -160,12 +166,17 @@ export function buildFcpxml(project: JianyingProject, resourcePaths: string[]): 
         else spine.push(`            <asset-clip ${attrs}/>`);
     });
     // 台词与 subtitle 类文本片段 → caption；标题/标注/片头 → title（样式不带，逐条报告）。
-    const captionLines = (text: string, startSec: number, durationSec: number, name: string) => [
-        `            <caption lane="1" offset="${fcpxmlTime(startSec, fps)}" name="${esc(name)}" duration="${fcpxmlTime(durationSec, fps)}" role="iTT?captionFormat=ITT.en">`,
-        `              <text><text-style ref="ts1">${esc(text)}</text-style></text>`,
-        '              <text-style-def id="ts1"><text-style font="Helvetica" fontSize="36" fontColor="1 1 1 1" alignment="center"/></text-style-def>',
-        "            </caption>",
-    ];
+    // 每条 caption/title 的 text-style-def id 必须唯一（重复 id 会让 FCP 只认第一份、样式互相覆盖）。
+    let textStyleSeq = 0;
+    const captionLines = (text: string, startSec: number, durationSec: number, name: string) => {
+        const styleId = `ts${++textStyleSeq}`;
+        return [
+            `            <caption lane="1" offset="${fcpxmlTime(startSec, fps)}" name="${esc(name)}" duration="${fcpxmlTime(durationSec, fps)}" role="iTT?captionFormat=ITT.en">`,
+            `              <text><text-style ref="${styleId}">${esc(text)}</text-style></text>`,
+            `              <text-style-def id="${styleId}"><text-style font="Helvetica" fontSize="36" fontColor="1 1 1 1" alignment="center"/></text-style-def>`,
+            "            </caption>",
+        ];
+    };
     const segmentByNode = new Map<string, { startSec: number; durationSec: number }>();
     for (const segment of layout.main) if (!segmentByNode.has(segment.clip.nodeId)) segmentByNode.set(segment.clip.nodeId, segment);
     for (const subtitle of project.subtitles ?? []) {
@@ -183,10 +194,11 @@ export function buildFcpxml(project: JianyingProject, resourcePaths: string[]): 
             spine.push(...captionLines(clip.text, clip.startSec, clip.durationSec, clip.text.slice(0, 30)));
             continue;
         }
+        const styleId = `ts${++textStyleSeq}`;
         spine.push(
             `            <title ref="${titleEffectId}" lane="2" offset="${fcpxmlTime(clip.startSec, fps)}" name="${esc(clip.text.slice(0, 30))}" duration="${fcpxmlTime(clip.durationSec, fps)}">`,
-            `              <text><text-style ref="ts1">${esc(clip.text)}</text-style></text>`,
-            '              <text-style-def id="ts1"><text-style font="Helvetica" fontSize="48" fontColor="1 1 1 1" alignment="center"/></text-style-def>',
+            `              <text><text-style ref="${styleId}">${esc(clip.text)}</text-style></text>`,
+            `              <text-style-def id="${styleId}"><text-style font="Helvetica" fontSize="48" fontColor="1 1 1 1" alignment="center"/></text-style-def>`,
             "            </title>",
         );
         report.push({
@@ -200,9 +212,8 @@ export function buildFcpxml(project: JianyingProject, resourcePaths: string[]): 
 
     const assetLines = [...assets.values()].map((asset) => {
         const clip = asset.clip;
-        const sourceDuration = Math.max(clip.sourceDurationSec ?? 0, clip.durationSec * (clip.speed ?? 1));
         const src = `file://localhost/${asset.path.split("/").map(encodeURIComponent).join("/")}`;
-        return `    <asset id="${asset.id}" name="${esc(asset.path.split("/").pop() || asset.path)}" src="${esc(src)}" start="0s" duration="${fcpxmlTime(sourceDuration, fps)}" hasVideo="${clip.kind === "audio" ? 0 : 1}" hasAudio="${clip.kind === "photo" ? 0 : 1}" format="r1" videoSources="1" audioSources="1" audioChannels="2" audioRate="48000"/>`;
+        return `    <asset id="${asset.id}" name="${esc(asset.path.split("/").pop() || asset.path)}" src="${esc(src)}" start="0s" duration="${fcpxmlTime(asset.durationSec, fps)}" hasVideo="${clip.kind === "audio" ? 0 : 1}" hasAudio="${clip.kind === "photo" ? 0 : 1}" format="r1" videoSources="1" audioSources="1" audioChannels="2" audioRate="48000"/>`;
     });
     const effectLines = [...[...effectIdByName.entries()].map(([name, id]) => `    <effect id="${id}" name="${esc(name)}"/>`), ...(hasTitleClips ? [`    <effect id="${titleEffectId}" name="Basic Title"/>`] : [])];
 

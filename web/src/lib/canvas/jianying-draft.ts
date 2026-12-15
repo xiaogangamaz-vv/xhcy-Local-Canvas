@@ -28,6 +28,8 @@ const SUBTITLE_TEXT_SIZE = 8;
 const SUBTITLE_TRANSFORM_Y = -0.76;
 
 const us = (sec: number) => Math.max(0, Math.round(sec * 1e6));
+/** 素材时长唯一口径：源范围终点（源入点 + 源时长）。draft_content materials 与 draft_meta_info 必须同值，不得一处写有效时长。 */
+const materialDurationUs = (clip: JianyingClip) => us((clip.sourceStartSec ?? 0) + (clip.sourceDurationSec ?? clip.durationSec * (clip.speed ?? 1)));
 const guid = () => crypto.randomUUID().toUpperCase();
 const range = (start: number, duration: number) => ({ start: us(start), duration: us(duration) });
 
@@ -126,7 +128,7 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
             type: clip.kind === "photo" ? "photo" : "video",
             path: resourcePaths[index],
             material_name: clip.title,
-            duration: us((clip.sourceStartSec ?? 0) + (clip.sourceDurationSec ?? clip.durationSec * (clip.speed ?? 1))),
+            duration: materialDurationUs(clip),
             width: clip.width,
             height: clip.height,
             category_name: "local",
@@ -162,7 +164,7 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
             type: "extract_music",
             path: resourcePaths[project.clips.length + index],
             name: clip.title,
-            duration: us((clip.sourceStartSec ?? 0) + (clip.sourceDurationSec ?? clip.durationSec * (clip.speed ?? 1))),
+            duration: materialDurationUs(clip),
             category_name: "local",
             check_flag: 1,
             local_material_id: materialId,
@@ -288,7 +290,7 @@ function buildDraftMeta(project: JianyingProject, resourcePaths: string[], draft
             file_Path: resourcePaths[index],
             extra_info: clip.title,
             metetype: clip.kind === "photo" ? "photo" : "video",
-            duration: us(clip.durationSec),
+            duration: materialDurationUs(clip),
             width: clip.width,
             height: clip.height,
             create_time: Math.floor(now / 1e6),
@@ -299,7 +301,7 @@ function buildDraftMeta(project: JianyingProject, resourcePaths: string[], draft
             file_Path: resourcePaths[project.clips.length + index],
             extra_info: clip.title,
             metetype: "music",
-            duration: us(clip.durationSec),
+            duration: materialDurationUs(clip),
             width: 0,
             height: 0,
             create_time: Math.floor(now / 1e6),

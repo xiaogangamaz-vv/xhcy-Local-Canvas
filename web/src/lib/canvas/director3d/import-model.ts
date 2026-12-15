@@ -7,8 +7,9 @@ import { nanoid } from "nanoid";
 //
 // 边界披露：
 // - 单文件上限 50MB（DIRECTOR_MODEL_MAX_BYTES），超限明示拒绝，不截断。
-// - gltf 只支持自包含单文件（内嵌 data URI）；引用外部 .bin/贴图的 gltf 加载
-//   会失败并在视口显形占位——导入时即给出 warning 提醒优先用 glb。
+// - gltf 只支持自包含单文件（内嵌 data URI）；引用外部 .bin/贴图的 gltf/glb 在
+//   加载前由 findExternalGltfReferences 拦下、视口红占位 + 原文显形（不走网络请求，
+//   避免 SPA fallback 回 index.html 被当 buffer 静默解析）；导入时另给 warning 提醒优先用 glb。
 // - ply 高斯泼溅：three 0.186 的 GaussianSplat 渲染器基于 WebGPU NodeMaterial，
 //   本视口是 WebGL 渲染器，无法真泼溅渲染；降级为点云渲染（parsePlyPointCloud
 //   解析位置 + f_dc 颜色），面板与汇报均明示，不冒充泼溅效果。
@@ -74,7 +75,8 @@ export type ModelFileValidation = { format: DirectorModelFormat; warnings: strin
 export function validateModelFile(file: { name: string; size: number }, header?: ArrayBuffer | Uint8Array): ModelFileValidation {
     if (file.size <= 0) throw new DirectorModelImportError("empty", `导入失败：${file.name} 是空文件`);
     if (file.size > DIRECTOR_MODEL_MAX_BYTES) {
-        throw new DirectorModelImportError("too-large", `导入失败：${file.name} 为 ${(file.size / 1024 / 1024).toFixed(1)}MB，超过单文件上限 50MB`);
+        // 带精确字节数：只写一位小数 MB 时 50MB+1 字节会显示成「50.0MB 超过 50MB」自相矛盾。
+        throw new DirectorModelImportError("too-large", `导入失败：${file.name} 为 ${(file.size / 1024 / 1024).toFixed(1)}MB（${file.size} 字节），超过单文件上限 50MB（${DIRECTOR_MODEL_MAX_BYTES} 字节）`);
     }
     const byName = detectModelFormatByName(file.name);
     if (!byName) throw new DirectorModelImportError("unsupported-format", `导入失败：不支持的文件类型 ${file.name}（只支持 .glb/.gltf/.obj/.ply）`);
@@ -89,6 +91,42 @@ export function validateModelFile(file: { name: string; size: number }, header?:
     if (byName === "gltf") warnings.push("gltf 只支持自包含单文件（内嵌资源）；若它引用外部 .bin/贴图将加载失败，建议改用 glb");
     if (byName === "ply-splat") warnings.push("ply 高斯泼溅在本视口降级为点云渲染（three 0.186 泼溅渲染需 WebGPU，本视口为 WebGL），效果与真泼溅不同");
     return { format: byName, warnings };
+}
+
+/**
+ * 找出 gltf/glb 引用的外部资源（buffers/images 的非 data: uri）。
+ * 本视口只支持自包含单文件：外链在 SPA fallback 部署下会被服务器回 index.html，
+ * GLTFLoader 把 HTML 当 buffer 解析「成功」导致物体不可见且不报错——加载前先拦下显形。
+ * 解析不了 JSON 时返回空（交给 GLTFLoader 自身报错显形，不在此冒充结论）。
+ */
+export function findExternalGltfReferences(data: ArrayBuffer, format: DirectorModelFormat): string[] {
+    if (format !== "gltf" && format !== "glb") return [];
+    let jsonText: string;
+    if (format === "glb") {
+        const view = new DataView(data);
+        if (data.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67 || view.getUint32(16, true) !== 0x4e4f534a) return [];
+        const chunkLength = Math.min(view.getUint32(12, true), data.byteLength - 20);
+        jsonText = new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(data, 20, chunkLength));
+    } else {
+        jsonText = new TextDecoder("utf-8", { fatal: false }).decode(data);
+    }
+    let parsed: { buffers?: { uri?: unknown }[]; images?: { uri?: unknown }[] };
+    try {
+        parsed = JSON.parse(jsonText) as typeof parsed;
+    } catch {
+        return [];
+    }
+    const refs: string[] = [];
+    for (const entry of [...(parsed.buffers ?? []), ...(parsed.images ?? [])]) {
+        if (typeof entry?.uri === "string" && entry.uri && !entry.uri.startsWith("data:")) refs.push(entry.uri);
+    }
+    return [...new Set(refs)];
+}
+
+/** 模型加载失败占位盒颜色（失败态必须在视口持久可辨，不被物体颜色同步覆盖）。 */
+export const MODEL_LOAD_FAILED_COLOR = "#ef4444";
+export function modelPlaceholderColor(objectColor: string, loadFailed: boolean): string {
+    return loadFailed ? MODEL_LOAD_FAILED_COLOR : objectColor;
 }
 
 const modelStore = localforage.createInstance({ name: "xhcy-canvas", storeName: "director3d_models" });

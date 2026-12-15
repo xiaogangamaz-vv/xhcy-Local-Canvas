@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { DIRECTOR_MODEL_MAX_BYTES, detectModelFormatByHeader, detectModelFormatByName, parsePlyPointCloud, validateModelFile } from "./import-model";
+import { DIRECTOR_MODEL_MAX_BYTES, MODEL_LOAD_FAILED_COLOR, detectModelFormatByHeader, detectModelFormatByName, findExternalGltfReferences, modelPlaceholderColor, parsePlyPointCloud, validateModelFile } from "./import-model";
 import { depthToLineArt } from "./render-passes";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -27,6 +27,41 @@ describe("model format detection", () => {
         expect(() => validateModelFile({ name: "a.fbx", size: 10 })).toThrow("不支持");
         expect(() => validateModelFile({ name: "a.glb", size: 10 }, bytes("ply\nformat ascii 1.0"))).toThrow("文件头");
         expect(() => validateModelFile({ name: "a.glb", size: 10 }, bytes("not a glb at all"))).toThrow("glTF");
+    });
+    test("oversize message carries exact bytes so 50MB+1 does not read as 50.0MB over 50MB", () => {
+        expect(() => validateModelFile({ name: "oversize.glb", size: DIRECTOR_MODEL_MAX_BYTES + 1 })).toThrow(`${DIRECTOR_MODEL_MAX_BYTES + 1} 字节`);
+        expect(() => validateModelFile({ name: "oversize.glb", size: DIRECTOR_MODEL_MAX_BYTES + 1 })).toThrow(`上限 50MB（${DIRECTOR_MODEL_MAX_BYTES} 字节）`);
+    });
+    test("external gltf references are detected before load; data URIs are self-contained", () => {
+        const external = JSON.stringify({ asset: { version: "2.0" }, buffers: [{ uri: "missing-external.bin", byteLength: 10 }], images: [{ uri: "textures/skin.png" }, { uri: "data:image/png;base64,AAAA" }] });
+        expect(findExternalGltfReferences(bytes(external).buffer as ArrayBuffer, "gltf")).toEqual(["missing-external.bin", "textures/skin.png"]);
+        const embedded = JSON.stringify({ asset: { version: "2.0" }, buffers: [{ uri: "data:application/octet-stream;base64,AAAA", byteLength: 3 }] });
+        expect(findExternalGltfReferences(bytes(embedded).buffer as ArrayBuffer, "gltf")).toEqual([]);
+        // 畸形 JSON 不在此下结论（交给 GLTFLoader 报错显形）；非 gltf/glb 不检查
+        expect(findExternalGltfReferences(bytes("{broken").buffer as ArrayBuffer, "gltf")).toEqual([]);
+        expect(findExternalGltfReferences(bytes(external).buffer as ArrayBuffer, "obj")).toEqual([]);
+    });
+    test("external references inside a glb JSON chunk are detected; embedded BIN buffer is not external", () => {
+        const makeGlb = (json: object) => {
+            const jsonBytes = bytes(JSON.stringify(json));
+            const padded = Math.ceil(jsonBytes.length / 4) * 4;
+            const data = new Uint8Array(20 + padded);
+            const view = new DataView(data.buffer);
+            view.setUint32(0, 0x46546c67, true);
+            view.setUint32(4, 2, true);
+            view.setUint32(8, data.length, true);
+            view.setUint32(12, padded, true);
+            view.setUint32(16, 0x4e4f534a, true);
+            data.fill(0x20, 20);
+            data.set(jsonBytes, 20);
+            return data.buffer as ArrayBuffer;
+        };
+        expect(findExternalGltfReferences(makeGlb({ asset: { version: "2.0" }, buffers: [{ byteLength: 10 }], images: [{ uri: "https://example.com/skin.png" }] }), "glb")).toEqual(["https://example.com/skin.png"]);
+        expect(findExternalGltfReferences(makeGlb({ asset: { version: "2.0" }, buffers: [{ byteLength: 10 }] }), "glb")).toEqual([]);
+    });
+    test("failed model placeholder stays red regardless of object color", () => {
+        expect(modelPlaceholderColor("#f97316", true)).toBe(MODEL_LOAD_FAILED_COLOR);
+        expect(modelPlaceholderColor("#f97316", false)).toBe("#f97316");
     });
     test("gltf and ply carry disclosure warnings", () => {
         expect(validateModelFile({ name: "a.gltf", size: 10 }).warnings.join()).toContain("glb");

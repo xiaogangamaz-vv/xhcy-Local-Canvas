@@ -1,8 +1,16 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 
-import { buildSrtText, buildSubtitleSrt, srtTimestamp } from "./subtitle-export";
 import type { JianyingProject } from "./jianying-project";
+
+// downloadSubtitleSrt 的下载落点换替身（mock 须在 subtitle-export 导入前注册）。
+const saveCalls: string[] = [];
+mock.module("file-saver", () => ({
+    saveAs: (_blob: Blob, name: string) => {
+        saveCalls.push(name);
+    },
+}));
+const { buildSrtText, buildSubtitleSrt, downloadSubtitleSrt, srtTimestamp } = await import("./subtitle-export");
 
 const project: JianyingProject = {
     name: "字幕工程",
@@ -63,5 +71,20 @@ describe("buildSubtitleSrt", () => {
         const { srt, report } = buildSubtitleSrt(ghost);
         expect(srt).toBe("");
         expect(report.some((entry) => entry.code === "subtitle-unaligned")).toBe(true);
+    });
+
+    test("download report carries assembly report first, like the other five formats", () => {
+        const withAssembly: JianyingProject = {
+            ...project,
+            exportReport: [
+                { code: "subtitle-shot-skipped", message: "「缺失镜头」台词已跳过" },
+                { code: "text-clip-timing-axis", message: "文本片段时间轴错位警告" },
+            ],
+        };
+        const { cueCount, report } = downloadSubtitleSrt(withAssembly, "字幕工程");
+        expect(cueCount).toBe(3);
+        expect(saveCalls).toEqual(["字幕工程.srt"]);
+        expect(report.slice(0, 2).map((entry) => entry.code)).toEqual(["subtitle-shot-skipped", "text-clip-timing-axis"]);
+        expect(report.filter((entry) => entry.code === "text-clip-not-subtitle")).toHaveLength(2);
     });
 });

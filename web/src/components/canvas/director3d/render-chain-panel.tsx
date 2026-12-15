@@ -39,6 +39,8 @@ export type DirectorRenderChainPanelProps = {
     onCreateVideoChain: (request: DirectorVideoChainRequest) => void | Promise<void>;
     /** 模型导入完成：集成方把 model 物体加入场景（modelAssetName/modelFormat）。 */
     onModelImported?: (model: ImportedModel) => void;
+    /** 模型加载失败原文（集成方持久持有）：面板红字常驻展示，不只靠会消失的 toast。 */
+    modelLoadErrors?: string[];
 };
 
 const actionClass = "flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-45 dark:hover:bg-white/10";
@@ -52,7 +54,7 @@ const SAMPLE_HEIGHT = 720;
  * 导出（进度/取消/失败分因）、3D 模型导入入口。
  * 深度/法线/线稿是前端 three 通道，不等上游模型；线稿为深度边缘近似——文案明示。
  */
-export function DirectorRenderChainPanel({ scene, captureFrame, capturePass, drawAnimationFrame, finishOffscreen, onCreateImageNode, onCreateVideoChain, onModelImported }: DirectorRenderChainPanelProps) {
+export function DirectorRenderChainPanel({ scene, captureFrame, capturePass, drawAnimationFrame, finishOffscreen, onCreateImageNode, onCreateVideoChain, onModelImported, modelLoadErrors = [] }: DirectorRenderChainPanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [prompt, setPrompt] = useState("");
@@ -85,6 +87,8 @@ export function DirectorRenderChainPanel({ scene, captureFrame, capturePass, dra
     const run = async (label: string, action: () => Promise<void>) => {
         setBusy(label);
         setError("");
+        // 新动作开始即清上一条成功提示：被拒/失败时不得与旧「已导入模型…」并排误导。
+        setNotice("");
         try {
             await action();
         } catch (runError) {
@@ -256,6 +260,11 @@ export function DirectorRenderChainPanel({ scene, captureFrame, capturePass, dra
             <p style={{ color: theme.node.muted }}>{t("canvas.director3d.render.exportNote")}</p>
             {exportedVideo ? <video src={exportedVideo.url} controls className="aspect-video w-64 rounded" /> : null}
             {notice ? <p style={{ color: theme.node.muted }}>{notice}</p> : null}
+            {modelLoadErrors.map((loadError) => (
+                <p key={loadError} className="whitespace-pre-wrap" style={{ color: theme.error.text }}>
+                    {loadError}
+                </p>
+            ))}
             {error ? (
                 <p className="whitespace-pre-wrap" style={{ color: theme.error.text }}>
                     {error}

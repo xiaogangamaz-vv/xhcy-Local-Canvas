@@ -383,6 +383,19 @@ describe("timeline mapping in jianying draft", () => {
         expect(report.some((entry) => entry.code === "text-clip-style-not-carried")).toBe(true);
     });
 
+    test("draft_meta_info material durations equal draft_content materials (source-range end, not effective duration)", () => {
+        for (const target of ["jianying", "capcut"] as const) {
+            const { files } = buildJianyingDraftPackage(timeline, paths, target);
+            const draft = JSON.parse(files.find((file) => file.name === "draft_content.json")!.content);
+            const meta = JSON.parse(files.find((file) => file.name === "draft_meta_info.json")!.content);
+            const materialDurations = [...draft.materials.videos, ...draft.materials.audios].map((material: { duration: number }) => material.duration);
+            const metaDurations = meta.draft_materials[0].value.map((entry: { duration: number }) => entry.duration);
+            // 段2 源 4+4=8s（有效 2s）、镜二 4s、分离音轨 4s：两处必须逐项同值
+            expect(materialDurations).toEqual([8_000_000, 4_000_000, 4_000_000]);
+            expect(metaDurations).toEqual(materialDurations);
+        }
+    });
+
     test("capcut target reuses draft structure but README and report state unverified", () => {
         const { files, report } = buildJianyingDraftPackage(timeline, paths, "capcut");
         expect(files.map((file) => file.name)).toEqual(["draft_content.json", "draft_meta_info.json", "asset_manifest.json", "README.md"]);

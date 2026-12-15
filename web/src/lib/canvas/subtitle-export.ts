@@ -57,11 +57,15 @@ export function buildSubtitleSrt(project: JianyingProject): { srt: string; cueCo
     return { srt, cueCount: srt ? cues.filter((cue) => cue.text.trim() && cue.endSec > cue.startSec).length : 0, report };
 }
 
-/** 单独下载 .srt 文件（无字幕时抛错显形，不产出空文件）。 */
+/**
+ * 单独下载 .srt 文件（无字幕时抛错显形，不产出空文件）。
+ * 报告口径与其它五格式一致：组装期报告（缺失镜台词跳过、文本错位等）在前，
+ * SRT 自身报告在后——单独看 SRT 报告也不能以为无缺失。
+ */
 export function downloadSubtitleSrt(project: JianyingProject, fileName: string): { cueCount: number; report: ExportReportEntry[] } {
     const { srt, cueCount, report } = buildSubtitleSrt(project);
     if (!srt) throw new Error("没有可导出的字幕（分镜台词与 subtitle 类文本片段都为空）");
     const base = safeExportFileName(fileName) || "subtitles";
     saveAs(new Blob([srt], { type: "text/plain;charset=utf-8" }), base.endsWith(".srt") ? base : `${base}.srt`);
-    return { cueCount, report };
+    return { cueCount, report: [...(project.exportReport ?? []), ...report] };
 }

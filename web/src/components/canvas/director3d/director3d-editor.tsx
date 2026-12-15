@@ -166,6 +166,8 @@ export function DirectorEditor({ open, scene, onSceneChange, onClose, onCaptureB
     const [groupNameDraft, setGroupNameDraft] = useState("");
     const [bottomPanel, setBottomPanel] = useState<BottomPanel | null>(null);
     const [preview, setPreview] = useState<PreviewState>(null);
+    // 模型加载失败原文按物体持久持有，传渲染链面板红字常驻（toast 会消失，不能只靠它）。
+    const [modelLoadErrors, setModelLoadErrors] = useState<Record<string, string>>({});
     const autoKeyRef = useRef<{ autoKey: boolean; timeSec: number }>({ autoKey: false, timeSec: 0 });
     const effectiveConfig = useEffectiveConfig();
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
@@ -782,7 +784,10 @@ export function DirectorEditor({ open, scene, onSceneChange, onClose, onCaptureB
                         onSelectObject={selectObject}
                         onCommitScene={onSceneChange}
                         showThirds={showThirds}
-                        onModelLoadError={(_objectId, errorMessage) => message.error(errorMessage)}
+                        onModelLoadError={(objectId, errorMessage) => {
+                            setModelLoadErrors((current) => (current[objectId] === errorMessage ? current : { ...current, [objectId]: errorMessage }));
+                            message.error(errorMessage);
+                        }}
                     />
                 </div>
                 <div className="flex w-64 shrink-0 flex-col gap-3 overflow-y-auto pr-1" style={{ maxHeight: 560 }}>
@@ -1274,6 +1279,9 @@ export function DirectorEditor({ open, scene, onSceneChange, onClose, onCaptureB
                                 addObject("model", { modelAssetName: model.assetName, modelFormat: model.format }, model.fileName.replace(/\.[^.]+$/, "") || t("canvas.director3d.kinds.model"));
                                 if (model.warnings.length) message.warning(model.warnings.join("；"));
                             }}
+                            modelLoadErrors={Object.entries(modelLoadErrors)
+                                .filter(([objectId]) => scene.objects.some((object) => object.id === objectId))
+                                .map(([, errorMessage]) => errorMessage)}
                         />
                     ) : bottomPanel === "virtual" ? (
                         <DirectorVirtualCameraPanel

@@ -4,7 +4,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 
 import { applyAnimationAt } from "@/lib/canvas/director3d/animation";
-import { loadModelAsset, parsePlyPointCloud } from "@/lib/canvas/director3d/import-model";
+import { findExternalGltfReferences, loadModelAsset, modelPlaceholderColor, parsePlyPointCloud } from "@/lib/canvas/director3d/import-model";
 import { getDirectorProp, type DirectorPropPart } from "@/lib/canvas/director3d/props";
 import { renderDirectorPass, type DirectorRenderPass } from "@/lib/canvas/director3d/render-passes";
 import { getActiveCamera, type DirectorSceneObject, type DirectorSceneState, type DirectorVec3 } from "@/lib/canvas/director3d/scene";
@@ -354,7 +354,9 @@ function applyDynamic(root: THREE.Object3D, object: DirectorSceneObject, selecte
         }
         const mesh = child as THREE.Mesh;
         if (mesh.isMesh && typeof mesh.userData.tint === "number" && mesh.userData.tint > 0) {
-            scratchColor.set(object.color).multiplyScalar(mesh.userData.tint);
+            // 加载失败的模型占位盒保持红色，场景同步不得按物体颜色重染覆盖失败态。
+            const loadFailed = mesh.name === "model-placeholder" && mesh.userData.modelLoadFailed === true;
+            scratchColor.set(modelPlaceholderColor(object.color, loadFailed)).multiplyScalar(loadFailed ? 1 : mesh.userData.tint);
             (mesh.material as THREE.MeshStandardMaterial).color.copy(scratchColor);
         }
         if (mesh.isMesh && (mesh.material as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
@@ -414,7 +416,11 @@ async function loadModelInto(runtime: Runtime, object: DirectorSceneObject, onEr
         const root = runtime.meshes.get(object.id);
         root?.traverse((child) => {
             const mesh = child as THREE.Mesh;
-            if (mesh.isMesh && mesh.name === "model-placeholder") (mesh.material as THREE.MeshStandardMaterial).color.set("#ef4444");
+            if (mesh.isMesh && mesh.name === "model-placeholder") {
+                // 标记失败态：后续 applyDynamic 同步据此保持红色，不被物体颜色覆盖。
+                mesh.userData.modelLoadFailed = true;
+                (mesh.material as THREE.MeshStandardMaterial).color.set(modelPlaceholderColor(object.color, true));
+            }
         });
         onError?.(object.id, message);
     };
@@ -423,6 +429,12 @@ async function loadModelInto(runtime: Runtime, object: DirectorSceneObject, onEr
         if (!asset) return fail(`模型资产不存在或已损坏：${object.name}（${assetName}），请重新导入`);
         let loaded: THREE.Object3D;
         if (asset.format === "glb" || asset.format === "gltf") {
+            // 外链资源先拦下显形：直接交给 GLTFLoader 时，SPA fallback 会回 index.html
+            // 被当 buffer 解析「成功」，物体不可见且永不报错（静默失败）。
+            const externalRefs = findExternalGltfReferences(asset.data, asset.format);
+            if (externalRefs.length) {
+                return fail(`模型加载失败：${object.name}（引用了外部资源 ${externalRefs.join("、")}，本视口只支持自包含单文件 gltf/glb，请改用 glb 或把外部 .bin/贴图内嵌后重新导入）`);
+            }
             const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
             loaded = (await new GLTFLoader().parseAsync(asset.data, "")).scene;
         } else if (asset.format === "obj") {

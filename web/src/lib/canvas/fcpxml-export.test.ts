@@ -89,6 +89,27 @@ describe("buildFcpxml", () => {
         expect(report.some((entry) => entry.code === "media-unreadable")).toBe(true);
     });
 
+    test("asset duration covers source in-point plus source duration (split segment regression)", () => {
+        const { xml } = buildFcpxml(project, paths);
+        // 段1 源 0+4s、段2 源 4+4s：asset 时长必须到源范围终点，不能只写源时长
+        expect(xml).toContain('name="01-a.mp4" src="file://localhost/Resources/01-a.mp4" start="0s" duration="120/30s"');
+        expect(xml).toContain('name="02-a.mp4" src="file://localhost/Resources/02-a.mp4" start="0s" duration="240/30s"');
+        // 同一素材路径被两段共用时，asset 时长取两段源终点的最大值
+        const shared = buildFcpxml(project, [paths[0], paths[0], paths[2], paths[3], paths[4]]).xml;
+        expect(shared).toContain('name="01-a.mp4" src="file://localhost/Resources/01-a.mp4" start="0s" duration="240/30s"');
+        expect(shared.match(/<asset /g)).toHaveLength(4);
+    });
+
+    test("every text-style-def id is unique and referenced exactly once", () => {
+        const { xml } = buildFcpxml(project, paths);
+        const defIds = [...xml.matchAll(/<text-style-def id="(ts\d+)">/g)].map((match) => match[1]);
+        const refIds = [...xml.matchAll(/<text-style ref="(ts\d+)">/g)].map((match) => match[1]);
+        // 台词 caption + subtitle 文本 caption + title = 3 份定义，id 不得重复（caption 36pt / title 48pt 不互相覆盖）
+        expect(defIds).toHaveLength(3);
+        expect(new Set(defIds).size).toBe(3);
+        expect([...refIds].sort()).toEqual([...defIds].sort());
+    });
+
     test("package files are fcpxml + manifest + readme stating unverified", () => {
         const { files } = buildFcpxmlPackageFiles(project, paths);
         expect(files.map((file) => file.name)).toEqual(["时间线工程.fcpxml", "asset_manifest.json", "README.md"]);
