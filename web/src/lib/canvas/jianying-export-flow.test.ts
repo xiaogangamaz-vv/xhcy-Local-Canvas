@@ -71,7 +71,7 @@ describe("exportJianyingDraftZip task flow", () => {
         blobByKey.set("k1", new Blob(["v1"], { type: "video/mp4" }));
         blobByKey.set("k2", new Blob(["v2"], { type: "video/mp4" }));
         const result = await exportJianyingDraftZip(project([clip({ nodeId: "v1", title: "片一", storageKey: "k1" }), clip({ nodeId: "v2", title: "片二", storageKey: "k2" })]), "成片草稿");
-        expect(result).toEqual({ exported: 2, droppedTitles: [] });
+        expect(result).toEqual({ exported: 2, droppedTitles: [], report: [] });
         expect(saveCalls).toEqual([{ name: "成片草稿.zip" }]);
         expect(zipCalls).toHaveLength(1);
         const names = zipCalls[0].map((file) => file.name);

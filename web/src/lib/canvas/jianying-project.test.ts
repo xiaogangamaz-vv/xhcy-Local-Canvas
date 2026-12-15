@@ -140,3 +140,87 @@ describe("buildJianyingProject with images and audio", () => {
         expect(skipped).toEqual([{ nodeId: "a", title: "旁白", reason: "缺少时长" }]);
     });
 });
+
+import { buildProjectFromFilmSequence, mapTransitionForExport } from "./jianying-project";
+import { assembleFilmSequence, type SequenceEdits } from "./sequence-model";
+import type { StoryboardMirror } from "./storyboard-mirror";
+
+describe("mapTransitionForExport", () => {
+    test("five kinds map per target table with degradation flags", () => {
+        expect(mapTransitionForExport("cut", "premiere")).toEqual({ mapped: null, degraded: false });
+        expect(mapTransitionForExport("dissolve", "fcpxml")).toEqual({ mapped: "Cross Dissolve", degraded: false });
+        expect(mapTransitionForExport("fade-black", "premiere")).toEqual({ mapped: "Dip to Black", degraded: false });
+        expect(mapTransitionForExport("fade-white", "edl")).toEqual({ mapped: "D", degraded: true });
+        expect(mapTransitionForExport("pixel-dissolve", "premiere")).toEqual({ mapped: "Pixel Dissolve", degraded: false });
+        expect(mapTransitionForExport("pixel-dissolve", "fcpxml")).toEqual({ mapped: "Cross Dissolve", degraded: true });
+        expect(mapTransitionForExport("dissolve", "jianying")).toEqual({ mapped: null, degraded: true });
+    });
+});
+
+describe("buildProjectFromFilmSequence", () => {
+    const mirror: StoryboardMirror = {
+        version: 1,
+        step: 3,
+        confirmedSteps: [],
+        shots: [
+            { no: 1, id: "s1", state: "draft", title: "镜一", duration: 8, dialogue: "台词一", videoNodeId: "v1" },
+            { no: 2, id: "s2", state: "draft", title: "镜二", duration: 4, videoNodeId: "v2" },
+            { no: 3, id: "s3", state: "draft", title: "镜三", duration: 4, videoNodeId: "ghost" },
+            { no: 4, id: "s4", state: "draft", title: "镜四", duration: 4, videoNodeId: "v4" },
+        ],
+    };
+    const nodes: CanvasNodeData[] = [
+        { id: "sb", type: CanvasNodeType.Text, title: "分镜表", position: { x: 0, y: 0 }, width: 320, height: 200, metadata: { storyboard: mirror } },
+        videoNode("v1", "镜一产物", 0, 0, { storageKey: "video:v1", durationMs: 8000, naturalWidth: 1080, naturalHeight: 1920 }),
+        videoNode("v2", "镜二产物", 500, 0, { storageKey: "video:v2", durationMs: 4000, naturalWidth: 1080, naturalHeight: 1920 }),
+        videoNode("v4", "镜四产物", 1000, 0, { storageKey: "video:v4", durationMs: 4000, naturalWidth: 1080, naturalHeight: 1920 }),
+    ];
+    const edits: SequenceEdits = {
+        version: 1,
+        order: [],
+        durationOverridesSec: {},
+        disabledShotKeys: ["s4"],
+        transitions: { s1: "fade-black" },
+        clipEdits: { s1: { speed: 2, volume: 0.5, fadeInSec: 0.5 } },
+        splits: { s1: [4] },
+        disabledSegments: ["s1#1"],
+        trackStates: {},
+        detachedAudioShotKeys: ["s2"],
+        textClips: [{ id: "t1", kind: "title", text: "片头", startSec: 0, durationSec: 2 }],
+    };
+
+    test("enabled segments become clips with edits; missing/disabled reported by name; detached audio aligned", () => {
+        const film = assembleFilmSequence(nodes, edits)!;
+        const { project, report } = buildProjectFromFilmSequence(film, nodes, "成片");
+        // 镜一仅段1启用（源 0-4s，2 倍速 → 2s），镜二镜像时长被钳制下限 5s；镜三产物缺失、镜四停用不落轨
+        expect(project.clips.map((clip) => [clip.title, clip.durationSec, clip.sourceStartSec, clip.speed])).toEqual([
+            ["镜一", 2, 0, 2],
+            ["镜二", 5, 0, 1],
+        ]);
+        expect(project.clips[0].transitionAfter).toBe("fade-black");
+        expect(project.clips[0].volume).toBe(0.5);
+        expect(project.missingReport).toEqual([{ key: "s3", no: 3, reason: "product-missing" }]);
+        const codes = report.map((entry) => entry.code);
+        expect(codes).toContain("missing-product");
+        expect(codes).toContain("shot-disabled");
+        expect(codes).toContain("segment-disabled");
+        expect(report.find((entry) => entry.code === "missing-product")!.message).toContain("第 3 镜");
+        // 分离音轨对齐到镜二导出起点（2s），字幕按导出序列重排
+        expect(project.audioClips).toHaveLength(1);
+        expect(project.audioClips![0].startSec).toBe(2);
+        expect(project.audioClips![0].detachedFromShotKey).toBe("s2");
+        expect(project.subtitles).toEqual([{ clipNodeId: "v1", text: "台词一", speaker: undefined, startSec: 0, durationSec: 2 }]);
+        expect(project.textClips).toHaveLength(1);
+        expect(project.width).toBe(1080);
+        expect(project.height).toBe(1920);
+    });
+
+    test("hidden video track skips shots with report; muted audio track mutes entries", () => {
+        const hiddenEdits: SequenceEdits = { ...edits, disabledShotKeys: [], disabledSegments: [], tracks: { s2: 1 }, trackStates: { "video-1": { hidden: true }, audio: { muted: true } } };
+        const film = assembleFilmSequence(nodes, hiddenEdits)!;
+        const { project, report } = buildProjectFromFilmSequence(film, nodes, "成片");
+        expect(project.clips.some((clip) => clip.shotKey === "s2")).toBe(false);
+        expect(report.some((entry) => entry.code === "track-hidden" && entry.message.includes("第 2 镜"))).toBe(true);
+        expect(report.some((entry) => entry.code === "track-muted")).toBe(true);
+    });
+});

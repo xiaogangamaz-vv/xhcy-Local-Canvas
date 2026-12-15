@@ -65,8 +65,12 @@ import { CanvasGroupToolsPanel } from "@/components/canvas/canvas-group-tools-pa
 import { SubjectLibraryPanel } from "@/components/canvas/subject-library-panel";
 import { ProjectHistoryPanel } from "@/components/canvas/project-history-panel";
 import { SequenceTimelinePanel } from "@/components/canvas/sequence-timeline-panel";
+import { SequenceFullscreenEditor } from "@/components/canvas/sequence-fullscreen-editor";
+import { SequenceNodeCard } from "@/components/canvas/nodes/sequence-node-card";
+import { requestImageQuestion } from "@/services/api/image";
+import { resolveModelForCapability } from "@/stores/use-config-store";
 import { DocumentWorkspacePanel } from "@/components/canvas/document-workspace-panel";
-import { sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
+import { assembleFilmSequence, sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
 import { addProjectToTrash, createProjectSnapshot, type ProjectSnapshotEntry, type ProjectTrashEntry } from "@/lib/canvas/project-versions";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { buildErasePrompt, runErase, runImageToolEdit, runOutpaint, runRemoveBackground, toImageToolReference, type ImageToolSource } from "@/lib/canvas/image-tools";
@@ -358,6 +362,7 @@ function InfiniteCanvasPage() {
     const [showNodeTitles, setShowNodeTitles] = useState(false);
     // 成片序列时间线编辑（B1）：与 showNodeTitles 同口径按项目持久化并进历史快照，undefined = 未编辑。
     const [sequence, setSequence] = useState<SequenceEdits | undefined>(undefined);
+    const [sequenceEditorNodeId, setSequenceEditorNodeId] = useState<string | null>(null);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [projectLoaded, setProjectLoaded] = useState(false);
@@ -682,6 +687,10 @@ function InfiniteCanvasPage() {
                       ? "canvas.projectPage.connection.styleInput"
                       : detail === "video_writing"
                         ? "canvas.projectPage.connection.videoWriting"
+                        : detail === "sequence_source"
+                          ? "canvas.projectPage.connection.sequenceSource"
+                          : detail === "sequence_input"
+                            ? "canvas.projectPage.connection.sequenceInput"
                         :
                 reason === "config_to_config"
                     ? "canvas.projectPage.configConnection"
@@ -4283,9 +4292,25 @@ function InfiniteCanvasPage() {
         [configInputsById, confirmStopGeneration, connectedNodesByNodeId, connections, disconnectNodeReference, focusNode, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
     );
 
+    // AI 剪辑文本通道：与提示词优化同口径（text 能力模型 + requestImageQuestion），空返回占位文案拦截抛错。
+    const callSequenceTextModel = useCallback(
+        async (prompt: string) => {
+            const textConfig = { ...effectiveConfig, model: resolveModelForCapability(effectiveConfig, undefined, "text") };
+            if (!isAiConfigReady(textConfig, textConfig.model)) throw new Error(t("canvas.promptPanel.assistTextModelNotReady"));
+            const answer = await requestImageQuestion(textConfig, [{ role: "user", content: prompt }], () => undefined);
+            if (!answer.trim() || answer.trim() === t("apiErrors.noContent")) throw new Error(t("canvas.promptPanel.assistEmptyResult"));
+            return answer;
+        },
+        [effectiveConfig, isAiConfigReady, t],
+    );
+    const sequenceFilm = useMemo(() => assembleFilmSequence(nodes, sequence), [nodes, sequence]);
+
     const renderNodeContentPanel = useCallback(
-        (contentNode: CanvasNodeData) => (
-            <CanvasConfigNodePanel
+        (contentNode: CanvasNodeData) =>
+            contentNode.type === CanvasNodeType.Sequence ? (
+                <SequenceNodeCard node={contentNode} film={sequenceFilm} theme={theme} onOpenEditor={(node) => setSequenceEditorNodeId(node.id)} />
+            ) : (
+                <CanvasConfigNodePanel
                 node={contentNode}
                 isRunning={runningNodeId === contentNode.id}
                 inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
@@ -4296,9 +4321,9 @@ function InfiniteCanvasPage() {
                     const target = nodesRef.current.find((item) => item.id === nodeId);
                     void handleGenerateNode(nodeId, target?.metadata?.generationMode || "image", target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "");
                 }}
-            />
-        ),
-        [configInputsById, confirmStopGeneration, handleConfigNodeChange, handleGenerateNode, runningNodeId],
+                />
+            ),
+        [configInputsById, confirmStopGeneration, handleConfigNodeChange, handleGenerateNode, runningNodeId, sequenceFilm, theme],
     );
 
     const hoverPreviewNode = hoverPreviewNodeId ? nodeById.get(hoverPreviewNodeId) || null : null;
@@ -4333,7 +4358,7 @@ function InfiniteCanvasPage() {
 
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
-            <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onNodesChange={setNodes} />
+            <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onNodesChange={setNodes} sequenceEdits={sequence} />
             <section
                 className="relative min-w-0 flex-1 overflow-hidden"
                 onMouseMoveCapture={(event) => {
@@ -4712,7 +4737,20 @@ function InfiniteCanvasPage() {
                 <CanvasGroupToolsPanel groupId={groupToolsNodeId} nodes={nodes} connections={connections} onNodesChange={setNodes} onConnectionsChange={setConnections} onGenerateNode={handleGenerateNodeChecked} onFocusNode={focusNode} onClose={() => setGroupToolsNodeId(null)} />
                 <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} onDeployCharacter={applyCharacterStudioToCanvas} onDeriveCharacterSheet={deriveCharacterSheetToCanvas} open={chromeActivePanel === "subjects"} onClose={chromeClosePanel} />
                 <ProjectHistoryPanel currentProject={currentProject ?? null} onRestoreSnapshot={(entry) => void handleRestoreSnapshot(entry)} onRestoreTrashProject={handleRestoreTrashProject} open={chromeActivePanel === "history"} onClose={chromeClosePanel} />
-                <SequenceTimelinePanel nodes={nodes} edits={sequence} onEditsChange={setSequence} onFocusNode={focusNode} open={chromeTimelineOpen} onClose={() => chromeSetTimelineOpen(false)} />
+                <SequenceTimelinePanel nodes={nodes} edits={sequence} onEditsChange={setSequence} onFocusNode={focusNode} callTextModel={callSequenceTextModel} open={chromeTimelineOpen && !sequenceEditorNodeId} onClose={() => chromeSetTimelineOpen(false)} />
+                {sequenceEditorNodeId ? (
+                    <SequenceFullscreenEditor
+                        title={nodes.find((node) => node.id === sequenceEditorNodeId)?.title || t("canvas.nodeTypes.sequence")}
+                        edits={sequence}
+                        onEditsChange={setSequence}
+                        onClose={() => setSequenceEditorNodeId(null)}
+                        exportTargetOptions={nodes.filter((node) => node.id !== sequenceEditorNodeId).map((node) => ({ id: node.id, title: node.title || node.id }))}
+                    >
+                        <div className="relative h-full">
+                            <SequenceTimelinePanel nodes={nodes} edits={sequence} onEditsChange={setSequence} onFocusNode={focusNode} callTextModel={callSequenceTextModel} open onClose={() => setSequenceEditorNodeId(null)} />
+                        </div>
+                    </SequenceFullscreenEditor>
+                ) : null}
                 <DocumentWorkspacePanel projectId={currentProject?.id ?? null} onSendToCanvas={applyDocumentToCanvas} open={chromeActivePanel === "docs"} onClose={chromeClosePanel} />
 
                 {contextMenu ? (

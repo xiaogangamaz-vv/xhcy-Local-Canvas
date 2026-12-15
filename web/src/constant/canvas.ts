@@ -20,6 +20,7 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.Character]: { width: 300, height: 360, get title() { return i18n.t("canvas.nodeTypes.character"); } },
     [CanvasNodeType.Director3d]: { width: 480, height: 360, get title() { return i18n.t("canvas.nodeTypes.director3d"); } },
     [CanvasNodeType.Style]: { width: 340, height: 440, get title() { return i18n.t("canvas.nodeTypes.style"); } },
+    [CanvasNodeType.Sequence]: { width: 360, height: 300, get title() { return i18n.t("timeline4e.nodeTitle"); } },
 } satisfies Record<CanvasNodeType, { width: number; height: number; title: string }>;
 
 export const NODE_SPECS = {
@@ -58,6 +59,11 @@ export const NODE_SPECS = {
     [CanvasNodeType.Style]: {
         width: 340, height: 440, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Style].title; },
         metadata: { status: "idle", directorSelections: [] },
+    },
+    // 智能剪辑节点：成片序列的画布入口（封面/进度摘要 + 打开全屏编辑器），编辑数据在项目 sequence 字段，不落节点 metadata。
+    [CanvasNodeType.Sequence]: {
+        width: 360, height: 300, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Sequence].title; },
+        metadata: { status: "idle" },
     },
 } satisfies Record<CanvasNodeType, CanvasNodeSpec>;
 

@@ -21,9 +21,57 @@ import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
  */
 export const SEQUENCE_DEFAULT_SHOT_DURATION_SEC = 5;
 
-/** 转场类型：一期只落数据字段与显示标记，不做渲染；默认 dissolve（短溶解，用户既定偏好）。 */
-export type SequenceTransitionKind = "cut" | "dissolve";
+/**
+ * 转场类型：cut 硬切 / dissolve 溶解 / fade-black 黑场 / fade-white 白场 / pixel-dissolve 像素溶解。
+ * 默认 dissolve（短溶解，用户既定偏好）。预览播放器按类型做视觉近似，导出按目标软件能力映射，
+ * 映射不到的类型在导出报告里明示降级，不静默冒充。
+ */
+export type SequenceTransitionKind = "cut" | "dissolve" | "fade-black" | "fade-white" | "pixel-dissolve";
+export const SEQUENCE_TRANSITION_KINDS: readonly SequenceTransitionKind[] = ["cut", "dissolve", "fade-black", "fade-white", "pixel-dissolve"];
 export const SEQUENCE_DEFAULT_TRANSITION: SequenceTransitionKind = "dissolve";
+
+/** 单镜片段编辑（第四批）：变速/音量/淡入淡出/静音，全部可选，缺省即原样。 */
+export type SequenceClipEdit = {
+    /** 播放倍速，钳制 0.25–4；有效时长 = 基础时长 / 倍速。 */
+    speed?: number;
+    /** 音量增益 0–2（1 为原音量）。 */
+    volume?: number;
+    /** 淡入秒数（有效时长口径），0–5。 */
+    fadeInSec?: number;
+    /** 淡出秒数（有效时长口径），0–5。 */
+    fadeOutSec?: number;
+    /** 本镜静音（不影响分离出的音轨条目，音轨条目自带静音口径）。 */
+    muted?: boolean;
+};
+
+export const SEQUENCE_CLIP_SPEED_MIN = 0.25;
+export const SEQUENCE_CLIP_SPEED_MAX = 4;
+export const SEQUENCE_CLIP_VOLUME_MAX = 2;
+export const SEQUENCE_CLIP_FADE_MAX_SEC = 5;
+
+/** 轨道状态键：视频轨 `video-<轨号>`，另有 audio / subtitle / text 三条固定轨。 */
+export type SequenceTrackStateKey = string;
+export type SequenceTrackState = { muted?: boolean; hidden?: boolean };
+
+/** 文本系统片段（标题/字幕/标注/创意片头）：独立于分镜台词字幕轨，自由起止。 */
+export type SequenceTextClip = {
+    id: string;
+    kind: "title" | "subtitle" | "annotation" | "opener";
+    text: string;
+    startSec: number;
+    durationSec: number;
+    /** 预设 id（sequence-text-presets），未知 id 消毒时保留、渲染回落默认预设并明示。 */
+    presetId?: string;
+    /** 可商用字体 id（sequence-text-presets 字体库），缺省 Noto Sans CJK SC。 */
+    fontId?: string;
+    /** 文字动画 id（10 种，sequence-text-presets），缺省 none。 */
+    animationId?: string;
+    /** 变换：x/y 为画幅百分比偏移（-50–50），scale 0.25–4，rotate 度（-180–180）。 */
+    transform?: { x?: number; y?: number; scale?: number; rotate?: number };
+};
+
+/** 片段数软上限（ComfyReel 口径 30）：超过只警告不拦截，避免旧项目被锁死。 */
+export const SEQUENCE_CLIP_SOFT_LIMIT = 30;
 
 /** 落盘的时间线编辑（项目数据 sequence 字段）：只记用户改动，镜头成员不落盘、按镜像现算对账。 */
 export type SequenceEdits = {
@@ -42,6 +90,20 @@ export type SequenceEdits = {
      * （导出仍按 order 串联），拖到轨道间隙开新轨只是把镜头挪到新的一行。
      */
     tracks?: Record<string, number>;
+    /** 单镜片段编辑（变速/音量/淡入淡出/静音），键为 shotKey。 */
+    clipEdits?: Record<string, SequenceClipEdit>;
+    /** 分割点（源时长口径秒偏移，升序），键为 shotKey；组装时展开为 segments。 */
+    splits?: Record<string, number[]>;
+    /** 被停用的片段 id（`${shotKey}#${段序号}`）：停用段不计入成片时长与导出。 */
+    disabledSegments?: string[];
+    /** 轨道静音/隐藏，键见 SequenceTrackStateKey。 */
+    trackStates?: Record<SequenceTrackStateKey, SequenceTrackState>;
+    /** 已分离音频的 shotKey：组装时在音频轨生成对应条目，本镜视频默认静音口径由 clipEdits.muted 表达。 */
+    detachedAudioShotKeys?: string[];
+    /** 文本系统片段（标题/字幕/标注/片头）。 */
+    textClips?: SequenceTextClip[];
+    /** 智能剪辑导出落点节点 id（导出工程/成片摘要写到该节点），未指定时缺省。 */
+    exportTargetNodeId?: string;
 };
 
 export type SequenceShotDurationSource = "override" | "mirror" | "media" | "default";
@@ -75,6 +137,32 @@ export type SequenceShotClip = {
     /** 本镜台词（镜像 dialogue 原样透传），没写时缺省。 */
     dialogue?: string;
     speaker?: string;
+    /** 基础时长（未变速）：覆盖/镜像/媒体/兜底推导值，durationSec 为除以倍速后的有效时长。 */
+    baseDurationSec: number;
+    speed: number;
+    volume: number;
+    fadeInSec: number;
+    fadeOutSec: number;
+    muted: boolean;
+    /** 所在视频轨被静音/隐藏（轨道状态派生）。 */
+    trackMuted: boolean;
+    trackHidden: boolean;
+    /** 分割展开的片段（无分割时为单段全长）；段时长为有效时长口径。 */
+    segments: SequenceShotSegment[];
+    /** 本镜音频已分离到音频轨。 */
+    audioDetached: boolean;
+};
+
+export type SequenceShotSegment = {
+    /** `${shotKey}#${index}`。 */
+    id: string;
+    index: number;
+    /** 源媒体入点/出点（秒，源时长口径）。 */
+    sourceStartSec: number;
+    sourceEndSec: number;
+    /** 有效时长（源段长 / 倍速）。 */
+    durationSec: number;
+    enabled: boolean;
 };
 
 export type SequenceAudioClip = {
@@ -86,6 +174,10 @@ export type SequenceAudioClip = {
     durationSec?: number;
     /** 节点上是否已有可播放的媒体内容。 */
     hasMedia: boolean;
+    /** 来自视频镜分离音频时为该镜 shotKey；普通音频节点缺省。 */
+    detachedFromShotKey?: string;
+    volume?: number;
+    muted?: boolean;
 };
 
 export type SequenceSubtitleCue = {
@@ -118,6 +210,16 @@ export type FilmSequence = {
     frame: SequenceFrame;
     /** 视频轨数（至少 1）：最大镜头轨道 + 1，面板据此渲染多行与「开新轨」间隙。 */
     trackCount: number;
+    /** 轨道静音/隐藏状态（消毒后原样透传，面板与预览共用）。 */
+    trackStates: Record<SequenceTrackStateKey, SequenceTrackState>;
+    /** 文本系统片段（按 startSec 升序）。 */
+    textClips: SequenceTextClip[];
+    /** 素材同步报告：产物缺失/无产物的镜头逐条列明，导出与面板据此显形报错。 */
+    missingReport: { key: string; no: number; reason: "product-missing" | "no-product" }[];
+    /** 启用片段总数（分割展开后）；超过 SEQUENCE_CLIP_SOFT_LIMIT 时 overClipLimit 为真（只警告）。 */
+    enabledSegmentCount: number;
+    overClipLimit: boolean;
+    exportTargetNodeId?: string;
 };
 
 /** 镜头稳定键：与故事板卡片 key 同口径（id 优先，无 id 时镜号+序号兜底）。 */
@@ -125,7 +227,97 @@ export function sequenceShotKey(shot: Pick<StoryboardShotMirror, "id" | "no">, i
     return shot.id || `no-${shot.no}-${index}`;
 }
 
-const TRANSITION_KINDS: readonly string[] = ["cut", "dissolve"];
+const TRANSITION_KINDS: readonly string[] = SEQUENCE_TRANSITION_KINDS;
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+const finiteIn = (value: unknown, min: number, max: number): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) ? clamp(value, min, max) : undefined;
+
+function sanitizeClipEdits(value: unknown): Record<string, SequenceClipEdit> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const result: Record<string, SequenceClipEdit> = {};
+    for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+        if (!key || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const item = raw as Record<string, unknown>;
+        const edit: SequenceClipEdit = {};
+        const speed = finiteIn(item.speed, SEQUENCE_CLIP_SPEED_MIN, SEQUENCE_CLIP_SPEED_MAX);
+        if (speed !== undefined && speed !== 1) edit.speed = Math.round(speed * 100) / 100;
+        const volume = finiteIn(item.volume, 0, SEQUENCE_CLIP_VOLUME_MAX);
+        if (volume !== undefined && volume !== 1) edit.volume = Math.round(volume * 100) / 100;
+        const fadeIn = finiteIn(item.fadeInSec, 0, SEQUENCE_CLIP_FADE_MAX_SEC);
+        if (fadeIn) edit.fadeInSec = Math.round(fadeIn * 10) / 10;
+        const fadeOut = finiteIn(item.fadeOutSec, 0, SEQUENCE_CLIP_FADE_MAX_SEC);
+        if (fadeOut) edit.fadeOutSec = Math.round(fadeOut * 10) / 10;
+        if (item.muted === true) edit.muted = true;
+        if (Object.keys(edit).length) result[key] = edit;
+    }
+    return result;
+}
+
+function sanitizeSplits(value: unknown): Record<string, number[]> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const result: Record<string, number[]> = {};
+    for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+        if (!key || !Array.isArray(raw)) continue;
+        const points = [...new Set(raw.filter((item): item is number => typeof item === "number" && Number.isFinite(item) && item > 0).map((item) => Math.round(item * 10) / 10))].sort((a, b) => a - b);
+        if (points.length) result[key] = points.slice(0, 63);
+    }
+    return result;
+}
+
+function sanitizeTrackStates(value: unknown): Record<SequenceTrackStateKey, SequenceTrackState> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const result: Record<SequenceTrackStateKey, SequenceTrackState> = {};
+    for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+        if (!/^(video-\d+|audio|subtitle|text)$/.test(key) || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const item = raw as Record<string, unknown>;
+        const state: SequenceTrackState = {};
+        if (item.muted === true) state.muted = true;
+        if (item.hidden === true) state.hidden = true;
+        if (Object.keys(state).length) result[key] = state;
+    }
+    return result;
+}
+
+const TEXT_CLIP_KINDS: readonly string[] = ["title", "subtitle", "annotation", "opener"];
+
+function sanitizeTextClips(value: unknown): SequenceTextClip[] {
+    if (!Array.isArray(value)) return [];
+    const result: SequenceTextClip[] = [];
+    for (const raw of value.slice(0, 200)) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const item = raw as Record<string, unknown>;
+        if (typeof item.id !== "string" || !item.id || typeof item.text !== "string") continue;
+        const startSec = finiteIn(item.startSec, 0, 86400);
+        const durationSec = finiteIn(item.durationSec, 0.1, 3600);
+        if (startSec === undefined || durationSec === undefined) continue;
+        const clip: SequenceTextClip = {
+            id: item.id,
+            kind: TEXT_CLIP_KINDS.includes(item.kind as string) ? (item.kind as SequenceTextClip["kind"]) : "subtitle",
+            text: item.text.slice(0, 500),
+            startSec: Math.round(startSec * 10) / 10,
+            durationSec: Math.round(durationSec * 10) / 10,
+        };
+        if (typeof item.presetId === "string" && item.presetId) clip.presetId = item.presetId;
+        if (typeof item.fontId === "string" && item.fontId) clip.fontId = item.fontId;
+        if (typeof item.animationId === "string" && item.animationId) clip.animationId = item.animationId;
+        if (item.transform && typeof item.transform === "object" && !Array.isArray(item.transform)) {
+            const t = item.transform as Record<string, unknown>;
+            const transform: NonNullable<SequenceTextClip["transform"]> = {};
+            const x = finiteIn(t.x, -50, 50);
+            if (x) transform.x = x;
+            const y = finiteIn(t.y, -50, 50);
+            if (y) transform.y = y;
+            const scale = finiteIn(t.scale, 0.25, 4);
+            if (scale !== undefined && scale !== 1) transform.scale = scale;
+            const rotate = finiteIn(t.rotate, -180, 180);
+            if (rotate) transform.rotate = rotate;
+            if (Object.keys(transform).length) clip.transform = transform;
+        }
+        result.push(clip);
+    }
+    return result.sort((a, b) => a.startSec - b.startSec);
+}
 
 function sanitizeKeyList(value: unknown): string[] {
     if (!Array.isArray(value)) return [];
@@ -178,13 +370,33 @@ export function sanitizeSequenceEdits(value: unknown): SequenceEdits | undefined
         disabledShotKeys: sanitizeKeyList(raw.disabledShotKeys),
         transitions: sanitizeTransitions(raw.transitions),
         tracks: sanitizeTracks(raw.tracks),
+        clipEdits: sanitizeClipEdits(raw.clipEdits),
+        splits: sanitizeSplits(raw.splits),
+        disabledSegments: sanitizeKeyList(raw.disabledSegments),
+        trackStates: sanitizeTrackStates(raw.trackStates),
+        detachedAudioShotKeys: sanitizeKeyList(raw.detachedAudioShotKeys),
+        textClips: sanitizeTextClips(raw.textClips),
+        exportTargetNodeId: typeof raw.exportTargetNodeId === "string" && raw.exportTargetNodeId ? raw.exportTargetNodeId : undefined,
     };
 }
 
 function editsBase(edits: SequenceEdits | undefined): SequenceEdits {
     return edits
-        ? { ...edits, order: [...edits.order], durationOverridesSec: { ...edits.durationOverridesSec }, disabledShotKeys: [...edits.disabledShotKeys], transitions: { ...edits.transitions }, tracks: { ...(edits.tracks || {}) } }
-        : { version: 1, order: [], durationOverridesSec: {}, disabledShotKeys: [], transitions: {}, tracks: {} };
+        ? {
+              ...edits,
+              order: [...edits.order],
+              durationOverridesSec: { ...edits.durationOverridesSec },
+              disabledShotKeys: [...edits.disabledShotKeys],
+              transitions: { ...edits.transitions },
+              tracks: { ...(edits.tracks || {}) },
+              clipEdits: Object.fromEntries(Object.entries(edits.clipEdits || {}).map(([key, value]) => [key, { ...value }])),
+              splits: Object.fromEntries(Object.entries(edits.splits || {}).map(([key, value]) => [key, [...value]])),
+              disabledSegments: [...(edits.disabledSegments || [])],
+              trackStates: Object.fromEntries(Object.entries(edits.trackStates || {}).map(([key, value]) => [key, { ...value }])),
+              detachedAudioShotKeys: [...(edits.detachedAudioShotKeys || [])],
+              textClips: (edits.textClips || []).map((clip) => ({ ...clip, transform: clip.transform ? { ...clip.transform } : undefined })),
+          }
+        : { version: 1, order: [], durationOverridesSec: {}, disabledShotKeys: [], transitions: {}, tracks: {}, clipEdits: {}, splits: {}, disabledSegments: [], trackStates: {}, detachedAudioShotKeys: [], textClips: [] };
 }
 
 /** 写入镜头顺序（拖拽排序的落盘口径：整表替换，组装时再与镜像对账）。 */
@@ -240,6 +452,81 @@ export function withSequenceShotsEnabled(edits: SequenceEdits | undefined, shotK
 export function withSequenceShotsDurationReset(edits: SequenceEdits | undefined, shotKeys: readonly string[]): SequenceEdits {
     const next = editsBase(edits);
     for (const key of shotKeys) delete next.durationOverridesSec[key];
+    return next;
+}
+
+/** 合并写入单镜片段编辑（变速/音量/淡入淡出/静音）；patch 里 undefined 表示清除该项。 */
+export function withSequenceClipEdit(edits: SequenceEdits | undefined, shotKey: string, patch: Partial<SequenceClipEdit>): SequenceEdits {
+    const next = editsBase(edits);
+    const merged: SequenceClipEdit = { ...(next.clipEdits![shotKey] || {}) };
+    for (const [field, value] of Object.entries(patch)) {
+        if (value === undefined) delete merged[field as keyof SequenceClipEdit];
+        else (merged as Record<string, unknown>)[field] = value;
+    }
+    const clean = sanitizeClipEdits({ [shotKey]: merged })[shotKey];
+    if (clean) next.clipEdits![shotKey] = clean;
+    else delete next.clipEdits![shotKey];
+    return next;
+}
+
+/** 在源时长偏移处加分割点；与既有点距 <0.2 秒视为重复不加（返回原样新对象）。 */
+export function withSequenceSplitAdded(edits: SequenceEdits | undefined, shotKey: string, atSourceSec: number): SequenceEdits {
+    const next = editsBase(edits);
+    if (!Number.isFinite(atSourceSec) || atSourceSec <= 0) return next;
+    const points = next.splits![shotKey] || [];
+    const at = Math.round(atSourceSec * 10) / 10;
+    if (points.some((point) => Math.abs(point - at) < 0.2)) return next;
+    next.splits![shotKey] = [...points, at].sort((a, b) => a - b).slice(0, 63);
+    return next;
+}
+
+/** 移除某镜全部分割（合并片段）；同时清掉该镜的停用段记录，避免段序号错位误停。 */
+export function withSequenceSplitsCleared(edits: SequenceEdits | undefined, shotKey: string): SequenceEdits {
+    const next = editsBase(edits);
+    delete next.splits![shotKey];
+    next.disabledSegments = next.disabledSegments!.filter((id) => !id.startsWith(`${shotKey}#`));
+    return next;
+}
+
+/** 启用/停用单个片段（分割后的段）。 */
+export function withSequenceSegmentEnabled(edits: SequenceEdits | undefined, segmentId: string, enabled: boolean): SequenceEdits {
+    const next = editsBase(edits);
+    next.disabledSegments = enabled ? next.disabledSegments!.filter((id) => id !== segmentId) : [...new Set([...next.disabledSegments!, segmentId])];
+    return next;
+}
+
+/** 写入轨道静音/隐藏；两项都关即删键。 */
+export function withSequenceTrackState(edits: SequenceEdits | undefined, trackKey: SequenceTrackStateKey, patch: Partial<SequenceTrackState>): SequenceEdits {
+    const next = editsBase(edits);
+    const merged: SequenceTrackState = { ...(next.trackStates![trackKey] || {}), ...patch };
+    const clean = sanitizeTrackStates({ [trackKey]: merged })[trackKey];
+    if (clean) next.trackStates![trackKey] = clean;
+    else delete next.trackStates![trackKey];
+    return next;
+}
+
+/**
+ * 分离/取消分离某镜音频：分离时音频轨多一条条目，本镜视频同步置静音避免双声；
+ * 取消分离时恢复本镜声音（清 muted，其余片段编辑保留）。
+ */
+export function withSequenceDetachedAudio(edits: SequenceEdits | undefined, shotKey: string, detached: boolean): SequenceEdits {
+    let next = editsBase(edits);
+    next.detachedAudioShotKeys = detached ? [...new Set([...next.detachedAudioShotKeys!, shotKey])] : next.detachedAudioShotKeys!.filter((key) => key !== shotKey);
+    next = withSequenceClipEdit(next, shotKey, { muted: detached ? true : undefined });
+    return next;
+}
+
+/** 整表替换文本系统片段（文本编辑器唯一出口，消毒后落盘）。 */
+export function withSequenceTextClips(edits: SequenceEdits | undefined, clips: readonly SequenceTextClip[]): SequenceEdits {
+    const next = editsBase(edits);
+    next.textClips = sanitizeTextClips(clips);
+    return next;
+}
+
+/** 指定/清除智能剪辑导出落点节点。 */
+export function withSequenceExportTarget(edits: SequenceEdits | undefined, nodeId: string | undefined): SequenceEdits {
+    const next = editsBase(edits);
+    next.exportTargetNodeId = nodeId || undefined;
     return next;
 }
 
@@ -325,7 +612,7 @@ export function applyTimelineEdit(nodes: readonly CanvasNodeData[], edits: Seque
     if (input.transitions) {
         checkKeys(Object.keys(input.transitions), "transitions");
         for (const [key, value] of Object.entries(input.transitions)) {
-            if (!TRANSITION_KINDS.includes(value)) errors.push(`镜头 ${key} 的转场非法：${String(value)}（只支持 cut / dissolve）`);
+            if (!TRANSITION_KINDS.includes(value)) errors.push(`镜头 ${key} 的转场非法：${String(value)}（只支持 ${SEQUENCE_TRANSITION_KINDS.join(" / ")}）`);
         }
     }
     if (input.tracks) {
@@ -427,6 +714,20 @@ export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: S
             durationSec = SEQUENCE_DEFAULT_SHOT_DURATION_SEC;
             durationSource = "default";
         }
+        const clipEdit = cleanEdits?.clipEdits?.[key] || {};
+        const speed = clipEdit.speed || 1;
+        const baseDurationSec = durationSec;
+        const effectiveDurationSec = round3(baseDurationSec / speed);
+        const track = cleanEdits?.tracks?.[key] || 0;
+        const trackState = cleanEdits?.trackStates?.[`video-${track}`] || {};
+        const disabledSegments = new Set(cleanEdits?.disabledSegments || []);
+        const splitPoints = (cleanEdits?.splits?.[key] || []).filter((point) => point > 0.2 && point < baseDurationSec - 0.2);
+        const bounds = [0, ...splitPoints, baseDurationSec];
+        const segments: SequenceShotSegment[] = bounds.slice(0, -1).map((sourceStartSec, index) => {
+            const sourceEndSec = bounds[index + 1];
+            const id = `${key}#${index}`;
+            return { id, index, sourceStartSec: round3(sourceStartSec), sourceEndSec: round3(sourceEndSec), durationSec: round3((sourceEndSec - sourceStartSec) / speed), enabled: !disabledSegments.has(id) };
+        });
         const clip: SequenceShotClip = {
             key,
             storyboardNodeId: storyboardNode.id,
@@ -439,16 +740,26 @@ export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: S
             productMissing: Boolean(card?.imageMissing || card?.videoMissing),
             thumbnail: card?.thumbnail,
             focusNodeId: productNode?.id || storyboardNode.id,
-            durationSec,
+            durationSec: effectiveDurationSec,
             durationSource,
             transitionAfter: cleanEdits?.transitions[key] || SEQUENCE_DEFAULT_TRANSITION,
             enabled: !disabled.has(key),
-            track: cleanEdits?.tracks?.[key] || 0,
+            track,
             startSec: round3(cursor),
             dialogue: shot.dialogue,
             speaker: shot.speaker,
+            baseDurationSec,
+            speed,
+            volume: clipEdit.volume ?? 1,
+            fadeInSec: clipEdit.fadeInSec || 0,
+            fadeOutSec: clipEdit.fadeOutSec || 0,
+            muted: Boolean(clipEdit.muted),
+            trackMuted: Boolean(trackState.muted),
+            trackHidden: Boolean(trackState.hidden),
+            segments,
+            audioDetached: Boolean(cleanEdits?.detachedAudioShotKeys?.includes(key)),
         };
-        cursor += durationSec;
+        cursor += effectiveDurationSec;
         productSizes.push(productNode ? nodeMediaSize(productNode) : undefined);
         return clip;
     });
@@ -466,18 +777,41 @@ export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: S
             audioCursor += durationSec || 0;
             return clip;
         });
+    // 分离音频：按镜头时间槽对齐追加（不占音频节点顺序游标），源镜无视频产物时如实标无媒体。
+    for (const shot of shots) {
+        if (!shot.audioDetached) continue;
+        audioClips.push({
+            nodeId: shot.productNodeId || shot.storyboardNodeId,
+            title: `镜${shot.no} 音轨`,
+            startSec: shot.startSec,
+            durationSec: shot.durationSec,
+            hasMedia: shot.productKind === "video" && !shot.productMissing,
+            detachedFromShotKey: shot.key,
+            volume: shot.volume,
+            muted: Boolean(cleanEdits?.trackStates?.audio?.muted),
+        });
+    }
 
     const enabledShots = shots.filter((shot) => shot.enabled);
+    const enabledSegmentCount = enabledShots.reduce((sum, shot) => sum + shot.segments.filter((segment) => segment.enabled).length, 0);
     return {
         storyboardNodeId: storyboardNode.id,
         shots,
         audioClips,
         subtitles,
-        totalDurationSec: round3(enabledShots.reduce((sum, shot) => sum + shot.durationSec, 0)),
+        totalDurationSec: round3(enabledShots.reduce((sum, shot) => sum + shot.segments.filter((segment) => segment.enabled).reduce((segSum, segment) => segSum + segment.durationSec, 0), 0)),
         axisDurationSec: round3(cursor),
         enabledShots: enabledShots.length,
         missingProductShots: shots.filter((shot) => shot.productMissing).length,
         frame: resolveSequenceFrame(shots.flatMap((shot, index) => (shot.enabled ? [productSizes[index]] : []))),
         trackCount: shots.reduce((max, shot) => Math.max(max, shot.track + 1), 1),
+        trackStates: cleanEdits?.trackStates || {},
+        textClips: cleanEdits?.textClips || [],
+        missingReport: shots.flatMap((shot): { key: string; no: number; reason: "product-missing" | "no-product" }[] =>
+            shot.productMissing ? [{ key: shot.key, no: shot.no, reason: "product-missing" }] : !shot.productNodeId ? [{ key: shot.key, no: shot.no, reason: "no-product" }] : [],
+        ),
+        enabledSegmentCount,
+        overClipLimit: enabledSegmentCount > SEQUENCE_CLIP_SOFT_LIMIT,
+        exportTargetNodeId: cleanEdits?.exportTargetNodeId,
     };
 }

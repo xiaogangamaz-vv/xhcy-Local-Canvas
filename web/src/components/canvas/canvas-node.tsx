@@ -767,7 +767,7 @@ function NodeContent(props: NodeContentRendererProps) {
     // then the shared loading/error states, then the registered renderer.
     const definition = getNodeDefinition(props.node.type);
     const InternalContent = definition?.InternalContent;
-    if (props.node.type === CanvasNodeType.Config && props.renderNodeContent) return props.renderNodeContent(props.node);
+    if ((props.node.type === CanvasNodeType.Config || props.node.type === CanvasNodeType.Sequence) && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.isBatchRoot && props.node.type === CanvasNodeType.Image && InternalContent) return <InternalContent {...props} />;
     if (props.node.type === CanvasNodeType.Text && props.node.metadata?.texts?.length && (props.node.metadata.status !== "error" || props.node.metadata.texts.some((text) => text.content)) && InternalContent) return <InternalContent {...props} />;
     if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} uploading={props.node.metadata?.uploading === true} />;

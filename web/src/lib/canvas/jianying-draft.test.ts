@@ -339,3 +339,54 @@ describe("buildJianyingProject subtitle alignment from canvas nodes", () => {
         expect(built.unalignedSubtitleCount).toBeUndefined();
     });
 });
+
+import { buildJianyingDraftPackage } from "./jianying-draft";
+
+describe("timeline mapping in jianying draft", () => {
+    const timeline: JianyingProject = {
+        name: "时间线",
+        fps: 30,
+        width: 1080,
+        height: 1920,
+        durationSec: 6,
+        clips: [
+            { nodeId: "n1", title: "镜一·段2", storageKey: "video:a", durationSec: 2, width: 1080, height: 1920, sourceStartSec: 4, sourceDurationSec: 4, speed: 2, volume: 0.5, fadeOutSec: 1, transitionAfter: "dissolve" },
+            { nodeId: "n2", title: "镜二", storageKey: "video:b", durationSec: 4, width: 1080, height: 1920, muted: true },
+        ],
+        audioClips: [{ nodeId: "n2", title: "镜2 音轨", storageKey: "video:b", durationSec: 4, width: 0, height: 0, kind: "audio", startSec: 2, detachedFromShotKey: "s2" }],
+        subtitles: [{ clipNodeId: "n1", text: "台词", startSec: 0, durationSec: 2 }],
+        textClips: [{ id: "t1", kind: "title", text: "片头", startSec: 0, durationSec: 2 }],
+    };
+    const paths = ["Resources/01-a.mp4", "Resources/02-b.mp4", "Resources/03-b.mp4"];
+
+    test("segment source range, speed, volume, mute and fade material are written", () => {
+        const { files, report } = buildJianyingDraftPackage(timeline, paths);
+        const draft = JSON.parse(files.find((file) => file.name === "draft_content.json")!.content);
+        const segments = draft.tracks[0].segments;
+        expect(segments[0].source_timerange).toEqual({ start: 4_000_000, duration: 4_000_000 });
+        expect(segments[0].target_timerange).toEqual({ start: 0, duration: 2_000_000 });
+        expect(segments[0].speed).toBe(2);
+        expect(segments[0].volume).toBe(0.5);
+        expect(draft.materials.speeds[0].speed).toBe(2);
+        expect(draft.materials.audio_fades).toHaveLength(1);
+        expect(draft.materials.audio_fades[0].fade_out_duration).toBe(1_000_000);
+        expect(segments[0].extra_material_refs).toContain(draft.materials.audio_fades[0].id);
+        expect(segments[1].volume).toBe(0);
+        // 分离音轨按显式起点落位；文本轨含台词 + 片头两段
+        const audioTrack = draft.tracks.find((track: { type: string }) => track.type === "audio");
+        expect(audioTrack.segments[0].target_timerange).toEqual({ start: 2_000_000, duration: 4_000_000 });
+        const textTrack = draft.tracks.find((track: { type: string }) => track.type === "text");
+        expect(textTrack.segments).toHaveLength(2);
+        // 转场降级硬切 + 淡化推断 + 文本样式未带，逐条报告
+        expect(report.some((entry) => entry.code === "transition-degraded" && entry.message.includes("溶解"))).toBe(true);
+        expect(report.some((entry) => entry.code === "fade-inferred")).toBe(true);
+        expect(report.some((entry) => entry.code === "text-clip-style-not-carried")).toBe(true);
+    });
+
+    test("capcut target reuses draft structure but README and report state unverified", () => {
+        const { files, report } = buildJianyingDraftPackage(timeline, paths, "capcut");
+        expect(files.map((file) => file.name)).toEqual(["draft_content.json", "draft_meta_info.json", "asset_manifest.json", "README.md"]);
+        expect(files[3].content).toContain("按剪映草稿格式导出，未在 CapCut 实测");
+        expect(report.some((entry) => entry.code === "capcut-unverified")).toBe(true);
+    });
+});

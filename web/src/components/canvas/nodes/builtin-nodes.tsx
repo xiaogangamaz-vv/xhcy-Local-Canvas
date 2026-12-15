@@ -1,4 +1,4 @@
-import { Clapperboard, FileText, Group, Image as ImageIcon, Music2, Palette, Settings2, User, Video } from "lucide-react";
+import { Clapperboard, FileText, Group, Image as ImageIcon, Music2, Palette, Scissors, Settings2, User, Video } from "lucide-react";
 
 import i18n from "@/i18n";
 
@@ -11,6 +11,7 @@ import { CharacterNodeContent } from "./character-node-content";
 import { Director3dNodeContent } from "./director3d-node-content";
 import { GroupNodeContent } from "./group-node-content";
 import { EmptyImageContent, ImageNodeContent } from "./image-node-content";
+import { SequenceNodeContent } from "./sequence-node-card";
 import { StyleNodeContent } from "./style-node-content";
 import { TextContent } from "./text-node-content";
 import { VideoNodeContent } from "./video-node-content";
@@ -42,6 +43,10 @@ const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
     { type: CanvasNodeType.Director3d, title: i18n.t("canvas.nodeTypes.director3d"), icon: <Clapperboard className={iconClass} />, minimapColor: "#f43f5e", InternalContent: Director3dNodeContent },
     // 风格节点：只输出风格（勾选/配色/调色定稿拼后缀），不产出资源、不开提示词面板；连线准入见 canvas-node-geometry。
     { type: CanvasNodeType.Style, title: i18n.t("canvas.nodeTypes.style"), icon: <Palette className={iconClass} />, minimapColor: "#d946ef", hidePanel: true, InternalContent: StyleNodeContent },
+    // 智能剪辑节点：成片序列入口（封面/进度摘要 + 全屏编辑器），不产出资源、不开提示词面板；
+    // 素材连入同步、作源拒绝的准入口径见 canvas-node-geometry。InternalContent 为兜底渲染，
+    // 集成者经 renderNodeContent 直传 film + onOpenEditor（见 sequence-node-card 挂载说明）。
+    { type: CanvasNodeType.Sequence, title: i18n.t("timeline4e.nodeTitle"), description: i18n.t("timeline4e.createDescription"), icon: <Scissors className={iconClass} />, minimapColor: "#0891b2", hidePanel: true, InternalContent: SequenceNodeContent },
 ].map((def) => {
     const spec = NODE_SPECS[def.type];
     return { ...def, title: spec.title, defaultSize: { width: spec.width, height: spec.height }, defaultMetadata: spec.metadata };

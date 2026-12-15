@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { applyTimelineEdit, assembleFilmSequence, sanitizeSequenceEdits, sequenceShotKey, snapTrimDuration, withSequenceShotDuration, withSequenceShotEnabled, withSequenceShotOrder, withSequenceShotTrack, withSequenceShotsDurationReset, withSequenceShotsEnabled, withSequenceTransition, SEQUENCE_DEFAULT_SHOT_DURATION_SEC, type SequenceEdits } from "./sequence-model";
+import { applyTimelineEdit, assembleFilmSequence, sanitizeSequenceEdits, sequenceShotKey, snapTrimDuration, withSequenceClipEdit, withSequenceDetachedAudio, withSequenceSegmentEnabled, withSequenceShotDuration, withSequenceShotEnabled, withSequenceShotOrder, withSequenceShotTrack, withSequenceShotsDurationReset, withSequenceShotsEnabled, withSequenceSplitAdded, withSequenceSplitsCleared, withSequenceTextClips, withSequenceTrackState, withSequenceTransition, SEQUENCE_DEFAULT_SHOT_DURATION_SEC, type SequenceEdits } from "./sequence-model";
 import type { StoryboardMirror, StoryboardShotMirror } from "./storyboard-mirror";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
@@ -54,6 +54,13 @@ describe("sanitizeSequenceEdits", () => {
             disabledShotKeys: ["x"],
             transitions: { a: "cut", c: "dissolve" },
             tracks: { a: 1 },
+            clipEdits: {},
+            splits: {},
+            disabledSegments: [],
+            trackStates: {},
+            detachedAudioShotKeys: [],
+            textClips: [],
+            exportTargetNodeId: undefined,
         });
     });
 });
@@ -276,5 +283,85 @@ describe("applyTimelineEdit (edit_timeline)", () => {
         expect(result.errors).toEqual([]);
         expect(result.edits.durationOverridesSec).toEqual({});
         expect(result.edits.disabledShotKeys).toEqual([]);
+    });
+});
+
+describe("batch4 timeline edits (transitions/clip/split/track/text)", () => {
+    const nodes = () => [
+        storyboardNode([shot({ no: 1, id: "s1", duration: 10, videoNodeId: "v1", dialogue: "你好" }), shot({ no: 2, id: "s2", duration: 6 })]),
+        videoNode("v1", { content: "blob:v1", durationMs: 10000 }),
+    ];
+
+    test("new transition kinds sanitize and assemble", () => {
+        const clean = sanitizeSequenceEdits({ version: 1, transitions: { s1: "fade-black", s2: "pixel-dissolve", s3: "fade" } });
+        expect(clean?.transitions).toEqual({ s1: "fade-black", s2: "pixel-dissolve" });
+        const film = assembleFilmSequence(nodes(), clean);
+        expect(film?.shots[0].transitionAfter).toBe("fade-black");
+    });
+
+    test("clip speed changes effective duration, volume/fade/mute pass through, values clamp", () => {
+        let edits = withSequenceClipEdit(undefined, "s1", { speed: 2, volume: 0.5, fadeInSec: 1, muted: true });
+        edits = withSequenceClipEdit(edits, "s2", { speed: 99, volume: 9, fadeOutSec: 99 });
+        const film = assembleFilmSequence(nodes(), edits);
+        expect(film?.shots[0].baseDurationSec).toBe(10);
+        expect(film?.shots[0].durationSec).toBe(5);
+        expect(film?.shots[0].volume).toBe(0.5);
+        expect(film?.shots[0].fadeInSec).toBe(1);
+        expect(film?.shots[0].muted).toBe(true);
+        expect(film?.shots[1].speed).toBe(4);
+        expect(film?.shots[1].volume).toBe(2);
+        expect(film?.shots[1].fadeOutSec).toBe(5);
+        expect(film?.totalDurationSec).toBe(6.5);
+    });
+
+    test("splits expand segments, disabled segment leaves total, clear resets", () => {
+        let edits = withSequenceSplitAdded(undefined, "s1", 4);
+        edits = withSequenceSplitAdded(edits, "s1", 4.1);
+        expect(edits.splits?.s1).toEqual([4]);
+        edits = withSequenceSegmentEnabled(edits, "s1#1", false);
+        const film = assembleFilmSequence(nodes(), edits);
+        expect(film?.shots[0].segments.map((segment) => [segment.sourceStartSec, segment.sourceEndSec, segment.enabled])).toEqual([
+            [0, 4, true],
+            [4, 10, false],
+        ]);
+        expect(film?.totalDurationSec).toBe(10);
+        expect(film?.enabledSegmentCount).toBe(2);
+        const cleared = withSequenceSplitsCleared(edits, "s1");
+        expect(cleared.splits?.s1).toBeUndefined();
+        expect(cleared.disabledSegments).toEqual([]);
+    });
+
+    test("track mute/hide derive onto shots and film trackStates", () => {
+        let edits = withSequenceTrackState(undefined, "video-0", { muted: true });
+        edits = withSequenceTrackState(edits, "subtitle", { hidden: true });
+        const film = assembleFilmSequence(nodes(), edits);
+        expect(film?.shots[0].trackMuted).toBe(true);
+        expect(film?.trackStates.subtitle?.hidden).toBe(true);
+        expect(withSequenceTrackState(edits, "video-0", { muted: false }).trackStates?.["video-0"]).toBeUndefined();
+    });
+
+    test("detached audio adds aligned audio clip and mutes the shot; undo restores", () => {
+        const edits = withSequenceDetachedAudio(undefined, "s1", true);
+        const film = assembleFilmSequence(nodes(), edits);
+        expect(film?.shots[0].audioDetached).toBe(true);
+        expect(film?.shots[0].muted).toBe(true);
+        const detached = film?.audioClips.find((clip) => clip.detachedFromShotKey === "s1");
+        expect(detached?.startSec).toBe(0);
+        expect(detached?.durationSec).toBe(10);
+        expect(detached?.hasMedia).toBe(true);
+        const restored = withSequenceDetachedAudio(edits, "s1", false);
+        expect(restored.clipEdits?.s1).toBeUndefined();
+    });
+
+    test("text clips sanitize, sort and pass through; missing report names shots", () => {
+        const edits = withSequenceTextClips(undefined, [
+            { id: "t2", kind: "title", text: "片头", startSec: 5, durationSec: 3 },
+            { id: "t1", kind: "subtitle", text: "字幕", startSec: 0, durationSec: 2, transform: { x: 99, scale: 2 } },
+            { id: "", kind: "title", text: "坏", startSec: 0, durationSec: 1 },
+        ]);
+        const film = assembleFilmSequence(nodes(), edits);
+        expect(film?.textClips.map((clip) => clip.id)).toEqual(["t1", "t2"]);
+        expect(film?.textClips[0].transform).toEqual({ x: 50, scale: 2 });
+        expect(film?.missingReport).toEqual([{ key: "s2", no: 2, reason: "no-product" }]);
     });
 });

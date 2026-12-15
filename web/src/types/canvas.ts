@@ -27,6 +27,7 @@ export enum CanvasNodeType {
     Character = "character",
     Director3d = "director3d",
     Style = "style",
+    Sequence = "sequence",
 }
 
 // Node types are open strings: built-ins use CanvasNodeType and plugins use "<pluginId>:<name>".

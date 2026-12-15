@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Tooltip } from "antd";
-import { Box, Clapperboard, FileText, Globe, Group, History as HistoryIcon, Image as ImageIcon, LayoutGrid, ListVideo, Music2, Palette, Pin, Plus, Search, Settings2, Type, Upload, User, Video } from "lucide-react";
+import { Box, Clapperboard, FileText, Globe, Group, History as HistoryIcon, Image as ImageIcon, LayoutGrid, ListVideo, Music2, Palette, Pin, Plus, Scissors, Search, Settings2, Type, Upload, User, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -78,6 +78,7 @@ export function CanvasLeftRail({
         { type: CanvasNodeType.Character as CanvasNodeTypeId, icon: <User className="size-4" />, title: t("canvas.nodeTypes.character"), keywords: "character juese" },
         { type: CanvasNodeType.Director3d as CanvasNodeTypeId, icon: <Box className="size-4" />, title: t("canvas.nodeTypes.director3d"), keywords: "director 3d daoyan" },
         { type: CanvasNodeType.Style as CanvasNodeTypeId, icon: <Palette className="size-4" />, title: t("canvas.nodeTypes.style"), keywords: "style fengge daoyan peise" },
+        { type: CanvasNodeType.Sequence as CanvasNodeTypeId, icon: <Scissors className="size-4" />, title: t("timeline4e.nodeTitle"), keywords: "sequence smart edit timeline jianji chengpian" },
         { type: MEMO_NODE_TYPE, icon: <Pin className="size-4" />, title: t("canvas.memo.title"), keywords: "memo sticky note beizhu bianlitie" },
         { type: PANORAMA_NODE_TYPE, icon: <Globe className="size-4" />, title: t("canvas.panorama.title"), keywords: "panorama 360 quanjing" },
     ];

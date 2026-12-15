@@ -21,6 +21,7 @@ import { usePromptSourceStore } from "@/stores/use-prompt-source-store";
 import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import type { SequenceEdits } from "@/lib/canvas/sequence-model";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 import { insertPayloadForAsset, type InsertAssetPayload } from "./asset-picker-modal";
@@ -42,6 +43,8 @@ type Props = {
     onInsertAsset: (payload: InsertAssetPayload) => void;
     /** 组内拖图让位后把新节点列表交回页面写回（可选；不传则组内行不可拖）。 */
     onNodesChange?: (nodes: CanvasNodeData[]) => void;
+    /** 时间线编辑（项目 sequence 字段）：导出对话框据此走时间线口径。 */
+    sequenceEdits?: SequenceEdits;
 };
 
 const NODE_TYPE_ICON: Record<string, typeof Square> = {
@@ -61,7 +64,7 @@ const STATUS_COLOR: Record<string, string> = {
     idle: "transparent",
 };
 
-export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onNodesChange }: Props) {
+export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onNodesChange, sequenceEdits }: Props) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [tab, setTab] = useState<PanelTab>("canvas");
@@ -117,7 +120,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                 </div>
                 <div className="mt-2 min-h-0 flex-1 overflow-hidden">
                     {tab === "canvas" ? (
-                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} onNodesChange={onNodesChange} theme={theme} />
+                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} onNodesChange={onNodesChange} theme={theme}  sequenceEdits={sequenceEdits} />
                     ) : tab === "assets" ? (
                         <CanvasAssetsTab onInsert={onInsertAsset} theme={theme} />
                     ) : (
@@ -150,7 +153,7 @@ function nodePreviewText(node: CanvasNodeData) {
     return getNodeDefinition(node.type)?.title || node.type;
 }
 
-function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onNodesChange, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; onNodesChange?: (nodes: CanvasNodeData[]) => void; theme: CanvasTheme }) {
+function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onNodesChange, sequenceEdits, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; onNodesChange?: (nodes: CanvasNodeData[]) => void; sequenceEdits?: SequenceEdits; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
@@ -420,7 +423,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                     </button>
                 </div>
             ) : null}
-            <JianyingExportDialog open={jianyingOpen} nodes={checkedNodes} connections={connections} onClose={() => setJianyingOpen(false)} />
+            <JianyingExportDialog open={jianyingOpen} nodes={checkedNodes} connections={connections} sequenceEdits={sequenceEdits} onClose={() => setJianyingOpen(false)} />
         </div>
     );
 }

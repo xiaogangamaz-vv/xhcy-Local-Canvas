@@ -1,34 +1,58 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AudioLines, Blend, Captions, Clapperboard, Crosshair, Eye, EyeOff, Film, Image as ImageIcon, ListVideo, RotateCcw, Scissors, X } from "lucide-react";
+import { AudioLines, Blend, Captions, Clapperboard, Crosshair, Eye, EyeOff, Film, Image as ImageIcon, LayoutGrid, ListVideo, Minus, Moon, Play, Plus, RotateCcw, Scissors, Sparkles, Sun, Type, Volume2, VolumeX, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
     assembleFilmSequence,
+    SEQUENCE_CLIP_SOFT_LIMIT,
+    SEQUENCE_TRANSITION_KINDS,
     snapTrimDuration,
+    withSequenceClipEdit,
+    withSequenceDetachedAudio,
+    withSequenceSegmentEnabled,
     withSequenceShotDuration,
     withSequenceShotEnabled,
     withSequenceShotOrder,
     withSequenceShotTrack,
     withSequenceShotsDurationReset,
     withSequenceShotsEnabled,
+    withSequenceSplitAdded,
+    withSequenceSplitsCleared,
+    withSequenceTrackState,
+    withSequenceTextClips,
     withSequenceTransition,
     type SequenceEdits,
     type SequenceShotClip,
+    type SequenceTrackState,
     type SequenceTransitionKind,
 } from "@/lib/canvas/sequence-model";
+import { clampPxPerSec, evaluateSplit, SequenceClipEditor, TIMELINE_PX_PER_SEC_DEFAULT, TIMELINE_PX_PER_SEC_MAX, TIMELINE_PX_PER_SEC_MIN } from "./sequence-clip-editor";
+import { SequenceAiPanel } from "./sequence-ai-panel";
+import { SequencePreviewPlayer } from "./sequence-preview-player";
+import { SequenceTextEditor } from "./sequence-text-editor";
+import { SequenceTextOverlay } from "./sequence-text-overlay";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
 
-/** 时间线横轴比例（像素/秒）：镜头时长 5–15 秒为主，一镜约 130–390px，够放缩略图与时长。 */
-const TIMELINE_PX_PER_SEC = 26;
-/** 轨道行高（像素）：标签列与轨道区共用，保证多轨同轴对齐。 */
+/** 轨道行高（像素）：标签列与轨道区共用，保证多轨同轴对齐。隐藏轨折叠为 COLLAPSED_LANE_HEIGHT。 */
 const RULER_HEIGHT = 18;
 const VIDEO_LANE_HEIGHT = 68;
 const TRACK_GAP_HEIGHT = 8;
 const SUBTITLE_LANE_HEIGHT = 28;
+const TEXT_LANE_HEIGHT = 28;
 const AUDIO_LANE_HEIGHT = 32;
+const COLLAPSED_LANE_HEIGHT = 22;
+
+/** 转场库五种：图标 + i18n 名称/说明 key（timeline4a 前缀）。 */
+const TRANSITION_META: Record<SequenceTransitionKind, { icon: typeof Scissors; nameKey: string; descKey: string }> = {
+    cut: { icon: Scissors, nameKey: "transitionCutName", descKey: "transitionCutDesc" },
+    dissolve: { icon: Blend, nameKey: "transitionDissolveName", descKey: "transitionDissolveDesc" },
+    "fade-black": { icon: Moon, nameKey: "transitionFadeBlackName", descKey: "transitionFadeBlackDesc" },
+    "fade-white": { icon: Sun, nameKey: "transitionFadeWhiteName", descKey: "transitionFadeWhiteDesc" },
+    "pixel-dissolve": { icon: LayoutGrid, nameKey: "transitionPixelName", descKey: "transitionPixelDesc" },
+};
 
 type SequenceTimelinePanelProps = {
     /** 当前画布的节点列表（页面本地状态，与 project.tsx 的 nodes 同源）。 */
@@ -39,6 +63,8 @@ type SequenceTimelinePanelProps = {
     onEditsChange: (edits: SequenceEdits) => void;
     /** 可选：定位到节点（镜头优先定位产物节点，无产物时定位分镜表节点）。 */
     onFocusNode?: (nodeId: string) => void;
+    /** AI 剪辑文本模型通道（集成者注入既有渠道）；未注入时 AI 面板内选片/音效禁用明示。 */
+    callTextModel?: (prompt: string) => Promise<string>;
     /** 是否展开（底部停靠）；收起态的入口由挂载方（底部把手）负责。 */
     open: boolean;
     /** 关闭面板（收起）回调。 */
@@ -61,7 +87,7 @@ const formatSeconds = (sec: number) => (Number.isInteger(sec) ? String(sec) : St
  * 轨道只是组织层（顺序/起点/导出不随轨道变，见 sequence-model）；MP4 成片渲染不在本期。
  * 画布上没有分镜表时不渲染。
  */
-export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode, open, onClose }: SequenceTimelinePanelProps) {
+export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode, open, onClose, callTextModel }: SequenceTimelinePanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -73,6 +99,8 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
     const [marqueeKeys, setMarqueeKeys] = useState<string[]>([]);
     const [marqueeRect, setMarqueeRect] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
     const [transitionKey, setTransitionKey] = useState<string | null>(null);
+    const [pxPerSec, setPxPerSec] = useState(TIMELINE_PX_PER_SEC_DEFAULT);
+    const [section, setSection] = useState<"preview" | "text" | "ai" | null>(null);
     const lanesRef = useRef<HTMLDivElement | null>(null);
 
     const film = useMemo(() => assembleFilmSequence(nodes, edits), [nodes, edits]);
@@ -85,19 +113,34 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
     if (!film || !open) return null;
     const stop = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
 
-    const axisPx = Math.max(1, Math.round(film.axisDurationSec * TIMELINE_PX_PER_SEC));
+    const axisPx = Math.max(1, Math.round(film.axisDurationSec * pxPerSec));
+    const tickStepSec = pxPerSec < 12 ? 10 : pxPerSec < 44 ? 5 : 2;
     const ticks: number[] = [];
-    for (let sec = 0; sec <= film.axisDurationSec; sec += 5) ticks.push(sec);
+    for (let sec = 0; sec <= film.axisDurationSec; sec += tickStepSec) ticks.push(sec);
     const trackCount = film.trackCount;
-    const lanesHeight = RULER_HEIGHT + trackCount * VIDEO_LANE_HEIGHT + trackCount * TRACK_GAP_HEIGHT + SUBTITLE_LANE_HEIGHT + AUDIO_LANE_HEIGHT;
-    const panelHeight = 236 + (trackCount - 1) * (VIDEO_LANE_HEIGHT + TRACK_GAP_HEIGHT) + (marqueeKeys.length ? 28 : 0);
+    const trackStateOf = (key: string): SequenceTrackState => film.trackStates[key] || {};
+    const videoLaneHeight = (track: number) => (trackStateOf(`video-${track}`).hidden ? COLLAPSED_LANE_HEIGHT : VIDEO_LANE_HEIGHT);
+    const textLaneHeight = trackStateOf("text").hidden ? COLLAPSED_LANE_HEIGHT : TEXT_LANE_HEIGHT;
+    const subtitleLaneHeight = trackStateOf("subtitle").hidden ? COLLAPSED_LANE_HEIGHT : SUBTITLE_LANE_HEIGHT;
+    const audioLaneHeight = trackStateOf("audio").hidden ? COLLAPSED_LANE_HEIGHT : AUDIO_LANE_HEIGHT;
+    const lanesHeight =
+        RULER_HEIGHT +
+        Array.from({ length: trackCount }, (_, track) => videoLaneHeight(track) + TRACK_GAP_HEIGHT).reduce((sum, h) => sum + h, 0) +
+        textLaneHeight +
+        subtitleLaneHeight +
+        audioLaneHeight;
+    const warningCount = (film.missingReport.length ? 1 : 0) + (film.overClipLimit ? 1 : 0);
+    const sectionHeight = section === "preview" ? 340 : section ? 300 : 0;
+    const panelHeight =
+        88 + lanesHeight + warningCount * 20 + (marqueeKeys.length ? 28 : 0) + (transitionKey ? 112 : 0) + (selected ? 118 : 0) + sectionHeight;
 
     const commitDuration = () => {
         if (!selected || durationDraft === null) return;
         const value = Number.parseFloat(durationDraft);
         setDurationDraft(null);
         if (!Number.isFinite(value) || value < 0.5 || value === selected.durationSec) return;
-        onEditsChange(withSequenceShotDuration(edits, selected.key, value));
+        // 输入框显示有效时长（已除倍速），落盘覆盖是基础时长口径，须乘回倍速。
+        onEditsChange(withSequenceShotDuration(edits, selected.key, Math.round(value * selected.speed * 10) / 10));
     };
 
     const handleDrop = (targetKey: string, after: boolean) => {
@@ -128,7 +171,8 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
         onEditsChange(next);
     };
 
-    const laneTop = (track: number) => RULER_HEIGHT + track * (VIDEO_LANE_HEIGHT + TRACK_GAP_HEIGHT);
+    const laneTop = (track: number) =>
+        RULER_HEIGHT + Array.from({ length: track }, (_, t) => videoLaneHeight(t) + TRACK_GAP_HEIGHT).reduce((sum, h) => sum + h, 0);
 
     const startMarquee = (event: React.PointerEvent) => {
         if (event.button !== 0 || !lanesRef.current) return;
@@ -151,10 +195,10 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
             const bottom = Math.max(y0, y1);
             const picked = film.shots
                 .filter((shot) => {
-                    const clipLeft = shot.startSec * TIMELINE_PX_PER_SEC;
-                    const clipRight = clipLeft + Math.max(56, shot.durationSec * TIMELINE_PX_PER_SEC - 3);
+                    const clipLeft = shot.startSec * pxPerSec;
+                    const clipRight = clipLeft + Math.max(56, shot.durationSec * pxPerSec - 3);
                     const clipTop = laneTop(shot.track);
-                    return clipRight >= left && clipLeft <= right && clipTop + VIDEO_LANE_HEIGHT >= top && clipTop <= bottom;
+                    return clipRight >= left && clipLeft <= right && clipTop + videoLaneHeight(shot.track) >= top && clipTop <= bottom;
                 })
                 .map((shot) => shot.key);
             setMarqueeKeys(picked);
@@ -172,7 +216,7 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
         const compute = (clientX: number) =>
             snapTrimDuration({
                 startSec: shot.startSec,
-                rawDurationSec: shot.durationSec + (clientX - startX) / TIMELINE_PX_PER_SEC,
+                rawDurationSec: shot.durationSec + (clientX - startX) / pxPerSec,
                 playheadSec,
                 nextStartSec: nextShot ? nextShot.startSec : null,
             });
@@ -182,7 +226,8 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
             window.removeEventListener("pointerup", up);
             const { durationSec } = compute(upEvent.clientX);
             setTrimPreview(null);
-            if (durationSec !== shot.durationSec) onEditsChange(withSequenceShotDuration(edits, shot.key, durationSec));
+            // 修剪算出的是有效时长，落盘覆盖为基础时长口径，乘回倍速。
+            if (durationSec !== shot.durationSec) onEditsChange(withSequenceShotDuration(edits, shot.key, Math.round(durationSec * shot.speed * 10) / 10));
         };
         window.addEventListener("pointermove", move);
         window.addEventListener("pointerup", up);
@@ -193,8 +238,8 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
     const transitionNext = transitionShot ? film.shots[film.shots.findIndex((shot) => shot.key === transitionShot.key) + 1] : undefined;
 
     return (
-        <div className="absolute inset-x-0 bottom-0 z-40 flex flex-col" style={{ height: panelHeight, background: theme.toolbar.panel, borderTop: `1px solid ${theme.toolbar.border}` }} {...stop}>
-            <style>{`@keyframes xhcy-transition-dissolve { 0%, 18% { opacity: 0; } 50%, 82% { opacity: 1; } 100% { opacity: 0; } }`}</style>
+        <div className="absolute inset-x-0 bottom-0 z-[55] flex flex-col" style={{ height: panelHeight, background: theme.toolbar.panel, borderTop: `1px solid ${theme.toolbar.border}` }} {...stop}>
+            <style>{`@keyframes xhcy-transition-dissolve { 0%, 18% { opacity: 0; } 50%, 82% { opacity: 1; } 100% { opacity: 0; } } @keyframes xhcy-transition-fade { 0%, 18% { opacity: 0; } 42%, 58% { opacity: 1; } 82%, 100% { opacity: 0; } } @keyframes xhcy-transition-pixel { 0%, 18% { opacity: 0; filter: blur(0); } 50% { opacity: .85; filter: blur(3px) contrast(1.6); } 82%, 100% { opacity: 1; filter: blur(0); } }`}</style>
             <div className="flex items-center justify-between px-3 py-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
                     <ListVideo className="size-3.5 shrink-0" />
@@ -210,7 +255,48 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                         {trimPreview?.snappedTo ? ` · ${t(trimPreview.snappedTo === "playhead" ? "storyboard.timeline.snappedPlayhead" : "storyboard.timeline.snappedNext")}` : ""}
                     </span>
                 </span>
-                <span className="flex shrink-0 items-center">
+                <span className="flex shrink-0 items-center gap-1">
+                    {(
+                        [
+                            ["preview", Play, "storyboard.timeline4a.sectionPreview"],
+                            ["text", Type, "storyboard.timeline4a.sectionText"],
+                            ["ai", Sparkles, "storyboard.timeline4a.sectionAi"],
+                        ] as const
+                    ).map(([key, Icon, labelKey]) => (
+                        <button
+                            key={key}
+                            type="button"
+                            className="flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: theme.toolbar.item, background: section === key ? theme.toolbar.activeBg : undefined }}
+                            onClick={() => setSection((current) => (current === key ? null : key))}
+                            aria-pressed={section === key}
+                        >
+                            <Icon className="size-3.5" />
+                            {t(labelKey)}
+                        </button>
+                    ))}
+                    <span className="flex items-center gap-0.5" title={t("storyboard.timeline4a.zoom")}>
+                        <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40" style={{ color: theme.toolbar.item }} disabled={pxPerSec <= TIMELINE_PX_PER_SEC_MIN} onClick={() => setPxPerSec((value) => clampPxPerSec(value - 4))} aria-label={t("storyboard.timeline4a.zoomOut")}>
+                            <Minus className="size-3.5" />
+                        </button>
+                        <input
+                            type="range"
+                            min={TIMELINE_PX_PER_SEC_MIN}
+                            max={TIMELINE_PX_PER_SEC_MAX}
+                            step={1}
+                            value={pxPerSec}
+                            aria-label={t("storyboard.timeline4a.zoom")}
+                            className="w-24 accent-current"
+                            style={{ color: theme.toolbar.item }}
+                            onChange={(event) => setPxPerSec(clampPxPerSec(Number.parseFloat(event.target.value)))}
+                        />
+                        <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40" style={{ color: theme.toolbar.item }} disabled={pxPerSec >= TIMELINE_PX_PER_SEC_MAX} onClick={() => setPxPerSec((value) => clampPxPerSec(value + 4))} aria-label={t("storyboard.timeline4a.zoomIn")}>
+                            <Plus className="size-3.5" />
+                        </button>
+                        <span className="w-16 text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                            {t("storyboard.timeline4a.zoomValue", { value: pxPerSec })}
+                        </span>
+                    </span>
                     {onFocusNode ? (
                         <button type="button" className="flex size-6 items-center justify-center rounded-md transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => onFocusNode(film.storyboardNodeId)} aria-label={t("storyboard.timeline.locateStoryboard")}>
                             <Crosshair className="size-4" />
@@ -222,14 +308,45 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                 </span>
             </div>
 
-            {film.missingProductShots > 0 ? (
-                <div className="px-3 pb-1 text-[11px]" style={{ color: theme.error.strong }}>
-                    {t("storyboard.timeline.missing", { count: film.missingProductShots })}
+            {film.missingReport.length ? (
+                <div className="px-3 pb-1 text-[11px]" style={{ color: theme.error.strong }} role="alert">
+                    {t("storyboard.timeline4a.missingTitle")}：
+                    {film.missingReport
+                        .map((item) => t(item.reason === "product-missing" ? "storyboard.timeline4a.missingDeleted" : "storyboard.timeline4a.missingNone", { no: item.no }))
+                        .join("；")}
+                </div>
+            ) : null}
+            {film.overClipLimit ? (
+                <div className="px-3 pb-1 text-[11px]" style={{ color: theme.error.strong }} role="alert">
+                    {t("storyboard.timeline4a.overLimit", { count: film.enabledSegmentCount, limit: SEQUENCE_CLIP_SOFT_LIMIT })}
                 </div>
             ) : null}
             <div className="px-3 pb-1 text-[11px]" style={{ color: theme.node.faint }}>
                 {t("storyboard.timeline.playheadHint")} · {t("storyboard.timeline.marqueeHint")} · {t("storyboard.timeline.newTrackHint")}
             </div>
+
+            {section ? (
+                <div className="overflow-y-auto px-3 pb-2" style={{ height: sectionHeight }}>
+                    {section === "preview" ? (
+                        <SequencePreviewPlayer
+                            film={film}
+                            nodes={nodes}
+                            onTimeChange={(sec) => setPlayheadSec(sec)}
+                            renderText={(currentSec, plan) => (
+                                <SequenceTextOverlay
+                                    textClips={plan.textClips.map((clip) => ({ ...clip, startSec: clip.previewStartSec, durationSec: Math.max(0.1, clip.previewEndSec - clip.previewStartSec) }))}
+                                    currentSec={currentSec}
+                                    frame={film.frame}
+                                />
+                            )}
+                        />
+                    ) : section === "text" ? (
+                        <SequenceTextEditor clips={edits?.textClips ?? []} totalDurationSec={film.totalDurationSec} onChange={(clips) => onEditsChange(withSequenceTextClips(edits, clips))} />
+                    ) : (
+                        <SequenceAiPanel film={film} edits={edits} onEditsChange={onEditsChange} callTextModel={callTextModel} />
+                    )}
+                </div>
+            ) : null}
 
             {marqueeKeys.length ? (
                 <div className="flex flex-wrap items-center gap-2 px-3 py-1 text-[11px]" style={{ borderTop: `1px solid ${theme.toolbar.border}`, color: theme.node.text }}>
@@ -250,22 +367,41 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
             ) : null}
 
             <div className="flex min-h-0 flex-1" style={{ borderTop: `1px solid ${theme.toolbar.border}` }}>
-                <div className="w-12 shrink-0 select-none" style={{ color: theme.node.muted }}>
+                <div className="w-[84px] shrink-0 select-none" style={{ color: theme.node.muted, borderRight: `1px solid ${theme.toolbar.border}` }}>
                     <div style={{ height: RULER_HEIGHT }} />
                     {Array.from({ length: trackCount }, (_, track) => (
                         <div key={track}>
-                            <div className="flex items-center justify-center" style={{ height: VIDEO_LANE_HEIGHT }} title={t("storyboard.timeline.trackLabel", { no: track + 1 })}>
-                                <Film className="size-3.5" />
-                            </div>
+                            <TrackHead
+                                icon={<Film className="size-3.5 shrink-0" />}
+                                label={t("storyboard.timeline.trackLabel", { no: track + 1 })}
+                                height={videoLaneHeight(track)}
+                                state={trackStateOf(`video-${track}`)}
+                                onToggle={(patch) => onEditsChange(withSequenceTrackState(edits, `video-${track}`, patch))}
+                            />
                             <div style={{ height: TRACK_GAP_HEIGHT }} />
                         </div>
                     ))}
-                    <div className="flex items-center justify-center" style={{ height: SUBTITLE_LANE_HEIGHT }} title={t("storyboard.timeline.trackSubtitle")}>
-                        <Captions className="size-3.5" />
-                    </div>
-                    <div className="flex items-center justify-center" style={{ height: AUDIO_LANE_HEIGHT }} title={t("storyboard.timeline.trackAudio")}>
-                        <AudioLines className="size-3.5" />
-                    </div>
+                    <TrackHead
+                        icon={<Type className="size-3.5 shrink-0" />}
+                        label={t("storyboard.timeline4a.trackText")}
+                        height={textLaneHeight}
+                        state={trackStateOf("text")}
+                        onToggle={(patch) => onEditsChange(withSequenceTrackState(edits, "text", patch))}
+                    />
+                    <TrackHead
+                        icon={<Captions className="size-3.5 shrink-0" />}
+                        label={t("storyboard.timeline.trackSubtitle")}
+                        height={subtitleLaneHeight}
+                        state={trackStateOf("subtitle")}
+                        onToggle={(patch) => onEditsChange(withSequenceTrackState(edits, "subtitle", patch))}
+                    />
+                    <TrackHead
+                        icon={<AudioLines className="size-3.5 shrink-0" />}
+                        label={t("storyboard.timeline.trackAudio")}
+                        height={audioLaneHeight}
+                        state={trackStateOf("audio")}
+                        onToggle={(patch) => onEditsChange(withSequenceTrackState(edits, "audio", patch))}
+                    />
                 </div>
                 <div className="min-w-0 flex-1 overflow-x-auto">
                     <div ref={lanesRef} className="relative" style={{ width: axisPx, minWidth: "100%", height: lanesHeight }}>
@@ -275,11 +411,11 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                             title={t("storyboard.timeline.playheadHint")}
                             onClick={(event) => {
                                 const box = (event.currentTarget as HTMLDivElement).getBoundingClientRect();
-                                setPlayheadSec(Math.max(0, Math.round(((event.clientX - box.left) / TIMELINE_PX_PER_SEC) * 10) / 10));
+                                setPlayheadSec(Math.max(0, Math.round(((event.clientX - box.left) / pxPerSec) * 10) / 10));
                             }}
                         >
                             {ticks.map((sec) => (
-                                <span key={sec} className="absolute top-0 text-[10px] tabular-nums" style={{ left: sec * TIMELINE_PX_PER_SEC, color: theme.node.faint }}>
+                                <span key={sec} className="absolute top-0 text-[10px] tabular-nums" style={{ left: sec * pxPerSec, color: theme.node.faint }}>
                                     {formatClock(sec)}
                                 </span>
                             ))}
@@ -289,8 +425,8 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                             <div key={track}>
                                 <div
                                     className="relative"
-                                    style={{ height: VIDEO_LANE_HEIGHT }}
-                                    onPointerDown={startMarquee}
+                                    style={{ height: videoLaneHeight(track), opacity: trackStateOf(`video-${track}`).muted ? 0.55 : 1 }}
+                                    onPointerDown={trackStateOf(`video-${track}`).hidden ? undefined : startMarquee}
                                     onDragOver={(event) => event.preventDefault()}
                                     onDrop={(event) => {
                                         event.preventDefault();
@@ -299,12 +435,19 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                                         setDropTarget(null);
                                     }}
                                 >
-                                    {track === 0 && film.shots.length === 0 ? (
+                                    {trackStateOf(`video-${track}`).hidden ? (
+                                        <span className="flex items-center gap-1 text-[11px] leading-[22px]" style={{ color: theme.node.faint }}>
+                                            <EyeOff className="size-3" />
+                                            {t("storyboard.timeline4a.trackHidden")}
+                                            {trackStateOf(`video-${track}`).muted ? ` · ${t("storyboard.timeline4a.trackMuted")}` : ""}
+                                        </span>
+                                    ) : null}
+                                    {track === 0 && film.shots.length === 0 && !trackStateOf(`video-${track}`).hidden ? (
                                         <span className="text-[11px]" style={{ color: theme.node.muted }}>
                                             {t("storyboard.timeline.empty")}
                                         </span>
                                     ) : null}
-                                    {film.shots
+                                    {trackStateOf(`video-${track}`).hidden ? null : film.shots
                                         .filter((shot) => shot.track === track)
                                         .map((shot) => {
                                             const index = film.shots.findIndex((item) => item.key === shot.key);
@@ -331,6 +474,11 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                                                         setDragKey(null);
                                                         setDropTarget(null);
                                                     }}
+                                                    pxPerSec={pxPerSec}
+                                                    onSegmentToggle={(segmentId, enabled) => {
+                                                        setSelectedKey(shot.key);
+                                                        onEditsChange(withSequenceSegmentEnabled(edits, segmentId, enabled));
+                                                    }}
                                                     onTrimStart={shot.key === selectedKey ? (event) => startTrim(shot, event) : undefined}
                                                     onTransitionClick={index < film.shots.length - 1 ? () => setTransitionKey(transitionKey === shot.key ? null : shot.key) : undefined}
                                                 />
@@ -352,19 +500,52 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                             </div>
                         ))}
 
-                        <div className="relative" style={{ height: SUBTITLE_LANE_HEIGHT }}>
-                            {film.subtitles.length === 0 ? (
+                        <div className="relative" style={{ height: textLaneHeight, opacity: trackStateOf("text").muted ? 0.55 : 1 }}>
+                            <span className="flex items-center gap-1 text-[11px] leading-7" style={{ color: theme.node.faint }}>
+                                {trackStateOf("text").hidden ? (
+                                    <>
+                                        <EyeOff className="size-3" />
+                                        {t("storyboard.timeline4a.trackHidden")}
+                                    </>
+                                ) : film.textClips.length ? null : (
+                                    t("storyboard.timeline4a.noTextClips")
+                                )}
+                                {trackStateOf("text").muted ? ` · ${t("storyboard.timeline4a.trackMuted")}` : ""}
+                            </span>
+                            {trackStateOf("text").hidden
+                                ? null
+                                : film.textClips.map((clip) => (
+                                      <button
+                                          key={clip.id}
+                                          type="button"
+                                          className="absolute top-0.5 h-6 overflow-hidden truncate rounded px-1 text-left text-[11px] leading-6"
+                                          style={{ left: clip.startSec * pxPerSec, width: Math.max(24, clip.durationSec * pxPerSec), background: theme.toolbar.activeBg, color: theme.node.text }}
+                                          title={`${clip.text} · ${formatClock(clip.startSec)}`}
+                                          onClick={() => setSection("text")}
+                                      >
+                                          {clip.text}
+                                      </button>
+                                  ))}
+                        </div>
+
+                        <div className="relative" style={{ height: subtitleLaneHeight, opacity: trackStateOf("subtitle").muted ? 0.55 : 1 }}>
+                            {trackStateOf("subtitle").hidden ? (
+                                <span className="flex items-center gap-1 text-[11px] leading-[22px]" style={{ color: theme.node.faint }}>
+                                    <EyeOff className="size-3" />
+                                    {t("storyboard.timeline4a.trackHidden")}
+                                </span>
+                            ) : film.subtitles.length === 0 ? (
                                 <span className="text-[11px] leading-7" style={{ color: theme.node.faint }}>
                                     {t("storyboard.timeline.noSubtitles")}
                                 </span>
                             ) : null}
-                            {film.subtitles.map((cue) => {
+                            {trackStateOf("subtitle").hidden ? null : film.subtitles.map((cue) => {
                                 const label = cue.speaker ? `${cue.speaker}：${cue.text}` : cue.text;
                                 return (
                                     <span
                                         key={cue.key}
                                         className="absolute top-0.5 truncate rounded px-1.5 py-0.5 text-[11px] leading-5"
-                                        style={{ left: cue.startSec * TIMELINE_PX_PER_SEC, width: Math.max(36, (cue.endSec - cue.startSec) * TIMELINE_PX_PER_SEC - 2), background: theme.toolbar.activeBg, color: theme.node.text }}
+                                        style={{ left: cue.startSec * pxPerSec, width: Math.max(36, (cue.endSec - cue.startSec) * pxPerSec - 2), background: theme.toolbar.activeBg, color: theme.node.text }}
                                         title={label}
                                     >
                                         {label}
@@ -373,28 +554,35 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                             })}
                         </div>
 
-                        <div className="relative" style={{ height: AUDIO_LANE_HEIGHT }}>
-                            {film.audioClips.length === 0 ? (
+                        <div className="relative" style={{ height: audioLaneHeight, opacity: trackStateOf("audio").muted ? 0.55 : 1 }}>
+                            {trackStateOf("audio").hidden ? (
+                                <span className="flex items-center gap-1 text-[11px] leading-[22px]" style={{ color: theme.node.faint }}>
+                                    <EyeOff className="size-3" />
+                                    {t("storyboard.timeline4a.trackHidden")}
+                                    {trackStateOf("audio").muted ? ` · ${t("storyboard.timeline4a.trackMuted")}` : ""}
+                                </span>
+                            ) : film.audioClips.length === 0 ? (
                                 <span className="text-[11px] leading-8" style={{ color: theme.node.faint }}>
                                     {t("storyboard.timeline.noAudio")}
                                 </span>
                             ) : null}
-                            {film.audioClips.map((clip) => (
+                            {trackStateOf("audio").hidden ? null : film.audioClips.map((clip, clipIndex) => (
                                 <button
-                                    key={clip.nodeId}
+                                    key={`${clip.detachedFromShotKey ?? clip.nodeId}-${clipIndex}`}
                                     type="button"
                                     className="absolute top-0.5 flex items-center gap-1 truncate rounded px-1.5 py-0.5 text-left text-[11px] leading-5 transition hover:bg-black/5 dark:hover:bg-white/10"
                                     style={{
-                                        left: clip.startSec * TIMELINE_PX_PER_SEC,
-                                        width: clip.durationSec !== undefined ? Math.max(44, clip.durationSec * TIMELINE_PX_PER_SEC - 2) : 76,
-                                        border: `1px ${clip.durationSec !== undefined ? "solid" : "dashed"} ${theme.toolbar.border}`,
+                                        left: clip.startSec * pxPerSec,
+                                        width: clip.durationSec !== undefined ? Math.max(44, clip.durationSec * pxPerSec - 2) : 76,
+                                        border: `1px ${clip.durationSec !== undefined ? "solid" : "dashed"} ${clip.detachedFromShotKey ? theme.selection.stroke : theme.toolbar.border}`,
+                                        background: clip.detachedFromShotKey ? theme.toolbar.activeBg : undefined,
                                         color: theme.node.text,
                                         opacity: clip.hasMedia ? 1 : 0.55,
                                     }}
-                                    title={clip.title}
+                                    title={clip.detachedFromShotKey ? `${clip.title} · ${t("storyboard.timeline4a.detachedBadge")}` : clip.title}
                                     onClick={() => onFocusNode?.(clip.nodeId)}
                                 >
-                                    <AudioLines className="size-3 shrink-0" style={{ color: theme.node.muted }} />
+                                    {clip.muted || trackStateOf("audio").muted ? <VolumeX className="size-3 shrink-0" style={{ color: theme.error.strong }} /> : <AudioLines className="size-3 shrink-0" style={{ color: theme.node.muted }} />}
                                     <span className="min-w-0 flex-1 truncate">{clip.title || t("storyboard.timeline.untitledAudio")}</span>
                                     <span className="shrink-0 tabular-nums" style={{ color: theme.node.muted }}>
                                         {clip.durationSec !== undefined ? t("storyboard.timeline.duration", { seconds: formatSeconds(clip.durationSec) }) : t("storyboard.timeline.audioUnknown")}
@@ -404,7 +592,7 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                         </div>
 
                         {playheadSec !== null ? (
-                            <div className="pointer-events-none absolute top-0 z-10" style={{ left: playheadSec * TIMELINE_PX_PER_SEC, height: lanesHeight, width: 0, borderLeft: `2px solid ${theme.selection.stroke}` }} aria-label={t("storyboard.timeline.playhead", { time: formatClock(playheadSec) })} />
+                            <div className="pointer-events-none absolute top-0 z-10" style={{ left: playheadSec * pxPerSec, height: lanesHeight, width: 0, borderLeft: `2px solid ${theme.selection.stroke}` }} aria-label={t("storyboard.timeline.playhead", { time: formatClock(playheadSec) })} />
                         ) : null}
                         {marqueeRect ? (
                             <div
@@ -428,19 +616,30 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                 <div className="flex flex-wrap items-center gap-3 px-3 py-1.5" style={{ borderTop: `1px solid ${theme.toolbar.border}`, color: theme.node.text }}>
                     <span className="text-[11px] font-medium">{t("storyboard.timeline.transitionLibrary")}</span>
                     <TransitionPreview from={transitionShot} to={transitionNext} kind={transitionShot.transitionAfter} />
-                    {(["cut", "dissolve"] as SequenceTransitionKind[]).map((kind) => (
-                        <button
-                            key={kind}
-                            type="button"
-                            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
-                            style={transitionShot.transitionAfter === kind ? { background: theme.toolbar.activeBg, color: theme.node.text } : { color: theme.toolbar.item }}
-                            title={t("storyboard.timeline.transitionApplyHint")}
-                            onClick={() => onEditsChange(withSequenceTransition(edits, transitionShot.key, kind))}
-                        >
-                            {kind === "dissolve" ? <Blend className="size-3" /> : <Scissors className="size-3" />}
-                            {t(kind === "dissolve" ? "storyboard.timeline.transitionDissolve" : "storyboard.timeline.transitionCut")}
-                        </button>
-                    ))}
+                    {SEQUENCE_TRANSITION_KINDS.map((kind) => {
+                        const meta = TRANSITION_META[kind];
+                        const Icon = meta.icon;
+                        const active = transitionShot.transitionAfter === kind;
+                        return (
+                            <button
+                                key={kind}
+                                type="button"
+                                className="flex max-w-44 flex-col items-start gap-0.5 rounded-md px-2 py-1 text-left transition hover:bg-black/5 dark:hover:bg-white/10"
+                                style={active ? { background: theme.toolbar.activeBg, color: theme.node.text, boxShadow: `inset 0 0 0 1px ${theme.selection.stroke}` } : { color: theme.toolbar.item }}
+                                title={t("storyboard.timeline.transitionApplyHint")}
+                                aria-pressed={active}
+                                onClick={() => onEditsChange(withSequenceTransition(edits, transitionShot.key, kind))}
+                            >
+                                <span className="flex items-center gap-1 text-[11px] font-medium">
+                                    <Icon className="size-3" />
+                                    {t(`storyboard.timeline4a.${meta.nameKey}`)}
+                                </span>
+                                <span className="text-[10px] leading-tight" style={{ color: theme.node.muted }}>
+                                    {t(`storyboard.timeline4a.${meta.descKey}`)}
+                                </span>
+                            </button>
+                        );
+                    })}
                     <span className="text-[11px]" style={{ color: theme.node.muted }}>
                         {t("storyboard.timeline.shotLabel", { no: transitionShot.no })} → {t("storyboard.timeline.shotLabel", { no: transitionNext.no })}
                     </span>
@@ -509,6 +708,68 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                     ) : null}
                 </div>
             ) : null}
+            {selected ? (
+                <SequenceClipEditor
+                    shot={selected}
+                    playheadSec={playheadSec}
+                    onPatch={(patch) => onEditsChange(withSequenceClipEdit(edits, selected.key, patch))}
+                    onSplit={() => {
+                        const evaluation = evaluateSplit(selected, playheadSec);
+                        if (evaluation.ok) onEditsChange(withSequenceSplitAdded(edits, selected.key, evaluation.atSourceSec));
+                    }}
+                    onClearSplits={() => onEditsChange(withSequenceSplitsCleared(edits, selected.key))}
+                    onToggleDetach={() => onEditsChange(withSequenceDetachedAudio(edits, selected.key, !selected.audioDetached))}
+                />
+            ) : null}
+        </div>
+    );
+}
+
+/** 轨道头：图标+轨名+静音/隐藏开关；隐藏轨折叠后开关仍在轨道头可恢复，静音态图标显形。 */
+function TrackHead({
+    icon,
+    label,
+    height,
+    state,
+    onToggle,
+}: {
+    icon: React.ReactNode;
+    label: string;
+    height: number;
+    state: SequenceTrackState;
+    onToggle: (patch: Partial<SequenceTrackState>) => void;
+}) {
+    const { t } = useTranslation();
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const btnClass = "flex size-5 shrink-0 items-center justify-center rounded transition hover:bg-black/5 dark:hover:bg-white/10";
+    return (
+        <div className="flex items-center gap-0.5 px-1" style={{ height, opacity: state.hidden ? 0.6 : 1 }} title={label}>
+            <span style={{ color: theme.node.muted }}>{icon}</span>
+            <span className="min-w-0 flex-1 truncate text-[10px]" style={{ color: theme.node.muted }}>
+                {label}
+            </span>
+            <button
+                type="button"
+                className={btnClass}
+                style={state.muted ? { background: theme.toolbar.activeBg, color: theme.error.strong } : { color: theme.toolbar.item }}
+                title={t(state.muted ? "storyboard.timeline4a.trackUnmute" : "storyboard.timeline4a.trackMute")}
+                aria-label={`${label} ${t(state.muted ? "storyboard.timeline4a.trackUnmute" : "storyboard.timeline4a.trackMute")}`}
+                aria-pressed={Boolean(state.muted)}
+                onClick={() => onToggle({ muted: state.muted ? undefined : true })}
+            >
+                {state.muted ? <VolumeX className="size-3" /> : <Volume2 className="size-3" />}
+            </button>
+            <button
+                type="button"
+                className={btnClass}
+                style={state.hidden ? { background: theme.toolbar.activeBg, color: theme.node.text } : { color: theme.toolbar.item }}
+                title={t(state.hidden ? "storyboard.timeline4a.trackShow" : "storyboard.timeline4a.trackHide")}
+                aria-label={`${label} ${t(state.hidden ? "storyboard.timeline4a.trackShow" : "storyboard.timeline4a.trackHide")}`}
+                aria-pressed={Boolean(state.hidden)}
+                onClick={() => onToggle({ hidden: state.hidden ? undefined : true })}
+            >
+                {state.hidden ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+            </button>
         </div>
     );
 }
@@ -530,8 +791,17 @@ function TransitionPreview({ from, to, kind }: { from: SequenceShotClip; to: Seq
                     alt=""
                     className="absolute inset-0 size-full object-cover"
                     draggable={false}
-                    style={kind === "dissolve" ? { animation: "xhcy-transition-dissolve 2.4s ease-in-out infinite" } : { animation: "xhcy-transition-dissolve 2.4s steps(1, end) infinite" }}
+                    style={
+                        kind === "dissolve"
+                            ? { animation: "xhcy-transition-dissolve 2.4s ease-in-out infinite" }
+                            : kind === "pixel-dissolve"
+                              ? { animation: "xhcy-transition-pixel 2.4s ease-in-out infinite" }
+                              : { animation: "xhcy-transition-dissolve 2.4s steps(1, end) infinite" }
+                    }
                 />
+            ) : null}
+            {kind === "fade-black" || kind === "fade-white" ? (
+                <span className="pointer-events-none absolute inset-0" style={{ background: kind === "fade-black" ? "#000" : "#fff", animation: "xhcy-transition-fade 2.4s ease-in-out infinite" }} />
             ) : null}
         </span>
     );
@@ -545,6 +815,8 @@ function TimelineShotClip({
     dragging,
     dropSide,
     trimDurationSec,
+    pxPerSec,
+    onSegmentToggle,
     onSelect,
     onFocus,
     onDragStart,
@@ -561,6 +833,8 @@ function TimelineShotClip({
     dragging: boolean;
     dropSide: "before" | "after" | null;
     trimDurationSec?: number;
+    pxPerSec: number;
+    onSegmentToggle: (segmentId: string, enabled: boolean) => void;
     onSelect: () => void;
     onFocus?: () => void;
     onDragStart: () => void;
@@ -578,11 +852,11 @@ function TimelineShotClip({
     const videoUrl = thumbnail?.kind === "video" ? thumbnail.contentUrl : undefined;
     const PlaceholderIcon = shot.productKind === "video" || (!shot.productKind && shot.productMissing) ? Film : shot.productKind === "image" ? ImageIcon : Clapperboard;
     const durationSec = trimDurationSec ?? shot.durationSec;
-    const slotWidth = durationSec * TIMELINE_PX_PER_SEC;
+    const slotWidth = durationSec * pxPerSec;
     const width = Math.max(56, slotWidth - 3);
 
     return (
-        <div className="absolute top-0" style={{ left: shot.startSec * TIMELINE_PX_PER_SEC, width: slotWidth, height: VIDEO_LANE_HEIGHT }}>
+        <div className="absolute top-0" style={{ left: shot.startSec * pxPerSec, width: slotWidth, height: VIDEO_LANE_HEIGHT }}>
             <div
                 role="button"
                 tabIndex={0}
@@ -616,7 +890,7 @@ function TimelineShotClip({
                     onDrop();
                 }}
             >
-                <span className="relative block h-9 w-full overflow-hidden">
+                <span className="relative block w-full overflow-hidden" style={{ height: shot.segments.length > 1 ? 24 : 36 }}>
                     {imageUrl ? (
                         <img src={imageUrl} alt="" className="size-full object-cover" draggable={false} />
                     ) : videoUrl ? (
@@ -645,6 +919,13 @@ function TimelineShotClip({
                             {t("storyboard.timeline.disabled")}
                         </span>
                     ) : null}
+                    {shot.speed !== 1 || shot.muted || shot.trackMuted || shot.audioDetached ? (
+                        <span className="absolute bottom-0.5 left-0.5 flex items-center gap-1 rounded bg-black/45 px-1 py-px text-[9px] tabular-nums text-white">
+                            {shot.speed !== 1 ? <span>{shot.speed}×</span> : null}
+                            {shot.muted || shot.trackMuted ? <VolumeX className="size-2.5" /> : null}
+                            {shot.audioDetached ? <AudioLines className="size-2.5" /> : null}
+                        </span>
+                    ) : null}
                 </span>
                 <span className="flex w-full items-center gap-1 px-1.5 py-0.5 text-[11px]" style={{ color: theme.node.text }}>
                     <span className="shrink-0 tabular-nums" style={{ color: theme.node.muted }}>
@@ -655,6 +936,36 @@ function TimelineShotClip({
                         {t("storyboard.timeline.duration", { seconds: formatSeconds(durationSec) })}
                     </span>
                 </span>
+                {shot.segments.length > 1 ? (
+                    <span className="absolute inset-x-0 bottom-0 z-[5] flex" style={{ height: 13, borderTop: `1px solid ${theme.toolbar.border}` }}>
+                        {shot.segments.map((segment) => (
+                            <button
+                                key={segment.id}
+                                type="button"
+                                draggable={false}
+                                className="flex min-w-0 items-center justify-center truncate text-[9px] tabular-nums transition hover:bg-black/10 dark:hover:bg-white/15"
+                                style={{
+                                    width: `${shot.durationSec > 0 ? (segment.durationSec / shot.durationSec) * 100 : 0}%`,
+                                    borderLeft: segment.index > 0 ? `2px solid ${theme.selection.stroke}` : undefined,
+                                    background: segment.enabled ? theme.toolbar.activeBg : theme.node.fill,
+                                    color: segment.enabled ? theme.node.text : theme.node.faint,
+                                    opacity: segment.enabled ? 0.92 : 0.55,
+                                    textDecoration: segment.enabled ? undefined : "line-through",
+                                }}
+                                title={`${t("storyboard.timeline4a.segmentLabel", { index: segment.index + 1 })} · ${t("storyboard.timeline.duration", { seconds: formatSeconds(segment.durationSec) })}${segment.enabled ? "" : ` · ${t("storyboard.timeline4a.segmentDisabled")}`} · ${t("storyboard.timeline4a.segmentToggleHint")}`}
+                                aria-label={`${t("storyboard.timeline4a.segmentLabel", { index: segment.index + 1 })} ${t("storyboard.timeline4a.segmentToggleHint")}`}
+                                aria-pressed={segment.enabled}
+                                onPointerDown={(event) => event.stopPropagation()}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    onSegmentToggle(segment.id, !segment.enabled);
+                                }}
+                            >
+                                {segment.index + 1}
+                            </button>
+                        ))}
+                    </span>
+                ) : null}
                 {onTrimStart ? (
                     <span
                         role="slider"
@@ -672,7 +983,7 @@ function TimelineShotClip({
                     type="button"
                     className="absolute top-0 z-10 flex w-4 translate-x-1/2 items-start justify-center pt-0.5 transition hover:opacity-100"
                     style={{ right: 0, color: theme.node.faint }}
-                    title={shot.transitionAfter === "dissolve" ? t("storyboard.timeline.transitionDissolve") : t("storyboard.timeline.transitionCut")}
+                    title={t(`storyboard.timeline4a.${TRANSITION_META[shot.transitionAfter].nameKey}`)}
                     aria-label={t("storyboard.timeline.transitionLibrary")}
                     onClick={(event) => {
                         event.stopPropagation();
@@ -680,7 +991,10 @@ function TimelineShotClip({
                     }}
                     onPointerDown={(event) => event.stopPropagation()}
                 >
-                    {shot.transitionAfter === "dissolve" ? <Blend className="size-3" /> : <Scissors className="size-3" />}
+                    {(() => {
+                        const Icon = TRANSITION_META[shot.transitionAfter].icon;
+                        return <Icon className="size-3" />;
+                    })()}
                 </button>
             ) : null}
         </div>

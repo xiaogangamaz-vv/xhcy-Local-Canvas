@@ -188,3 +188,43 @@ describe("resolveConnectionPair / normalizeConnection direction parity", () => {
         expect(normalizeConnection("vid", "img", NODES, "source")).toEqual({ fromNodeId: "vid", toNodeId: "img" });
     });
 });
+
+describe("智能剪辑节点连线准入（第四批泳道 E）", () => {
+    const SEQ_NODES = [...NODES, node("seq", CanvasNodeType.Sequence), node("seq2", CanvasNodeType.Sequence), node("dir", CanvasNodeType.Director3d)];
+
+    test("素材节点连入智能剪辑合法（图片/视频/音频/文本/角色图）", () => {
+        for (const from of ["img", "vid", "aud", "txt", "chr"]) {
+            expect(validateConnection(from, "seq", SEQ_NODES, []).ok, from).toBe(true);
+        }
+    });
+
+    test("智能剪辑不作生成输入：作源一律拒绝并带专属 detail 与中文原因", () => {
+        for (const to of ["img", "vid", "aud", "txt", "cfg", "seq2"]) {
+            const validation = validateConnection("seq", to, SEQ_NODES, []);
+            expect(validation.ok, to).toBe(false);
+            if (!validation.ok) {
+                expect(validation.detail).toBe("sequence_source");
+                expect(validation.message).toContain("不作生成输入");
+            }
+        }
+    });
+
+    test("配置/分组/3D 导演台连入智能剪辑被拒（非素材），风格连入仍按风格口径拒绝", () => {
+        for (const from of ["cfg", "dir"]) {
+            const validation = validateConnection(from, "seq", SEQ_NODES, []);
+            expect(validation.ok, from).toBe(false);
+            if (!validation.ok) expect(validation.detail).toBe("sequence_input");
+        }
+        expect(validateConnection("grp", "seq", SEQ_NODES, []).ok).toBe(false);
+        const styleIn = validateConnection("sty", "seq", SEQ_NODES, []);
+        expect(styleIn.ok).toBe(false);
+        if (!styleIn.ok) expect(styleIn.detail).toBe("style_target");
+    });
+
+    test("从智能剪辑 target 端口拖到素材定向为素材连入；source 端口拖出保持原向被拒", () => {
+        expect(resolveConnectionPair("seq", "vid", SEQ_NODES, "target")).toEqual({ fromNodeId: "vid", toNodeId: "seq" });
+        expect(resolveConnectionPair("seq", "vid", SEQ_NODES, "source")).toEqual({ fromNodeId: "seq", toNodeId: "vid" });
+        expect(normalizeConnection("seq", "vid", SEQ_NODES, "target")).toEqual({ fromNodeId: "vid", toNodeId: "seq" });
+        expect(normalizeConnection("seq", "vid", SEQ_NODES, "source")).toBeNull();
+    });
+});

@@ -4,10 +4,14 @@ import { ArrowDown, ArrowUp, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import { exportEdlPackageZip } from "@/lib/canvas/edl-export";
+import { exportFcpxmlPackageZip } from "@/lib/canvas/fcpxml-export";
 import { exportJianyingDraftZip } from "@/lib/canvas/jianying-draft";
-import { buildJianyingProject, type JianyingClip, type JianyingProject, type JianyingSkip, type JianyingSubtitle } from "@/lib/canvas/jianying-project";
+import { buildJianyingProject, buildProjectFromFilmSequence, type ExportReportEntry, type JianyingClip, type JianyingProject, type JianyingSkip, type JianyingSubtitle } from "@/lib/canvas/jianying-project";
 import { exportPremierePackageZip } from "@/lib/canvas/premiere-export";
 import { resolveSequenceFrame } from "@/lib/canvas/sequence-frame";
+import { assembleFilmSequence, type SequenceEdits, type SequenceTextClip, type SequenceTrackState } from "@/lib/canvas/sequence-model";
+import { downloadSubtitleSrt } from "@/lib/canvas/subtitle-export";
 import { downloadShotListHtml } from "@/lib/canvas/shot-list-export";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
@@ -17,10 +21,24 @@ type Props = {
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
     onClose: () => void;
+    /**
+     * 时间线编辑（项目数据 sequence 字段）：传入时按成片序列导出（转场/分割/变速/音量/
+     * 文本片段/缺失报告全带上）；不传时沿用节点顺序导出口径。集成方从项目数据透传。
+     */
+    sequenceEdits?: SequenceEdits;
 };
 
+type ProjectExtras = {
+    textClips?: SequenceTextClip[];
+    trackStates?: Record<string, SequenceTrackState>;
+    missingReport?: JianyingProject["missingReport"];
+    exportReport?: ExportReportEntry[];
+};
+
+type ExportKind = "jianying" | "capcut" | "premiere" | "fcpxml" | "edl" | "srt";
+
 /** 按当前片段顺序重建导出工程：画幅整对跟随主素材（resolveSequenceFrame，与时间线同一口径），主序列总时长为各片段时长之和（纯排序时与原始总时长一致）。字幕只保留还挂在现存片段上的。 */
-function rebuildProject(name: string, clips: JianyingClip[], audioClips: JianyingClip[], subtitles: JianyingSubtitle[]): JianyingProject {
+function rebuildProject(name: string, clips: JianyingClip[], audioClips: JianyingClip[], subtitles: JianyingSubtitle[], extras: ProjectExtras): JianyingProject {
     const keptSubtitles = subtitles.filter((subtitle) => clips.some((clip) => clip.nodeId === subtitle.clipNodeId));
     const frame = resolveSequenceFrame(clips);
     return {
@@ -32,8 +50,12 @@ function rebuildProject(name: string, clips: JianyingClip[], audioClips: Jianyin
         clips,
         audioClips,
         ...(keptSubtitles.length ? { subtitles: keptSubtitles } : {}),
+        ...extras,
     };
 }
+
+/** 行标识：分割段同属一个产物节点，用 segmentId 区分，普通片段用 nodeId。 */
+const rowId = (clip: JianyingClip) => clip.segmentId || clip.nodeId;
 
 function moveItem(setter: Dispatch<SetStateAction<JianyingClip[]>>, index: number, offset: number) {
     setter((current) => {
@@ -45,11 +67,11 @@ function moveItem(setter: Dispatch<SetStateAction<JianyingClip[]>>, index: numbe
     });
 }
 
-function removeItem(setter: Dispatch<SetStateAction<JianyingClip[]>>, nodeId: string) {
-    setter((current) => current.filter((clip) => clip.nodeId !== nodeId));
+function removeItem(setter: Dispatch<SetStateAction<JianyingClip[]>>, id: string) {
+    setter((current) => current.filter((clip) => rowId(clip) !== id));
 }
 
-export function JianyingExportDialog({ open, nodes, connections, onClose }: Props) {
+export function JianyingExportDialog({ open, nodes, connections, onClose, sequenceEdits }: Props) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -61,10 +83,13 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
     const [unalignedSubtitles, setUnalignedSubtitles] = useState(0);
     const [skipped, setSkipped] = useState<JianyingSkip[]>([]);
     const [exporting, setExporting] = useState(false);
+    const [extras, setExtras] = useState<ProjectExtras>({});
+    const [timelineMode, setTimelineMode] = useState(false);
+    const [lastReport, setLastReport] = useState<ExportReportEntry[]>([]);
 
     // 打开时才按当时的画布数据构建一次工程；构建期间画布数据变化不重置用户已调整的顺序。
-    const propsRef = useRef({ nodes, connections });
-    propsRef.current = { nodes, connections };
+    const propsRef = useRef({ nodes, connections, sequenceEdits });
+    propsRef.current = { nodes, connections, sequenceEdits };
     useEffect(() => {
         if (!open) return;
         let cancelled = false;
@@ -75,7 +100,24 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
         setUnalignedSubtitles(0);
         setSkipped([]);
         setExporting(false);
+        setExtras({});
+        setTimelineMode(false);
+        setLastReport([]);
         const fallbackName = t("canvas.jianying.defaultName");
+        // 时间线模式：传入 sequenceEdits 且画布有分镜镜像时按成片序列组装，
+        // 缺失/停用/隐藏清单在导出前就展示（extras.exportReport），不静默剔除。
+        const film = propsRef.current.sequenceEdits !== undefined ? assembleFilmSequence(propsRef.current.nodes, propsRef.current.sequenceEdits) : null;
+        if (film) {
+            const { project, report } = buildProjectFromFilmSequence(film, propsRef.current.nodes, fallbackName);
+            setClips(project.clips);
+            setAudioClips(project.audioClips ?? []);
+            setSubtitles(project.subtitles ?? []);
+            setExtras({ textClips: project.textClips, trackStates: project.trackStates, missingReport: project.missingReport, exportReport: report });
+            setTimelineMode(true);
+            setDraftName(project.clips[0]?.title || project.name || fallbackName);
+            setLoading(false);
+            return;
+        }
         buildJianyingProject(propsRef.current.nodes, propsRef.current.connections, fallbackName)
             .then(({ project, skipped: skippedNodes }) => {
                 if (cancelled) return;
@@ -97,42 +139,49 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
         };
     }, [open, message, t]);
 
-    const setClipDuration = (nodeId: string, seconds: number | null) => {
+    const setClipDuration = (id: string, seconds: number | null) => {
         if (seconds == null || !Number.isFinite(seconds)) return;
-        setClips((current) => current.map((clip) => (clip.nodeId === nodeId ? { ...clip, durationSec: Math.min(60, Math.max(0.5, seconds)) } : clip)));
+        setClips((current) => current.map((clip) => (rowId(clip) === id ? { ...clip, durationSec: Math.min(60, Math.max(0.5, seconds)) } : clip)));
     };
 
-    const handleExport = async () => {
-        if (!clips.length || exporting) return;
+    const handleExport = async (kind: ExportKind) => {
+        if (exporting) return;
         const name = draftName.trim() || t("canvas.jianying.defaultName");
-        setExporting(true);
-        try {
-            const { exported, droppedTitles } = await exportJianyingDraftZip(rebuildProject(name, clips, audioClips, subtitles), name);
-            if (droppedTitles.length) {
-                message.warning(t("canvas.jianying.partialSuccess", { count: exported, titles: droppedTitles.join("、") }));
-            } else {
-                message.success(t("canvas.jianying.success", { count: exported }));
+        const project = rebuildProject(name, clips, audioClips, subtitles, extras);
+        if (kind === "srt") {
+            try {
+                const { cueCount, report } = downloadSubtitleSrt(project, name);
+                setLastReport(report);
+                message.success(t("timeline4d.srtSuccess", { count: cueCount }));
+                if (!report.length) onClose();
+            } catch (error) {
+                message.error(t("canvas.jianying.failed", { error: error instanceof Error ? error.message : String(error) }));
             }
-            onClose();
-        } catch (error) {
-            message.error(t("canvas.jianying.failed", { error: error instanceof Error ? error.message : String(error) }));
-        } finally {
-            setExporting(false);
+            return;
         }
-    };
-
-    const handleExportPremiere = async () => {
-        if (!clips.length || exporting) return;
-        const name = draftName.trim() || t("canvas.jianying.defaultName");
+        if (!clips.length) return;
         setExporting(true);
         try {
-            const { exported, droppedTitles } = await exportPremierePackageZip(rebuildProject(name, clips, audioClips, subtitles), name);
-            if (droppedTitles.length) {
-                message.warning(t("canvas.jianying.premierePartialSuccess", { count: exported, titles: droppedTitles.join("、") }));
+            const result =
+                kind === "jianying"
+                    ? await exportJianyingDraftZip(project, name)
+                    : kind === "capcut"
+                      ? await exportJianyingDraftZip(project, name, "capcut")
+                      : kind === "premiere"
+                        ? await exportPremierePackageZip(project, name)
+                        : kind === "fcpxml"
+                          ? await exportFcpxmlPackageZip(project, name)
+                          : await exportEdlPackageZip(project, name);
+            setLastReport(result.report);
+            if (result.droppedTitles.length) {
+                message.warning(t("canvas.jianying.partialSuccess", { count: result.exported, titles: result.droppedTitles.join("、") }));
+            } else if (result.report.length) {
+                message.warning(t("timeline4d.reportKeptOpen"));
             } else {
-                message.success(t("canvas.jianying.premiereSuccess", { count: exported }));
+                message.success(t("timeline4d.success", { count: result.exported }));
             }
-            onClose();
+            // 有降级/跳过报告时保持弹窗打开让用户逐条核对，干净导出才自动关闭。
+            if (!result.report.length) onClose();
         } catch (error) {
             message.error(t("canvas.jianying.failed", { error: error instanceof Error ? error.message : String(error) }));
         } finally {
@@ -153,11 +202,10 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
         message.success(t("canvas.jianying.shotListSuccess", { count: result.shotCount }));
     };
 
-    const kindLabel = (clip: JianyingClip) =>
-        clip.kind === "photo" ? t("canvas.jianying.kindImage") : clip.kind === "audio" ? t("canvas.jianying.kindAudio") : t("canvas.jianying.kindVideo");
+    const kindLabel = (clip: JianyingClip) => (clip.kind === "photo" ? t("canvas.jianying.kindImage") : clip.kind === "audio" ? t("canvas.jianying.kindAudio") : t("canvas.jianying.kindVideo"));
 
     const renderRow = (clip: JianyingClip, index: number, list: JianyingClip[], setter: Dispatch<SetStateAction<JianyingClip[]>>) => (
-        <div key={clip.nodeId} className="flex items-center gap-2 px-3 py-2" style={index > 0 ? { borderTop: `1px solid ${theme.node.stroke}` } : undefined}>
+        <div key={rowId(clip)} className="flex items-center gap-2 px-3 py-2" style={index > 0 ? { borderTop: `1px solid ${theme.node.stroke}` } : undefined}>
             <span className="w-6 shrink-0 text-xs font-medium" style={{ color: theme.node.faint }}>
                 {index + 1}
             </span>
@@ -169,16 +217,7 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
             </span>
             {clip.kind === "photo" ? (
                 <span className="flex shrink-0 items-center gap-1" title={t("canvas.jianying.imageDuration")}>
-                    <InputNumber
-                        size="small"
-                        style={{ width: 72 }}
-                        min={0.5}
-                        max={60}
-                        step={0.5}
-                        value={clip.durationSec}
-                        onChange={(value) => setClipDuration(clip.nodeId, value)}
-                        aria-label={t("canvas.jianying.imageDuration")}
-                    />
+                    <InputNumber size="small" style={{ width: 72 }} min={0.5} max={60} step={0.5} value={clip.durationSec} onChange={(value) => setClipDuration(rowId(clip), value)} aria-label={t("canvas.jianying.imageDuration")} />
                     <span className="text-xs" style={{ color: theme.node.muted }}>
                         {t("canvas.jianying.secondsUnit")}
                     </span>
@@ -216,7 +255,7 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
                 </button>
                 <button
                     type="button"
-                    onClick={() => removeItem(setter, clip.nodeId)}
+                    onClick={() => removeItem(setter, rowId(clip))}
                     className="grid size-6 place-items-center rounded transition hover:bg-black/5 dark:hover:bg-white/10"
                     title={t("canvas.jianying.remove")}
                     aria-label={t("canvas.jianying.remove")}
@@ -255,15 +294,6 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
                 <Button key="cancel" onClick={onClose}>
                     {t("common.cancel")}
                 </Button>,
-                <Button key="shotList" disabled={loading} onClick={handleExportShotList}>
-                    {t("canvas.jianying.exportShotList")}
-                </Button>,
-                <Button key="premiere" loading={exporting} disabled={loading || !clips.length} onClick={() => void handleExportPremiere()}>
-                    {t("canvas.jianying.exportPremiere")}
-                </Button>,
-                <Button key="export" type="primary" loading={exporting} disabled={loading || !clips.length} onClick={() => void handleExport()}>
-                    {t("canvas.jianying.export")}
-                </Button>,
             ]}
         >
             <div className="space-y-4" style={{ color: theme.node.text }}>
@@ -294,9 +324,7 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
                                 {t("canvas.jianying.noClips")}
                             </div>
                         )}
-                        {audioClips.length
-                            ? renderSection(t("canvas.jianying.audioTitle", { count: audioClips.length }), t("canvas.jianying.audioHint"), audioClips, setAudioClips)
-                            : null}
+                        {audioClips.length ? renderSection(t("canvas.jianying.audioTitle", { count: audioClips.length }), t("canvas.jianying.audioHint"), audioClips, setAudioClips) : null}
                         {unalignedSubtitles > 0 ? (
                             <div className="text-xs" style={{ color: theme.node.faint }}>
                                 {t("canvas.jianying.unalignedSubtitles", { count: unalignedSubtitles })}
@@ -304,6 +332,83 @@ export function JianyingExportDialog({ open, nodes, connections, onClose }: Prop
                         ) : null}
                     </>
                 )}
+
+                {timelineMode ? (
+                    <div className="text-xs" style={{ color: theme.node.faint }}>
+                        {t("timeline4d.timelineMode")}
+                    </div>
+                ) : null}
+
+                {!loading && extras.exportReport?.length ? (
+                    <div>
+                        <div className="mb-1.5 text-xs font-medium" style={{ color: theme.node.muted }}>
+                            {t("timeline4d.preReportTitle")}
+                        </div>
+                        <div className="space-y-1">
+                            {extras.exportReport.map((entry, index) => (
+                                <div key={`${entry.code}-${index}`} className="text-xs" style={{ color: theme.node.faint }}>
+                                    {entry.message}
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                ) : null}
+
+                <div>
+                    <div className="mb-1.5 text-xs font-medium" style={{ color: theme.node.muted }}>
+                        {t("timeline4d.formatTitle")}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                        {(
+                            [
+                                ["jianying", t("timeline4d.exportJianying")],
+                                ["capcut", t("timeline4d.exportCapcut")],
+                                ["premiere", t("timeline4d.exportPremiere")],
+                                ["fcpxml", t("timeline4d.exportFcpxml")],
+                                ["edl", t("timeline4d.exportEdl")],
+                                ["srt", t("timeline4d.exportSrt")],
+                            ] as [ExportKind, string][]
+                        ).map(([kind, label]) => (
+                            <button
+                                key={kind}
+                                type="button"
+                                disabled={loading || exporting || (kind !== "srt" && !clips.length)}
+                                onClick={() => void handleExport(kind)}
+                                className="rounded-md border px-2.5 py-1.5 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                                style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                            >
+                                {label}
+                            </button>
+                        ))}
+                        <button
+                            type="button"
+                            disabled={loading}
+                            onClick={handleExportShotList}
+                            className="rounded-md border px-2.5 py-1.5 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                            style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                        >
+                            {t("canvas.jianying.exportShotList")}
+                        </button>
+                    </div>
+                    <div className="mt-1.5 text-xs" style={{ color: theme.node.faint }}>
+                        {t("timeline4d.capcutNote")}
+                    </div>
+                </div>
+
+                {lastReport.length ? (
+                    <div>
+                        <div className="mb-1.5 text-xs font-medium" style={{ color: theme.node.muted }}>
+                            {t("timeline4d.reportTitle")}
+                        </div>
+                        <div className="max-h-40 space-y-1 overflow-y-auto">
+                            {lastReport.map((entry, index) => (
+                                <div key={`${entry.code}-${index}`} className="text-xs" style={{ color: theme.node.faint }}>
+                                    {entry.message}
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                ) : null}
 
                 {!loading && skipped.length ? (
                     <div>

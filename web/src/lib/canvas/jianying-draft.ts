@@ -1,8 +1,7 @@
 import { saveAs } from "file-saver";
 
 import { createZip } from "@/lib/zip";
-import { getMediaBlob } from "@/services/file-storage";
-import { layoutSequence, type JianyingClip, type JianyingProject } from "./jianying-project";
+import { collectExportMedia, layoutSequence, safeExportFileName, transitionDegradeReport, type ExportReportEntry, type JianyingClip, type JianyingProject } from "./jianying-project";
 import { resolveSequenceFrame } from "./sequence-frame";
 
 /**
@@ -101,7 +100,23 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
     const videos: object[] = [];
     const audios: object[] = [];
     const speeds: object[] = [];
+    const audioFades: object[] = [];
     const segments: object[] = [];
+    // 片段编辑映射：变速进 speed 素材与 segment.speed，音量/静音进 segment.volume，
+    // 源范围进 source_timerange（分割段逐段成 clip），淡入淡出进 audio_fades 素材
+    // （字段组织参照公开草稿格式的 audio_fade 结构推断，未真机验，报告里明示）。
+    const editRefs = (clip: JianyingClip) => {
+        const speed = { id: guid(), type: "speed", mode: 0, speed: clip.speed ?? 1, curve_speed: null };
+        speeds.push(speed);
+        const refs = [speed.id];
+        if (clip.fadeInSec || clip.fadeOutSec) {
+            const fade = { id: guid(), type: "audio_fade", fade_in_duration: us(clip.fadeInSec ?? 0), fade_out_duration: us(clip.fadeOutSec ?? 0) };
+            audioFades.push(fade);
+            refs.push(fade.id);
+        }
+        return refs;
+    };
+    const sourceRange = (clip: JianyingClip) => range(clip.sourceStartSec ?? 0, clip.sourceDurationSec ?? clip.durationSec * (clip.speed ?? 1));
     layout.main.forEach((segment, index) => {
         const clip = segment.clip;
         const materialId = guid();
@@ -111,7 +126,7 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
             type: clip.kind === "photo" ? "photo" : "video",
             path: resourcePaths[index],
             material_name: clip.title,
-            duration: us(clip.durationSec),
+            duration: us((clip.sourceStartSec ?? 0) + (clip.sourceDurationSec ?? clip.durationSec * (clip.speed ?? 1))),
             width: clip.width,
             height: clip.height,
             category_name: "local",
@@ -122,15 +137,13 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
             local_material_id: "",
             media_path: "",
         });
-        const speed = { id: guid(), type: "speed", mode: 0, speed: 1, curve_speed: null };
-        speeds.push(speed);
         segments.push({
             ...segmentBase(guid(), materialId, range(segment.startSec, segment.durationSec), 0),
-            source_timerange: range(0, clip.durationSec),
-            speed: 1,
-            volume: 1,
-            last_nonzero_volume: 1,
-            extra_material_refs: [speed.id],
+            source_timerange: sourceRange(clip),
+            speed: clip.speed ?? 1,
+            volume: clip.muted ? 0 : (clip.volume ?? 1),
+            last_nonzero_volume: clip.volume || 1,
+            extra_material_refs: editRefs(clip),
             is_tone_modify: false,
             clip: identityClip(),
             uniform_scale: { on: true, value: 1 },
@@ -149,22 +162,20 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
             type: "extract_music",
             path: resourcePaths[project.clips.length + index],
             name: clip.title,
-            duration: us(clip.durationSec),
+            duration: us((clip.sourceStartSec ?? 0) + (clip.sourceDurationSec ?? clip.durationSec * (clip.speed ?? 1))),
             category_name: "local",
             check_flag: 1,
             local_material_id: materialId,
             music_id: materialId,
             wave_points: [],
         });
-        const speed = { id: guid(), type: "speed", mode: 0, speed: 1, curve_speed: null };
-        speeds.push(speed);
         audioSegments.push({
             ...segmentBase(guid(), materialId, range(segment.startSec, segment.durationSec), 0),
-            source_timerange: range(0, clip.durationSec),
-            speed: 1,
-            volume: 1,
-            last_nonzero_volume: 1,
-            extra_material_refs: [speed.id],
+            source_timerange: sourceRange(clip),
+            speed: clip.speed ?? 1,
+            volume: clip.muted ? 0 : (clip.volume ?? 1),
+            last_nonzero_volume: clip.volume || 1,
+            extra_material_refs: editRefs(clip),
             is_tone_modify: false,
             clip: null,
             uniform_scale: null,
@@ -177,23 +188,36 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
     // 结构参照 ComfyReel jianying.ts 的文本轨：text 素材 + type "text" 轨道，片段无 source_timerange、无 hdr_settings。
     const texts: object[] = [];
     const textSegments: object[] = [];
-    const subtitleByClip = new Map((project.subtitles ?? []).map((subtitle) => [subtitle.clipNodeId, subtitle.text]));
-    for (const segment of layout.main) {
-        const text = subtitleByClip.get(segment.clip.nodeId);
-        if (!text) continue;
+    const pushTextSegment = (text: string, startSec: number, durationSec: number, transformY: number) => {
         const material = textMaterial(text);
         texts.push(material);
         textSegments.push({
-            ...segmentBase(guid(), material.id, range(segment.startSec, segment.durationSec), TEXT_TRACK_RENDER_INDEX),
+            ...segmentBase(guid(), material.id, range(startSec, durationSec), TEXT_TRACK_RENDER_INDEX),
             source_timerange: null,
             speed: 1,
             volume: 1,
             last_nonzero_volume: 1,
             extra_material_refs: [],
             is_tone_modify: false,
-            clip: { ...identityClip(), transform: { x: 0, y: SUBTITLE_TRANSFORM_Y } },
+            clip: { ...identityClip(), transform: { x: 0, y: transformY } },
             uniform_scale: { on: true, value: 1 },
         });
+    };
+    // 台词：显式时间（时间线组装）优先；否则按对齐片段范围，且同一产物多段时只落一次不重复。
+    const firstSegmentByNode = new Map<string, (typeof layout.main)[number]>();
+    for (const segment of layout.main) if (!firstSegmentByNode.has(segment.clip.nodeId)) firstSegmentByNode.set(segment.clip.nodeId, segment);
+    for (const subtitle of project.subtitles ?? []) {
+        if (typeof subtitle.startSec === "number" && typeof subtitle.durationSec === "number") {
+            pushTextSegment(subtitle.text, subtitle.startSec, subtitle.durationSec, SUBTITLE_TRANSFORM_Y);
+            continue;
+        }
+        const segment = firstSegmentByNode.get(subtitle.clipNodeId);
+        if (segment) pushTextSegment(subtitle.text, segment.startSec, segment.durationSec, SUBTITLE_TRANSFORM_Y);
+    }
+    // 文本系统片段：全部落文本轨（subtitle 类贴底、其余居中）；预设/字体/动画/变换
+    // 无把握的结构口径不编造，逐条进导出报告（见 buildJianyingDraftPackage）。
+    for (const clip of project.textClips ?? []) {
+        pushTextSegment(clip.text, clip.startSec, clip.durationSec, clip.kind === "subtitle" ? SUBTITLE_TRANSFORM_Y : 0);
     }
 
     const tracks: object[] = [{ id: guid(), type: "video", attribute: 0, flag: 0, is_default_name: true, name: "", segments }];
@@ -234,7 +258,7 @@ function buildDraftContent(project: JianyingProject, resourcePaths: string[]) {
             transitions: [],
             material_animations: [],
             sound_channel_mappings: [],
-            audio_fades: [],
+            audio_fades: audioFades,
             effects: [],
             video_effects: [],
             beats: [],
@@ -284,7 +308,7 @@ function buildDraftMeta(project: JianyingProject, resourcePaths: string[], draft
     ];
     return {
         draft_id: guid(),
-        draft_name: safeFileName(project.name),
+        draft_name: safeExportFileName(project.name),
         draft_fold_path: "",
         draft_root_path: "",
         draft_removable_storage_device: "",
@@ -312,16 +336,56 @@ const README_LINES = [
     "",
     "- 草稿里素材用的是相对路径（Resources/…），必须整包解压、整包搬运；只拷 draft_content.json 一个文件，素材会全部丢失。",
     "- 如果打开后素材标红（未找到），点标红的素材，按路径重新链接到本文件夹 Resources/ 里对应的文件即可。",
-    "- 转场不会带进剪映草稿，请在剪映里添加；音频节点会作为独立音频轨带入，从头依次排布。",
-    "- 与镜头对齐的文本节点会作为字幕轨带入（连线优先、顺序兜底）；没对齐上的文本不会带入。字幕轨为推断格式、未经真机验证，若显示异常可在剪映里删掉该轨，不影响其它轨道。",
+    "- 转场不会带进剪映草稿（草稿转场结构未经真机验证，不编造），请在剪映里添加；分割段、变速、音量、静音、分离音轨会带入，淡入淡出为推断结构、打开后请核对。",
+    "- 台词与文本片段会作为文本轨带入；字幕轨为推断格式、未经真机验证，若显示异常可在剪映里删掉该轨，不影响其它轨道。",
     "- 草稿格式锚定剪映专业版 5.9 的明文格式，新版剪映打开时会自动迁移；若无法打开，请升级剪映后重试。",
     "",
 ];
 
+const CAPCUT_README_LINES = [
+    "# CapCut 草稿包使用说明（按剪映草稿格式导出，未在 CapCut 实测）",
+    "",
+    "本压缩包由星火画布按剪映草稿格式导出（draft_content.json、draft_meta_info.json + Resources/ 素材）。",
+    "CapCut 桌面版草稿与剪映同构的部分复用了同一结构，但差异未经实测，不保证 CapCut 能直接打开。",
+    "",
+    "## 尝试导入方法",
+    "",
+    "1. 把整个压缩包解压成一个文件夹。",
+    "2. 把这个文件夹放进 CapCut 桌面版的草稿目录，重启 CapCut 或刷新草稿列表后打开。",
+    "3. 若 CapCut 无法打开或素材标红，请改用剪映打开本包，或在 CapCut 里新建工程后导入 Resources/ 素材手动重排。",
+    "",
+    "## 注意事项",
+    "",
+    "- 素材用相对路径（Resources/…），必须整包解压、整包搬运。",
+    "- 转场不会带入；分割段、变速、音量、静音、分离音轨、文本轨按剪映口径带入，淡入淡出与字幕轨为推断结构。",
+    "",
+];
+
+export type JianyingDraftTarget = "jianying" | "capcut";
+
+/** 剪映/CapCut 写出报告：转场降级、淡化推断、文本样式未带、CapCut 未实测，逐条显形。 */
+export function jianyingDraftReport(project: JianyingProject, target: JianyingDraftTarget): ExportReportEntry[] {
+    const report: ExportReportEntry[] = [...transitionDegradeReport(project.clips, "jianying", target === "capcut" ? "CapCut 草稿" : "剪映草稿")];
+    for (const clip of [...project.clips, ...(project.audioClips ?? [])]) {
+        if (clip.fadeInSec || clip.fadeOutSec) {
+            report.push({ code: "fade-inferred", message: `「${clip.title}」淡入 ${clip.fadeInSec ?? 0} 秒 / 淡出 ${clip.fadeOutSec ?? 0} 秒以推断的 audio_fade 结构写入，未真机验证，打开后请核对` });
+        }
+        if (clip.muted) report.push({ code: "clip-muted", message: `「${clip.title}」已静音，草稿中音量写 0` });
+    }
+    for (const clip of project.textClips ?? []) {
+        report.push({ code: "text-clip-style-not-carried", message: `文本片段「${clip.text.slice(0, 20)}」（${clip.kind}）已落文本轨，预设/字体/动画/变换未带入（无把握的结构口径）` });
+    }
+    if (target === "capcut") {
+        report.push({ code: "capcut-unverified", message: "CapCut 按剪映草稿格式导出、未在 CapCut 实测，不保证 CapCut 桌面版能直接打开；打不开时请用剪映打开或手动导入素材" });
+    }
+    return report;
+}
+
 /**
- * 纯函数：由工程 + 与 [...clips, ...audioClips] 一一对应的资源相对路径，产出草稿包的四个文本文件。
+ * 纯函数：由工程 + 与 [...clips, ...audioClips] 一一对应的资源相对路径，
+ * 产出草稿包的四个文本文件与导出报告。target=capcut 时结构与剪映同构、README 与报告明示未实测。
  */
-export function buildJianyingDraftFiles(project: JianyingProject, resourcePaths: string[]): { name: string; content: string }[] {
+export function buildJianyingDraftPackage(project: JianyingProject, resourcePaths: string[], target: JianyingDraftTarget = "jianying"): { files: { name: string; content: string }[]; report: ExportReportEntry[] } {
     const draft = buildDraftContent(project, resourcePaths);
     const meta = buildDraftMeta(project, resourcePaths, draft.duration);
     const allClips = [...project.clips, ...(project.audioClips ?? [])];
@@ -329,107 +393,35 @@ export function buildJianyingDraftFiles(project: JianyingProject, resourcePaths:
         generatedBy: "xhcy-canvas",
         assets: allClips.map((clip, index) => ({ index, type: clip.kind ?? "video", name: clip.title, nodeId: clip.nodeId, packedPath: resourcePaths[index] })),
     };
-    return [
-        { name: "draft_content.json", content: JSON.stringify(draft) },
-        { name: "draft_meta_info.json", content: JSON.stringify(meta) },
-        { name: "asset_manifest.json", content: JSON.stringify(manifest, null, 2) },
-        { name: "README.md", content: README_LINES.join("\n") },
-    ];
+    return {
+        files: [
+            { name: "draft_content.json", content: JSON.stringify(draft) },
+            { name: "draft_meta_info.json", content: JSON.stringify(meta) },
+            { name: "asset_manifest.json", content: JSON.stringify(manifest, null, 2) },
+            { name: "README.md", content: (target === "capcut" ? CAPCUT_README_LINES : README_LINES).join("\n") },
+        ],
+        report: jianyingDraftReport(project, target),
+    };
 }
 
-function safeFileName(value: string) {
-    return value.replace(/[\\/:*?"<>|]/g, "_").trim();
-}
-
-function safeResourceTitle(title: string) {
-    return safeFileName(title).replace(/\s+/g, "_").slice(0, 40) || "clip";
-}
-
-/** FNV-1a 32 位哈希（与 ComfyReel pack() 的素材命名同款思路），取十六进制前 6 位做短指纹。 */
-function fnv1a(value: string) {
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < value.length; i += 1) {
-        hash ^= value.charCodeAt(i);
-        hash = Math.imul(hash, 0x01000193);
-    }
-    return (hash >>> 0).toString(16).padStart(8, "0");
-}
-
-function videoExtension(mimeType: string) {
-    if (mimeType.includes("webm")) return "webm";
-    if (mimeType.includes("quicktime")) return "mov";
-    return "mp4";
-}
-
-function audioExtension(mimeType: string) {
-    if (mimeType.includes("wav")) return "wav";
-    if (mimeType.includes("mp4") || mimeType.includes("m4a")) return "m4a";
-    if (mimeType.includes("ogg")) return "ogg";
-    return "mp3";
-}
-
-function imageExtension(mimeType: string) {
-    if (mimeType.includes("jpeg")) return "jpg";
-    if (mimeType.includes("webp")) return "webp";
-    if (mimeType.includes("gif")) return "gif";
-    return "png";
-}
-
-function resourceExtension(clip: JianyingClip, mimeType: string) {
-    if (clip.kind === "audio") return audioExtension(mimeType);
-    if (clip.kind === "photo") return imageExtension(mimeType);
-    return videoExtension(mimeType);
+/** 兼容既有调用：只取文件列表。 */
+export function buildJianyingDraftFiles(project: JianyingProject, resourcePaths: string[]): { name: string; content: string }[] {
+    return buildJianyingDraftPackage(project, resourcePaths).files;
 }
 
 /**
- * 取齐素材字节并打包下载。取不到字节的片段会被剔除（记入 droppedTitles），
- * 剩余片段按新顺序重建工程与资源序号后再写草稿，保证时间轴与素材一一对应。
- * 全部主序列片段失败时抛错，不产出空包。
+ * 取齐素材字节并打包下载（素材收集走 collectExportMedia 统一口径）。
+ * 取不到字节的片段剔除并逐条进报告；全部主序列片段失败时抛错，不产出空包。
  */
-export async function exportJianyingDraftZip(project: JianyingProject, fileName: string): Promise<{ exported: number; droppedTitles: string[] }> {
-    if (!project.clips.length) throw new Error("没有可导出的片段");
-    const keptMain: { clip: JianyingClip; blob: Blob }[] = [];
-    const keptAudio: { clip: JianyingClip; blob: Blob }[] = [];
-    const droppedTitles: string[] = [];
-    const collect = async (clips: JianyingClip[], kept: { clip: JianyingClip; blob: Blob }[]) => {
-        for (const clip of clips) {
-            let blob: Blob | null = null;
-            if (clip.storageKey) {
-                try {
-                    blob = await getMediaBlob(clip.storageKey);
-                } catch {
-                    blob = null;
-                }
-            }
-            if (blob) kept.push({ clip, blob });
-            else droppedTitles.push(clip.title);
-        }
-    };
-    await collect(project.clips, keptMain);
-    await collect(project.audioClips ?? [], keptAudio);
-    if (!keptMain.length) {
-        throw new Error(`全部主序列片段的素材都读取失败，无法导出：${droppedTitles.join("、")}`);
-    }
-
-    const keptClips = keptMain.map((item) => item.clip);
-    const keptAudioClips = keptAudio.map((item) => item.clip);
-    const frame = resolveSequenceFrame(keptClips);
-    const rebuilt: JianyingProject = {
-        ...project,
-        clips: keptClips,
-        audioClips: keptAudioClips,
-        width: frame.width,
-        height: frame.height,
-        durationSec: keptClips.reduce((sum, clip) => sum + clip.durationSec, 0),
-    };
-    const keptAll = [...keptMain, ...keptAudio];
-    const resourcePaths = keptAll.map(
-        (item, index) => `Resources/${String(index + 1).padStart(2, "0")}-${safeResourceTitle(item.clip.title)}-${fnv1a(item.clip.storageKey).slice(0, 6)}.${resourceExtension(item.clip, item.blob.type)}`,
-    );
-    const draftFiles = buildJianyingDraftFiles(rebuilt, resourcePaths).map((file) => ({ name: file.name, data: file.content }));
-    const resourceFiles = keptAll.map((item, index) => ({ name: resourcePaths[index], data: item.blob }));
-    const zip = await createZip([...draftFiles, ...resourceFiles]);
-    const downloadName = safeFileName(fileName) || "jianying-draft";
+export async function exportJianyingDraftZip(project: JianyingProject, fileName: string, target: JianyingDraftTarget = "jianying"): Promise<{ exported: number; droppedTitles: string[]; report: ExportReportEntry[] }> {
+    const collected = await collectExportMedia(project);
+    const { files, report } = buildJianyingDraftPackage(collected.project, collected.resourcePaths, target);
+    const zip = await createZip([...files.map((file) => ({ name: file.name, data: file.content })), ...collected.resourceFiles]);
+    const downloadName = safeExportFileName(fileName) || (target === "capcut" ? "capcut-draft" : "jianying-draft");
     saveAs(zip, downloadName.endsWith(".zip") ? downloadName : `${downloadName}.zip`);
-    return { exported: keptAll.length, droppedTitles };
+    return {
+        exported: collected.exported,
+        droppedTitles: collected.droppedTitles,
+        report: [...(project.exportReport ?? []), ...collected.report, ...report],
+    };
 }

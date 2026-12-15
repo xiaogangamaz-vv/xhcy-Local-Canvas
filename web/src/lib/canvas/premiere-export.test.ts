@@ -160,11 +160,7 @@ describe("buildPremierePackageFiles", () => {
             { index: 1, type: "video", name: "镜二", nodeId: "n2", packedPath: resourcePaths[1] },
             { index: 2, type: "audio", name: "旁白", nodeId: "a1", packedPath: resourcePaths[2] },
         ]);
-        expect(buildPremierePackageFiles({ ...project, subtitles: undefined }, resourcePaths).files.map((file) => file.name)).toEqual([
-            "测试工程-premiere.xml",
-            "asset_manifest.json",
-            "README.md",
-        ]);
+        expect(buildPremierePackageFiles({ ...project, subtitles: undefined }, resourcePaths).files.map((file) => file.name)).toEqual(["测试工程-premiere.xml", "asset_manifest.json", "README.md"]);
     });
 
     test("sequence frame follows the main kept clip, not a max-width/max-height mix or stale project size", () => {
@@ -188,5 +184,53 @@ describe("buildPremierePackageFiles", () => {
         expect(dropped.missingTitles).toEqual(["竖屏镜"]);
         expect(block(dropped.xml, "format", 0)).toContain("<width>1280</width>");
         expect(block(dropped.xml, "format", 0)).toContain("<height>720</height>");
+    });
+});
+
+describe("timeline mapping in Premiere export", () => {
+    const timeline: JianyingProject = {
+        name: "时间线",
+        fps: 30,
+        width: 1920,
+        height: 1080,
+        durationSec: 7,
+        clips: [
+            { nodeId: "n1", title: "镜一", storageKey: "video:a", durationSec: 2, width: 1920, height: 1080, sourceStartSec: 4, sourceDurationSec: 4, speed: 2, volume: 0.5, fadeInSec: 0.5, transitionAfter: "pixel-dissolve" },
+            { nodeId: "n2", title: "镜二", storageKey: "video:b", durationSec: 5, width: 1920, height: 1080, muted: true },
+        ],
+        audioClips: [{ nodeId: "a1", title: "静音旁白", storageKey: "audio:c", durationSec: 5, width: 0, height: 0, kind: "audio", muted: true }],
+        textClips: [
+            { id: "t1", kind: "subtitle", text: "文本字幕", startSec: 1, durationSec: 2 },
+            { id: "t2", kind: "title", text: "片头", startSec: 0, durationSec: 2 },
+        ],
+    };
+    const paths = ["Resources/01-a.mp4", "Resources/02-b.mp4", "Resources/03-c.mp3"];
+
+    test("source in/out express segment and speed; pixel dissolve transitionitem lands between clips", () => {
+        const { xml, report } = buildPremiereXml(timeline, paths);
+        const first = block(xml, "clipitem", 0);
+        expect(first).toContain("<in>120</in>");
+        expect(first).toContain("<out>240</out>");
+        expect(first).toContain("<end>60</end>");
+        expect(xml).toContain("<transitionitem>");
+        expect(xml).toContain("<effectid>Pixel Dissolve</effectid>");
+        expect(report.some((entry) => entry.code === "speed-implied")).toBe(true);
+        expect(report.some((entry) => entry.code === "fade-inferred")).toBe(true);
+    });
+
+    test("volume/fade become Audio Levels filter; muted clips skip audio with report", () => {
+        const { xml, report } = buildPremiereXml(timeline, paths);
+        expect(xml).toContain("<effectid>audiolevels</effectid>");
+        expect(xml).toContain("<value>0.5</value>");
+        expect(xml).not.toContain("静音旁白");
+        expect(report.filter((entry) => entry.code === "clip-muted").length).toBe(2);
+        expect(report.some((entry) => entry.code === "text-clip-not-carried" && entry.message.includes("片头"))).toBe(true);
+    });
+
+    test("subtitle text clips join the package SRT", () => {
+        const { files } = buildPremierePackageFiles(timeline, paths);
+        const srt = files.find((file) => file.name.endsWith(".srt"));
+        expect(srt?.content).toContain("文本字幕");
+        expect(srt?.content).not.toContain("片头");
     });
 });

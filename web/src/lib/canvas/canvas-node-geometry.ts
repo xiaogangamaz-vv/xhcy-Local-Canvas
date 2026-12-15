@@ -142,7 +142,7 @@ export function getConnectionTargetAnchor(node: CanvasNodeData, current: Connect
 export type ConnectionRejectReason = "node_not_found" | "self_loop" | "target_group" | "config_to_config" | "duplicate" | "kind_not_accepted" | "cycle";
 
 /** 专属拒绝情形（界面 toast 按此选专属文案，不被 reason 的通用文案吞掉）：风格目标不消费/风格不接受输入/视频连入写作。 */
-export type ConnectionRejectDetail = "style_target" | "style_input" | "video_writing";
+export type ConnectionRejectDetail = "style_target" | "style_input" | "video_writing" | "sequence_source" | "sequence_input";
 
 export type ConnectionValidation = { ok: true; fromNodeId: string; toNodeId: string } | { ok: false; reason: ConnectionRejectReason; message: string; detail?: ConnectionRejectDetail };
 
@@ -172,6 +172,7 @@ function connectionSourceKind(node: CanvasNodeData): ConnectionResourceKind | nu
             return "image"; // builtin-nodes 的 builtinResource：角色节点以锁定图作为 image 资源提供
         case CanvasNodeType.Group:
         case CanvasNodeType.Config:
+        case CanvasNodeType.Sequence:
         case CanvasNodeType.Style:
             // 风格节点不产出资源 kind：它以导演勾选/配色/调色在生成定稿时拼后缀（canvas-node-generation），
             // 目标限定走 validateConnection 的风格专属规则，不借 kind 通道。
@@ -198,6 +199,9 @@ const TARGET_ACCEPTED_KINDS: Partial<Record<CanvasNodeType, ReadonlySet<Connecti
     [CanvasNodeType.Character]: new Set<ConnectionResourceKind>(),
     // 风格节点只输出、不接受任何连线输入（validateConnection 另有明示拒绝，这里登记空集保持口径完整）。
     [CanvasNodeType.Style]: new Set<ConnectionResourceKind>(),
+    // 智能剪辑节点接受素材连入（图片/视频/音频/文本按素材同步口径登记），但不作生成输入：
+    // 它不产出资源 kind，sequence 作源在 validateConnection 明示拒绝。
+    [CanvasNodeType.Sequence]: new Set<ConnectionResourceKind>(["image", "video", "audio", "text"]),
 };
 
 /** 风格节点可连的目标：任意生成节点（配置/图片/视频/音频/文本）；角色/分组/风格本身不消费风格。插件类型消费口径未知，不拦。 */
@@ -211,6 +215,7 @@ const CONNECTION_TARGET_LABEL: Partial<Record<CanvasNodeType, string>> = {
     [CanvasNodeType.Text]: "文本节点",
     [CanvasNodeType.Character]: "角色节点",
     [CanvasNodeType.Style]: "风格节点",
+    [CanvasNodeType.Sequence]: "智能剪辑节点",
 };
 
 // 沿连线方向从 start 出发能否到达 target（成环判定与重连排除都走这里）。
@@ -253,6 +258,12 @@ export function validateConnection(fromNodeId: string, toNodeId: string, nodes: 
     if (to.type === CanvasNodeType.Group) return { ok: false, reason: "target_group", message: "分组节点不能作为连线目标" };
     if (from.type === CanvasNodeType.Config && to.type === CanvasNodeType.Config) return { ok: false, reason: "config_to_config", message: "配置节点之间不能直接相连" };
     if (to.type === CanvasNodeType.Style) return { ok: false, reason: "kind_not_accepted", detail: "style_input", message: "风格节点只输出风格，不接受连线输入；请把风格节点连到生成节点上" };
+    if (from.type === CanvasNodeType.Sequence) {
+        return { ok: false, reason: "kind_not_accepted", detail: "sequence_source", message: "智能剪辑节点不作生成输入：成片序列不能连到生成节点当参考；导出落点请在全屏编辑器里指定" };
+    }
+    if (to.type === CanvasNodeType.Sequence && (from.type === CanvasNodeType.Config || from.type === CanvasNodeType.Group || from.type === CanvasNodeType.Director3d)) {
+        return { ok: false, reason: "kind_not_accepted", detail: "sequence_input", message: "智能剪辑节点只接受素材节点连入（图片/视频/音频/文本），配置/分组/3D 导演台不是素材" };
+    }
     if (from.type === CanvasNodeType.Style && (Object.values(CanvasNodeType) as string[]).includes(to.type) && !STYLE_TARGET_TYPES.has(to.type)) {
         return { ok: false, reason: "kind_not_accepted", detail: "style_target", message: "风格只能连到生成节点（配置/图片/视频/音频/文本），目标节点不消费风格" };
     }
@@ -293,6 +304,8 @@ export function resolveConnectionPair(firstNodeId: string, secondNodeId: string,
     if (first.type === CanvasNodeType.Config && firstHandleType === "target") return { fromNodeId: second.id, toNodeId: first.id };
     // 风格只输出：拖线落到风格节点时一律定向为风格→对方（与配置节点落点规则同理），合法性再由 validateConnection 判。
     if (second.type === CanvasNodeType.Style && first.type !== CanvasNodeType.Style) return { fromNodeId: second.id, toNodeId: first.id };
+    // 从智能剪辑节点的 target 端口拖出落到素材节点：定向为素材→智能剪辑（连入同步素材），合法性再由 validateConnection 判。
+    if (first.type === CanvasNodeType.Sequence && firstHandleType === "target" && second.type !== CanvasNodeType.Sequence) return { fromNodeId: second.id, toNodeId: first.id };
     return { fromNodeId: first.id, toNodeId: second.id };
 }
 
