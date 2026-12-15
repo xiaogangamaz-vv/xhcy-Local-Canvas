@@ -194,7 +194,7 @@ test("create intent: classifier -> plan -> user confirms -> plan executes and ad
         assert.equal(result.error, "");
         assert.deepEqual(harness.seen.map((request) => request.kind), ["classifier", "planning", "main"]);
         // create 意图工具是全量。
-        assert.equal(toolNamesOf(harness.seen[2]).length, 48);
+        assert.equal(toolNamesOf(harness.seen[2]).length, 53);
         // 主请求带计划上下文且聚焦第 1 步。
         const mainMessages = JSON.stringify(harness.seen[2].body.messages);
         assert.ok(mainMessages.includes("以下是当前正在执行的计划"));
@@ -244,7 +244,7 @@ test("classifier garbage plus a failing ask channel falls back to the full tool 
         const result = await runNativeTurn("嗯……弄一下吧", emitFor(harness), depsFor(harness), { conversationId: "conv-fallback" });
         assert.equal(result.error, "");
         assert.deepEqual(harness.seen.map((request) => request.kind), ["classifier", "main"]);
-        assert.equal(toolNamesOf(harness.seen[1]).length, 48);
+        assert.equal(toolNamesOf(harness.seen[1]).length, 53);
     } finally {
         harness.close();
     }

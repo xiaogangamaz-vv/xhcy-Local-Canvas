@@ -1,0 +1,268 @@
+import localforage from "localforage";
+import { nanoid } from "nanoid";
+
+// 3D 模型导入（第五批泳道 B）：glb/gltf/obj/ply（高斯泼溅 PLY）文件选择、
+// 格式判定（扩展名 + 文件头魔数）、大小上限、资产存 localForage（ArrayBuffer +
+// 元信息，version 信封）。视口按 modelAssetName 读资产懒加载渲染。
+//
+// 边界披露：
+// - 单文件上限 50MB（DIRECTOR_MODEL_MAX_BYTES），超限明示拒绝，不截断。
+// - gltf 只支持自包含单文件（内嵌 data URI）；引用外部 .bin/贴图的 gltf 加载
+//   会失败并在视口显形占位——导入时即给出 warning 提醒优先用 glb。
+// - ply 高斯泼溅：three 0.186 的 GaussianSplat 渲染器基于 WebGPU NodeMaterial，
+//   本视口是 WebGL 渲染器，无法真泼溅渲染；降级为点云渲染（parsePlyPointCloud
+//   解析位置 + f_dc 颜色），面板与汇报均明示，不冒充泼溅效果。
+
+export type DirectorModelFormat = "glb" | "gltf" | "obj" | "ply-splat";
+
+/** 单文件大小上限 50MB（披露值，超限拒绝导入）。 */
+export const DIRECTOR_MODEL_MAX_BYTES = 50 * 1024 * 1024;
+export const DIRECTOR_MODEL_ACCEPT = ".glb,.gltf,.obj,.ply";
+
+export type DirectorModelAsset = {
+    version: 1;
+    assetName: string;
+    fileName: string;
+    format: DirectorModelFormat;
+    size: number;
+    createdAt: string;
+    data: ArrayBuffer;
+};
+
+export type ModelImportErrorCode = "unsupported-format" | "too-large" | "empty" | "format-mismatch";
+
+export class DirectorModelImportError extends Error {
+    code: ModelImportErrorCode;
+    constructor(code: ModelImportErrorCode, message: string) {
+        super(message);
+        this.name = "DirectorModelImportError";
+        this.code = code;
+    }
+}
+
+/** 按文件名扩展名判定格式；未知扩展名返回 null。 */
+export function detectModelFormatByName(fileName: string): DirectorModelFormat | null {
+    const lower = fileName.toLowerCase();
+    if (lower.endsWith(".glb")) return "glb";
+    if (lower.endsWith(".gltf")) return "gltf";
+    if (lower.endsWith(".obj")) return "obj";
+    if (lower.endsWith(".ply")) return "ply-splat";
+    return null;
+}
+
+/**
+ * 按文件头魔数判定格式：glb 以 "glTF" 开头；gltf 是 JSON（首个非空白字符 {）；
+ * ply 以 "ply" 开头；obj 为文本（v/f/vn/vt/# 开头行）。判不出返回 null。
+ */
+export function detectModelFormatByHeader(header: ArrayBuffer | Uint8Array): DirectorModelFormat | null {
+    const bytes = header instanceof Uint8Array ? header : new Uint8Array(header);
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(0, 256));
+    if (text.startsWith("glTF")) return "glb";
+    if (text.startsWith("ply\n") || text.startsWith("ply\r")) return "ply-splat";
+    const trimmed = text.trimStart();
+    if (trimmed.startsWith("{")) return "gltf";
+    if (/^(#|v |vn |vt |f |o |g |mtllib |usemtl )/m.test(text)) return "obj";
+    return null;
+}
+
+export type ModelFileValidation = { format: DirectorModelFormat; warnings: string[] };
+
+/**
+ * 导入前校验（纯函数可单测）：空文件/超限/扩展名不支持/扩展名与文件头不一致
+ * 均抛 DirectorModelImportError 分因显形；gltf 附自包含提醒 warning。
+ */
+export function validateModelFile(file: { name: string; size: number }, header?: ArrayBuffer | Uint8Array): ModelFileValidation {
+    if (file.size <= 0) throw new DirectorModelImportError("empty", `导入失败：${file.name} 是空文件`);
+    if (file.size > DIRECTOR_MODEL_MAX_BYTES) {
+        throw new DirectorModelImportError("too-large", `导入失败：${file.name} 为 ${(file.size / 1024 / 1024).toFixed(1)}MB，超过单文件上限 50MB`);
+    }
+    const byName = detectModelFormatByName(file.name);
+    if (!byName) throw new DirectorModelImportError("unsupported-format", `导入失败：不支持的文件类型 ${file.name}（只支持 .glb/.gltf/.obj/.ply）`);
+    if (header) {
+        const byHeader = detectModelFormatByHeader(header);
+        if (byHeader && byHeader !== byName) {
+            throw new DirectorModelImportError("format-mismatch", `导入失败：${file.name} 扩展名是 ${byName}，但文件头看起来是 ${byHeader}，请确认文件未改名冒充`);
+        }
+        if (!byHeader && byName === "glb") throw new DirectorModelImportError("format-mismatch", `导入失败：${file.name} 文件头不是 glTF 魔数，可能已损坏或不是 glb`);
+    }
+    const warnings: string[] = [];
+    if (byName === "gltf") warnings.push("gltf 只支持自包含单文件（内嵌资源）；若它引用外部 .bin/贴图将加载失败，建议改用 glb");
+    if (byName === "ply-splat") warnings.push("ply 高斯泼溅在本视口降级为点云渲染（three 0.186 泼溅渲染需 WebGPU，本视口为 WebGL），效果与真泼溅不同");
+    return { format: byName, warnings };
+}
+
+const modelStore = localforage.createInstance({ name: "xhcy-canvas", storeName: "director3d_models" });
+
+export type ImportedModel = { assetName: string; fileName: string; format: DirectorModelFormat; size: number; warnings: string[] };
+
+/** 校验并把模型文件存入本地资产库，返回资产引用（落场景 model 物体用）。 */
+export async function importModelFile(file: File): Promise<ImportedModel> {
+    const header = await file.slice(0, 256).arrayBuffer();
+    const { format, warnings } = validateModelFile(file, header);
+    const data = await file.arrayBuffer();
+    const assetName = `model-${nanoid()}`;
+    const asset: DirectorModelAsset = { version: 1, assetName, fileName: file.name, format, size: file.size, createdAt: new Date().toISOString(), data };
+    await modelStore.setItem(assetName, asset);
+    return { assetName, fileName: file.name, format, size: file.size, warnings };
+}
+
+/** 读资产（视口加载用）；不存在/信封版本不符返回 null，调用方显形占位。 */
+export async function loadModelAsset(assetName: string): Promise<DirectorModelAsset | null> {
+    const raw = await modelStore.getItem<DirectorModelAsset>(assetName);
+    if (!raw || raw.version !== 1 || !(raw.data instanceof ArrayBuffer)) return null;
+    return raw;
+}
+
+export async function deleteModelAsset(assetName: string): Promise<void> {
+    await modelStore.removeItem(assetName);
+}
+
+/** 弹文件选择框选一个模型文件；用户取消返回 null。 */
+export function pickModelFile(): Promise<File | null> {
+    return new Promise((resolve) => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = DIRECTOR_MODEL_ACCEPT;
+        input.onchange = () => resolve(input.files?.[0] ?? null);
+        input.oncancel = () => resolve(null);
+        input.click();
+    });
+}
+
+// ---- PLY 点云解析（泼溅降级渲染 + 单测）----
+
+export type PlyPointCloud = {
+    /** xyz 交错位置，长度 = count*3。 */
+    positions: Float32Array;
+    /** rgb 交错颜色 0–1，长度 = count*3；无颜色信息时全为中性灰。 */
+    colors: Float32Array;
+    count: number;
+    /** 是否从高斯泼溅的 f_dc 球谐系数换算颜色。 */
+    fromSplatDc: boolean;
+};
+
+const PLY_TYPE_SIZES: Record<string, number> = { char: 1, uchar: 1, int8: 1, uint8: 1, short: 2, ushort: 2, int16: 2, uint16: 2, int: 4, uint: 4, int32: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8 };
+const SH_C0 = 0.28209479177387814;
+
+/**
+ * 解析 PLY 顶点为点云：支持 ascii 与 binary_little_endian 的 vertex 元素，
+ * 读 x/y/z 与颜色（red/green/blue 或泼溅 f_dc_0/1/2 换算）。畸形抛错显形。
+ * 点数上限 200 万（超限截断并在 count 上如实反映实际解析数，调用方披露）。
+ */
+export function parsePlyPointCloud(data: ArrayBuffer, maxPoints = 2_000_000): PlyPointCloud {
+    const bytes = new Uint8Array(data);
+    const headerText = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(0, Math.min(bytes.length, 65536)));
+    const headerEnd = headerText.indexOf("end_header");
+    if (!headerText.startsWith("ply") || headerEnd < 0) throw new Error("PLY 解析失败：缺少 ply 文件头");
+    const headerLines = headerText.slice(0, headerEnd).split(/\r?\n/);
+    let format = "";
+    let vertexCount = 0;
+    const properties: { name: string; type: string }[] = [];
+    let inVertex = false;
+    for (const line of headerLines) {
+        const parts = line.trim().split(/\s+/);
+        if (parts[0] === "format") format = parts[1] ?? "";
+        else if (parts[0] === "element") {
+            inVertex = parts[1] === "vertex";
+            if (inVertex) vertexCount = Number(parts[2]) || 0;
+        } else if (parts[0] === "property" && inVertex && parts[1] !== "list") {
+            properties.push({ type: parts[1], name: parts[2] });
+        }
+    }
+    if (vertexCount <= 0) throw new Error("PLY 解析失败：vertex 元素为空");
+    const indexOf = (name: string) => properties.findIndex((property) => property.name === name);
+    const xi = indexOf("x");
+    const yi = indexOf("y");
+    const zi = indexOf("z");
+    if (xi < 0 || yi < 0 || zi < 0) throw new Error("PLY 解析失败：缺少 x/y/z 顶点属性");
+    const ri = indexOf("red");
+    const gi = indexOf("green");
+    const bi = indexOf("blue");
+    const dci = [indexOf("f_dc_0"), indexOf("f_dc_1"), indexOf("f_dc_2")];
+    const fromSplatDc = ri < 0 && dci[0] >= 0;
+    const count = Math.min(vertexCount, maxPoints);
+    const positions = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 3).fill(0.75);
+    const bodyStart = headerEnd + "end_header".length + (headerText[headerEnd + "end_header".length] === "\r" ? 2 : 1);
+
+    const writePoint = (i: number, values: number[]) => {
+        positions[i * 3] = values[xi];
+        positions[i * 3 + 1] = values[yi];
+        positions[i * 3 + 2] = values[zi];
+        if (ri >= 0 && gi >= 0 && bi >= 0) {
+            const scale = properties[ri].type.includes("char") || properties[ri].type.includes("int8") ? 1 / 255 : 1;
+            colors[i * 3] = values[ri] * scale;
+            colors[i * 3 + 1] = values[gi] * scale;
+            colors[i * 3 + 2] = values[bi] * scale;
+        } else if (fromSplatDc) {
+            for (let channel = 0; channel < 3; channel++) {
+                colors[i * 3 + channel] = Math.min(1, Math.max(0, 0.5 + SH_C0 * values[dci[channel]]));
+            }
+        }
+    };
+
+    if (format === "ascii") {
+        const body = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(bodyStart));
+        const rows = body.split(/\r?\n/);
+        let written = 0;
+        for (const row of rows) {
+            if (written >= count) break;
+            const trimmed = row.trim();
+            if (!trimmed) continue;
+            const values = trimmed.split(/\s+/).map(Number);
+            if (values.length < properties.length || values.some((value) => Number.isNaN(value))) throw new Error(`PLY 解析失败：第 ${written + 1} 个顶点数据畸形`);
+            writePoint(written, values);
+            written++;
+        }
+        if (written < count) throw new Error(`PLY 解析失败：声明 ${vertexCount} 个顶点，实际只读到 ${written} 个`);
+    } else if (format === "binary_little_endian") {
+        const stride = properties.reduce((sum, property) => sum + (PLY_TYPE_SIZES[property.type] ?? 4), 0);
+        const offsets: number[] = [];
+        let offset = 0;
+        for (const property of properties) {
+            offsets.push(offset);
+            offset += PLY_TYPE_SIZES[property.type] ?? 4;
+        }
+        const view = new DataView(data, bodyStart);
+        if (view.byteLength < stride * count) throw new Error("PLY 解析失败：二进制数据长度不足（文件可能截断）");
+        const readValue = (base: number, propertyIndex: number): number => {
+            const type = properties[propertyIndex].type;
+            const at = base + offsets[propertyIndex];
+            switch (type) {
+                case "char":
+                case "int8":
+                    return view.getInt8(at);
+                case "uchar":
+                case "uint8":
+                    return view.getUint8(at);
+                case "short":
+                case "int16":
+                    return view.getInt16(at, true);
+                case "ushort":
+                case "uint16":
+                    return view.getUint16(at, true);
+                case "int":
+                case "int32":
+                    return view.getInt32(at, true);
+                case "uint":
+                case "uint32":
+                    return view.getUint32(at, true);
+                case "double":
+                case "float64":
+                    return view.getFloat64(at, true);
+                default:
+                    return view.getFloat32(at, true);
+            }
+        };
+        for (let i = 0; i < count; i++) {
+            const base = i * stride;
+            writePoint(
+                i,
+                properties.map((_, propertyIndex) => readValue(base, propertyIndex)),
+            );
+        }
+    } else {
+        throw new Error(`PLY 解析失败：不支持的格式 ${format || "（未声明）"}（只支持 ascii / binary_little_endian）`);
+    }
+    return { positions, colors, count, fromSplatDc };
+}

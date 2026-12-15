@@ -62,6 +62,14 @@ export function buildAudioGenerationMetadata(config: AiConfig): CanvasNodeMetada
         audioFormat: config.audioFormat,
         audioSpeed: config.audioSpeed,
         audioInstructions: config.audioInstructions,
+        // MiniMax 语音参数留痕：只记实际设置过的值（空/缺省不记，与请求体默认不发送同口径）。
+        ...(config.audioEmotion ? { audioEmotion: config.audioEmotion } : {}),
+        ...(config.audioPitch ? { audioPitch: config.audioPitch } : {}),
+        ...(config.audioVol ? { audioVol: config.audioVol } : {}),
+        ...(config.audioModifyPitch ? { audioModifyPitch: config.audioModifyPitch } : {}),
+        ...(config.audioModifyIntensity ? { audioModifyIntensity: config.audioModifyIntensity } : {}),
+        ...(config.audioModifyTimbre ? { audioModifyTimbre: config.audioModifyTimbre } : {}),
+        ...(config.audioSoundEffect ? { audioSoundEffect: config.audioSoundEffect } : {}),
     };
 }
 

@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App } from "antd";
-import { ArrowDown, ArrowUp, Download, Gauge, Pause, Play, RotateCcw, Scissors, Settings2, Split, BookmarkPlus } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Gauge, Pause, Play, RotateCcw, Scissors, Settings2, Split, BookmarkPlus, Volume2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { CanvasTheme } from "@/lib/canvas-theme";
 import {
     AUDIO_DECODE_MAX_DURATION_SEC,
     AUDIO_SPLIT_DEFAULTS,
+    AUDIO_GAIN_MAX_DB,
+    AUDIO_GAIN_MIN_DB,
     AUDIO_TOOL_IDS,
     AUDIO_QUICK_TOOLS_STORAGE_KEY,
+    applyGainDb,
     audioDecodeGate,
     computePeaks,
     detectSilenceSplits,
@@ -36,7 +39,7 @@ import { useVoiceLibrary } from "../voice-preset-bar";
  * 截取/变速/切分产物统一前端编码 WAV，经 onToolResult 交宿主落新节点；
  * 宿主未接线时相关工具禁用并明示原因，不假装完成。
  */
-export type AudioToolResult = { blob: Blob; title: string; durationMs: number; kind: "trim" | "speed" | "split" };
+export type AudioToolResult = { blob: Blob; title: string; durationMs: number; kind: "trim" | "speed" | "split" | "gain" };
 export type AudioEmptyAction = "upload" | "dubbing";
 
 type Decoded = { channels: Float32Array[]; sampleRate: number; duration: number; peaks: number[] };
@@ -58,6 +61,7 @@ export function AudioWaveformTools({ node, theme, src, onToolResult, onSourceErr
     const [activeTool, setActiveTool] = useState<AudioToolId | null>(null);
     const [toolError, setToolError] = useState<string | null>(null);
     const [speed, setSpeed] = useState(1.25);
+    const [gainDb, setGainDb] = useState(3);
     const [splitMode, setSplitMode] = useState<"pause" | "manual">("pause");
     const [thresholdDb, setThresholdDb] = useState<number>(AUDIO_SPLIT_DEFAULTS.thresholdDb);
     const [minSilenceMs, setMinSilenceMs] = useState<number>(AUDIO_SPLIT_DEFAULTS.minSilenceMs);
@@ -223,6 +227,12 @@ export function AudioWaveformTools({ node, theme, src, onToolResult, onSourceErr
         emitResults("speed", [{ channels: resampleSpeed(decoded.channels, speed), title: `${node.title} · ${speed.toFixed(2)}x` }]);
     };
 
+    const applyGain = () => {
+        setToolError(null);
+        if (!decoded) return;
+        emitResults("gain", [{ channels: applyGainDb(decoded.channels, gainDb), title: `${node.title} · ${gainDb > 0 ? "+" : ""}${gainDb}dB` }]);
+    };
+
     const previewSplit = () => {
         setToolError(null);
         if (!decoded) return;
@@ -298,6 +308,12 @@ export function AudioWaveformTools({ node, theme, src, onToolResult, onSourceErr
             label: t("canvas.audioTools.split"),
             disabledReason: !decoded ? t("canvas.audioTools.needDecode") : !onToolResult ? t("canvas.audioTools.hostNotWired") : undefined,
             run: () => setActiveTool(activeTool === "split" ? null : "split"),
+        },
+        gain: {
+            icon: <Volume2 className="size-3.5" />,
+            label: t("canvas.audioTools.gain"),
+            disabledReason: !decoded ? t("canvas.audioTools.needDecode") : !onToolResult ? t("canvas.audioTools.hostNotWired") : undefined,
+            run: () => setActiveTool(activeTool === "gain" ? null : "gain"),
         },
         saveVoice: {
             icon: <BookmarkPlus className="size-3.5" />,
@@ -469,6 +485,23 @@ export function AudioWaveformTools({ node, theme, src, onToolResult, onSourceErr
                         </button>
                     </div>
                     <div>{t("canvas.audioTools.speedPitchNote")}</div>
+                    <div>{t("canvas.audioTools.wavNote")}</div>
+                </div>
+            ) : null}
+
+            {activeTool === "gain" ? (
+                <div className="space-y-1.5 text-xs" style={{ color: theme.node.muted }}>
+                    <div className="flex items-center gap-2">
+                        <input type="range" min={AUDIO_GAIN_MIN_DB} max={AUDIO_GAIN_MAX_DB} step={1} value={gainDb} className="min-w-0 flex-1" onChange={(event) => setGainDb(Number(event.target.value))} />
+                        <span className="tabular-nums" style={{ color: theme.node.text }}>
+                            {gainDb > 0 ? "+" : ""}
+                            {gainDb}dB
+                        </span>
+                        <button type="button" className={btnClass} style={{ color: theme.node.text }} onClick={applyGain}>
+                            {t("canvas.audioTools.gainApply")}
+                        </button>
+                    </div>
+                    <div>{t("canvas.audioTools.gainNote")}</div>
                     <div>{t("canvas.audioTools.wavNote")}</div>
                 </div>
             ) : null}

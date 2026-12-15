@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import axios, { AxiosError } from "axios";
 
-import { buildMinimaxSpeechBody, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, normalizeMinimaxAudioSpeedValue } from "@/lib/audio-generation";
+import { buildMinimaxSpeechBody, hasMinimaxVoiceModify, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, normalizeMinimaxAudioSpeedValue, normalizeMinimaxVoiceParams } from "@/lib/audio-generation";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { defaultConfig, type AiConfig } from "@/stores/use-config-store";
 import { fetchMinimaxVoices, parseMinimaxVoiceList, requestAudioGeneration } from "./audio";
@@ -309,5 +309,41 @@ describe("minimax voice list (get_voice)", () => {
         const groups = await fetchMinimaxVoices(minimaxConfig());
         expect(groups.system).toEqual([{ voiceId: "sys-9", label: "sys-9" }]);
         expect(fetchCalls[0].url).toContain("/agent/audio/get-voice");
+    });
+});
+
+describe("minimax voice params (batch5 lane E)", () => {
+    test("defaults and invalid values are omitted, body unchanged", () => {
+        const base = { model: "speech-2.8-hd", text: "念", voiceId: "v1", speed: 1, format: "mp3" };
+        expect(buildMinimaxSpeechBody({ ...base, params: {} })).toEqual(buildMinimaxSpeechBody(base));
+        expect(buildMinimaxSpeechBody({ ...base, params: { emotion: "whisper", pitch: "0", vol: "1", modifyPitch: "0", soundEffect: "bogus" } })).toEqual(buildMinimaxSpeechBody(base));
+        expect(normalizeMinimaxVoiceParams({ pitch: "abc", vol: "xyz" })).toEqual({ modify: {} });
+    });
+
+    test("emotion/pitch/vol land in voice_setting with clamping", () => {
+        const body = buildMinimaxSpeechBody({ model: "speech-2.8-hd", text: "念", voiceId: "v1", speed: 1, format: "mp3", params: { emotion: "happy", pitch: "99", vol: "99" } });
+        expect(body.voice_setting).toEqual({ voice_id: "v1", speed: 1, emotion: "happy", pitch: 12, vol: 10 });
+        const low = buildMinimaxSpeechBody({ model: "speech-2.8-hd", text: "念", voiceId: "v1", speed: 1, format: "mp3", params: { pitch: "-99", vol: "0" } });
+        expect(low.voice_setting).toEqual({ voice_id: "v1", speed: 1, pitch: -12, vol: 0.1 });
+    });
+
+    test("voice_modify assembled only from non-default fields", () => {
+        const body = buildMinimaxSpeechBody({ model: "speech-2.8-hd", text: "念", voiceId: "v1", speed: 1, format: "wav", params: { modifyPitch: "-30", modifyIntensity: "0", modifyTimbre: "150", soundEffect: "robotic" } });
+        expect(body).toMatchObject({ voice_modify: { pitch: -30, timbre: 100, sound_effects: "robotic" } });
+        expect(hasMinimaxVoiceModify({ soundEffect: "lofi_telephone" })).toBe(true);
+        expect(hasMinimaxVoiceModify({ modifyPitch: "0" })).toBe(false);
+    });
+
+    test("request layer sends params and blocks pcm + voice_modify before sending", async () => {
+        mockDirectSuccess(successPayload);
+        await requestAudioGeneration(minimaxConfig({ audioEmotion: "calm", audioPitch: "2", audioVol: "1.5", audioSoundEffect: "spacious_echo" }), "念");
+        expect(postCalls[0].body.voice_setting).toEqual({ voice_id: "my-voice-001", speed: 1, emotion: "calm", pitch: 2, vol: 1.5 });
+        expect(postCalls[0].body.voice_modify).toEqual({ sound_effects: "spacious_echo" });
+
+        postCalls = [];
+        const tracked = track(requestAudioGeneration(minimaxConfig({ audioFormat: "pcm", audioModifyPitch: "10" }), "念"));
+        await tracked.done;
+        expect(tracked.state.rejected).toBe(true);
+        expect(postCalls).toHaveLength(0);
     });
 });

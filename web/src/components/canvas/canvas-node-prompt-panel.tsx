@@ -489,6 +489,13 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,
         audioInstructions: node.metadata?.audioInstructions || globalConfig.audioInstructions || defaultConfig.audioInstructions,
+        audioEmotion: node.metadata?.audioEmotion ?? globalConfig.audioEmotion,
+        audioPitch: node.metadata?.audioPitch ?? globalConfig.audioPitch,
+        audioVol: node.metadata?.audioVol ?? globalConfig.audioVol,
+        audioModifyPitch: node.metadata?.audioModifyPitch ?? globalConfig.audioModifyPitch,
+        audioModifyIntensity: node.metadata?.audioModifyIntensity ?? globalConfig.audioModifyIntensity,
+        audioModifyTimbre: node.metadata?.audioModifyTimbre ?? globalConfig.audioModifyTimbre,
+        audioSoundEffect: node.metadata?.audioSoundEffect ?? globalConfig.audioSoundEffect,
         count: String(node.metadata?.count || (mode === "image" ? globalConfig.canvasImageCount || globalConfig.count : globalConfig.count) || defaultConfig.count),
     };
 }
@@ -509,8 +516,6 @@ function videoConfigPatch(key: keyof AiConfig, value: string) {
 }
 
 function audioConfigPatch(key: CanvasAudioSettingKey, value: string) {
-    if (key === "audioVoice") return { audioVoice: value };
-    if (key === "audioFormat") return { audioFormat: value };
-    if (key === "audioSpeed") return { audioSpeed: value };
-    return { audioInstructions: value };
+    // CanvasAudioSettingKey 与节点 metadata 字段同名（含 MiniMax 语音参数），直落同名字段。
+    return { [key]: value };
 }

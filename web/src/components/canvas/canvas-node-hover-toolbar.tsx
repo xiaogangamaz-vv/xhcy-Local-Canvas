@@ -49,6 +49,7 @@ type CanvasNodeHoverToolbarProps = {
     onAnnotate: (node: CanvasNodeData) => void;
     onTransform: (node: CanvasNodeData) => void;
     onImagePresets: (node: CanvasNodeData) => void;
+    onSoundtrack: (node: CanvasNodeData) => void;
     onRetry: (node: CanvasNodeData) => void;
     onToggleFreeResize: (node: CanvasNodeData) => void;
     onDelete: (node: CanvasNodeData) => void;
@@ -105,6 +106,7 @@ export function CanvasNodeHoverToolbar({
     onAnnotate,
     onTransform,
     onImagePresets,
+    onSoundtrack,
     onRetry,
     onToggleFreeResize,
     onDelete,
@@ -230,7 +232,7 @@ export function CanvasNodeHoverToolbar({
         }
         copyText(prompt, t("common.promptCopied"));
     };
-    const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onSuperResolve, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt, onRemoveBackground, onOutpaint, onErase, onAnnotate, onTransform, onImagePresets });
+    const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onSuperResolve, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt, onRemoveBackground, onOutpaint, onErase, onAnnotate, onTransform, onImagePresets, onSoundtrack });
 
     function openImageToolSettings() {
         onKeep(activeNode.id);

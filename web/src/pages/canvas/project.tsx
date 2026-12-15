@@ -47,6 +47,7 @@ import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/compon
 import { CanvasNodeAnnotateDialog } from "@/components/canvas/canvas-node-annotate-dialog";
 import { CanvasNodeTransformDialog, type CanvasImageTransformResult } from "@/components/canvas/canvas-node-transform-dialog";
 import { CanvasImagePresetDialog } from "@/components/canvas/canvas-image-preset-dialog";
+import { CanvasImageSoundtrackDialog } from "@/components/canvas/canvas-image-soundtrack-dialog";
 import { buildNodeGenerationInputs, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "@/components/canvas/canvas-node-hover-toolbar";
 import { CanvasSelectionToolbar } from "@/components/canvas/canvas-selection-toolbar";
@@ -122,7 +123,8 @@ import { getNodeDefinition, isBuiltinNodeType as isBuiltinType, useNodeRegistryV
 import { registerBuiltinNodes } from "@/components/canvas/nodes/builtin-nodes";
 import { CanvasPluginManagerModal } from "@/components/canvas/canvas-plugin-manager-modal";
 import { CanvasCustomActionsModal } from "@/components/canvas/canvas-custom-actions-modal";
-import { executeCustomAction, useCustomActionStore, useCustomActions } from "@/lib/canvas/custom-actions";
+import { CanvasCustomActionRunDialog } from "@/components/canvas/canvas-custom-action-run-dialog";
+import { useCustomActionStore, useCustomActions, type CustomAction } from "@/lib/canvas/custom-actions";
 import { CanvasRefreshShell } from "@/components/canvas/canvas-refresh-shell";
 import { CanvasTopBar } from "@/components/canvas/canvas-top-bar";
 import { CanvasLeftRail } from "@/components/canvas/canvas-left-rail";
@@ -385,6 +387,7 @@ function InfiniteCanvasPage() {
     const [annotateNodeId, setAnnotateNodeId] = useState<string | null>(null);
     const [transformNodeId, setTransformNodeId] = useState<string | null>(null);
     const [presetNodeId, setPresetNodeId] = useState<string | null>(null);
+    const [soundtrackNodeId, setSoundtrackNodeId] = useState<string | null>(null);
     const [groupToolsNodeId, setGroupToolsNodeId] = useState<string | null>(null);
     // 空状态直达动作的选图拦截：进入参考选择模式后，点选已有图片不走普通连线，
     // 按动作语义消费（高清=复制进本节点再打开放大；反推=复用本文本节点组装反推配置）。
@@ -1024,19 +1027,18 @@ function InfiniteCanvasPage() {
     // Custom actions (G2): definitions live in their own store; running one resolves its
     // steps to ops and executes them through the same plugin host ops surface as everything else.
     const { actions: customActions } = useCustomActions();
+    const [customActionRunTarget, setCustomActionRunTarget] = useState<CustomAction | null>(null);
     const handleRunCustomAction = useCallback(
         (actionId: string) => {
             const action = useCustomActionStore.getState().actions.find((item) => item.id === actionId);
-            if (!action) return;
-            const result = executeCustomAction(pluginHost, action);
-            if ("errors" in result) {
-                message.error(`${t("canvas.customActions.runFailed")}：${result.errors.join("；")}`);
+            if (!action) {
+                // 引用已删/未绑定动作的入口显形，不静默无反应。
+                message.error(t("canvas.customActions.errors.actionGone", { defaultValue: "该自定义动作已被删除或未绑定，无法运行" }));
                 return;
             }
-            if (result.failures.length) message.warning(t("canvas.customActions.runPartial", { applied: result.applied, failed: result.failures.length, error: result.failures[0] }));
-            else message.success(t("canvas.customActions.runDone", { name: action.name, applied: result.applied }));
+            setCustomActionRunTarget(action);
         },
-        [message, pluginHost, t],
+        [message, t],
     );
     const createNode = useCallback(
         (type: CanvasNodeTypeId, position?: Position) => {
@@ -4568,6 +4570,11 @@ function InfiniteCanvasPage() {
                                 addNodeFromHistory(entry, nodeCreatePosition);
                                 setNodeCreatePosition(null);
                             }}
+                            customActions={customActions}
+                            onRunCustomAction={(actionId) => {
+                                setNodeCreatePosition(null);
+                                handleRunCustomAction(actionId);
+                            }}
                             onClose={() => setNodeCreatePosition(null)}
                         />
                     ) : null}
@@ -4670,6 +4677,7 @@ function InfiniteCanvasPage() {
                     onAnnotate={(node) => setAnnotateNodeId(node.id)}
                     onTransform={(node) => setTransformNodeId(node.id)}
                     onImagePresets={(node) => setPresetNodeId(node.id)}
+                    onSoundtrack={(node) => (node.metadata?.content ? setSoundtrackNodeId(node.id) : message.warning(t("canvas.soundtrack.noImage")))}
                     onViewImage={handleNodeViewImage}
                     onReversePrompt={createImageReversePromptNodes}
                     onRetry={(node) => void handleRetryNode(node)}
@@ -4920,6 +4928,7 @@ function InfiniteCanvasPage() {
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
                 <CanvasPluginManagerModal open={pluginManagerOpen} onClose={() => setPluginManagerOpen(false)} />
                 <CanvasCustomActionsModal open={customActionsOpen} onClose={() => setCustomActionsOpen(false)} host={pluginHost} />
+                <CanvasCustomActionRunDialog action={customActionRunTarget} host={pluginHost} onClose={() => setCustomActionRunTarget(null)} />
 
                 {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => void cropImageNode(cropNode!, crop)} /> : null}
 
@@ -4962,6 +4971,9 @@ function InfiniteCanvasPage() {
 
                 {presetNode?.metadata?.content ? (
                     <CanvasImagePresetDialog dataUrl={presetNode.metadata.content} open={Boolean(presetNode)} onClose={() => setPresetNodeId(null)} onConfirm={(presetId, prompt) => void runImagePresetOnNode(presetNode!, presetId, prompt)} />
+                ) : null}
+                {soundtrackNodeId && nodeById.get(soundtrackNodeId) ? (
+                    <CanvasImageSoundtrackDialog node={nodeById.get(soundtrackNodeId)!} open onClose={() => setSoundtrackNodeId(null)} />
                 ) : null}
 
                 <Modal title={t("canvas.imageTools.outpaintDialogTitle")} open={Boolean(outpaintNode?.metadata?.content)} centered footer={null} onCancel={() => setOutpaintNodeId(null)}>

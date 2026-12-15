@@ -51,6 +51,13 @@ function initialDubbingConfig(globalConfig: AiConfig, node: CanvasNodeData): AiC
         audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,
         audioInstructions: node.metadata?.audioInstructions || globalConfig.audioInstructions || defaultConfig.audioInstructions,
+        audioEmotion: node.metadata?.audioEmotion ?? globalConfig.audioEmotion,
+        audioPitch: node.metadata?.audioPitch ?? globalConfig.audioPitch,
+        audioVol: node.metadata?.audioVol ?? globalConfig.audioVol,
+        audioModifyPitch: node.metadata?.audioModifyPitch ?? globalConfig.audioModifyPitch,
+        audioModifyIntensity: node.metadata?.audioModifyIntensity ?? globalConfig.audioModifyIntensity,
+        audioModifyTimbre: node.metadata?.audioModifyTimbre ?? globalConfig.audioModifyTimbre,
+        audioSoundEffect: node.metadata?.audioSoundEffect ?? globalConfig.audioSoundEffect,
     };
 }
 

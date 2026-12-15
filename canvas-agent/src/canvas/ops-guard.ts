@@ -27,9 +27,9 @@ export function isCanvasGuardError(error: unknown): error is CanvasGuardError {
 }
 
 /** 写改类 op 类型（与 tools.ts 的 LOCKED_WRITE_OP_TYPES 同范围，避让沿用同一口径）。 */
-export const GUARD_WRITE_OP_TYPES = new Set(["update_node", "delete_node", "run_generation", "align_nodes", "distribute_nodes", "script_action"]);
+export const GUARD_WRITE_OP_TYPES = new Set(["update_node", "delete_node", "run_generation", "align_nodes", "distribute_nodes", "script_action", "director_scene_action"]);
 /** 内容类 op 类型：会改变画布内容哈希，写后回读时版本必须随之变化。 */
-const CONTENT_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "connect_nodes", "delete_connections", "create_script", "script_action"]);
+const CONTENT_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "connect_nodes", "delete_connections", "create_script", "script_action", "director_scene_action"]);
 /** 不可回滚的 op 类型：生成一旦提交可能已扣费、主体/文档由面板层摘出直写，补偿 ops 覆盖不到。 */
 export const NON_ROLLBACKABLE_OP_TYPES = new Set(["run_generation", "subjects_save", "docs_write", "docs_delete"]);
 
@@ -47,7 +47,7 @@ export function opTargetIds(op: unknown): string[] {
         if (typeof value === "string" && value) ids.push(value);
     };
     if (record.type === "update_node") push(record.id);
-    else if (record.type === "script_action") push(record.nodeId);
+    else if (record.type === "script_action" || record.type === "director_scene_action") push(record.nodeId);
     else if (record.type === "delete_node") {
         push(record.id);
         if (Array.isArray(record.ids)) record.ids.forEach(push);
@@ -110,7 +110,7 @@ function wouldChangeContent(before: CanvasSnapshot | null, op: unknown): boolean
     if (!CONTENT_OP_TYPES.has(type)) return false;
     const nodes = before?.nodes || [];
     if (type === "add_node" || type === "create_script") return !nodes.some((node) => node.id === record.id);
-    if (type === "script_action") return nodes.some((node) => node.id === record.nodeId);
+    if (type === "script_action" || type === "director_scene_action") return nodes.some((node) => node.id === record.nodeId);
     if (type === "update_node") return nodes.some((node) => node.id === record.id);
     if (type === "delete_node") {
         const ids = [...(Array.isArray(record.ids) ? (record.ids as unknown[]) : []), record.id].filter((id): id is string => typeof id === "string");
@@ -222,7 +222,7 @@ export function touchedFromOps(ops: unknown[]): TouchedIds {
     for (const raw of ops) {
         const op = recordOf(raw);
         if ((op.type === "add_node" || op.type === "create_script") && typeof op.id === "string") createdNodeIds.push(op.id);
-        if (op.type === "script_action" && typeof op.nodeId === "string") updatedNodeIds.push(op.nodeId);
+        if ((op.type === "script_action" || op.type === "director_scene_action") && typeof op.nodeId === "string") updatedNodeIds.push(op.nodeId);
         if (op.type === "update_node" && typeof op.id === "string") updatedNodeIds.push(op.id);
         if (op.type === "delete_node") {
             if (typeof op.id === "string") deletedNodeIds.push(op.id);

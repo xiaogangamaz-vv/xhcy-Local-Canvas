@@ -1,12 +1,26 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { parseCustomActions, resolveCustomActionOps, sanitizeCustomAction, serializeCustomActions, type CustomAction } from "./custom-actions";
+import {
+    MAX_ACTION_RUNS,
+    parseCustomActionImport,
+    parseCustomActionRuns,
+    parseCustomActions,
+    resolveCustomActionOps,
+    sanitizeCustomAction,
+    serializeCustomActions,
+    substituteParams,
+    trimActionRuns,
+    validateActionParams,
+    validateSelectionSlots,
+    type CustomAction,
+    type CustomActionRunRecord,
+} from "./custom-actions";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
-const node = (id: string, x = 0, y = 0): CanvasNodeData => ({ id, type: CanvasNodeType.Image, title: id, position: { x, y }, width: 100, height: 80, metadata: {} }) as CanvasNodeData;
+const node = (id: string, x = 0, y = 0, type: CanvasNodeType = CanvasNodeType.Image): CanvasNodeData => ({ id, type, title: id, position: { x, y }, width: 100, height: 80, metadata: {} }) as CanvasNodeData;
 
-const action = (steps: CustomAction["steps"]): CustomAction => ({ id: "a1", name: "测试动作", steps, createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z" });
+const action = (steps: CustomAction["steps"], extra?: Partial<CustomAction>): CustomAction => ({ id: "a1", name: "测试动作", steps, params: [], slots: [], createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z", ...extra });
 
 describe("sanitizeCustomAction / parseCustomActions", () => {
     test("合法动作原样保留，坏步骤整动作丢弃", () => {
@@ -79,5 +93,139 @@ describe("resolveCustomActionOps", () => {
         if (!("ops" in empty)) throw new Error("应解析成功");
         const emptyFirst = empty.ops[0];
         if (emptyFirst.type === "add_node") expect(emptyFirst.position).toEqual({ x: 0, y: 0 });
+    });
+});
+
+describe("参数槽位（泳道 C）", () => {
+    const withParams = () =>
+        action([{ type: "add_node", nodeType: "config", title: "{{style}} 方案", prompt: "画 {{count}} 张 {{style}}，开关 {{flag}}", offsetX: 0, offsetY: 0 }], {
+            params: [
+                { key: "style", label: "风格", type: "select", options: ["水彩", "油画"], defaultValue: "水彩", required: true },
+                { key: "count", label: "张数", type: "number", min: 1, max: 4, required: true },
+                { key: "flag", label: "开关", type: "boolean" },
+            ],
+        });
+
+    test("占位替换进 title/prompt，默认值兜底", () => {
+        const result = resolveCustomActionOps(withParams(), { nodes: [], selectedNodeIds: [], paramValues: { count: 3, flag: true } });
+        if (!("ops" in result)) throw new Error("应解析成功");
+        const add = result.ops[0];
+        if (add.type !== "add_node") throw new Error("应为 add_node");
+        expect(add.title).toBe("水彩 方案");
+        expect(add.metadata?.prompt).toBe("画 3 张 水彩，开关 true");
+        expect(substituteParams("{{a}}-{{ b }}", { a: 1, b: "x" })).toBe("1-x");
+    });
+
+    test("必填/数值范围/下拉选项逐项校验，不过整批不执行", () => {
+        const missing = validateActionParams(withParams(), {});
+        expect(missing.ok).toBe(false);
+        if (!missing.ok) expect(missing.errors.length).toBe(1); // count 必填；style 有默认
+        const range = validateActionParams(withParams(), { count: 9 });
+        expect(range.ok).toBe(false);
+        const option = validateActionParams(withParams(), { count: 2, style: "素描" });
+        expect(option.ok).toBe(false);
+        const blocked = resolveCustomActionOps(withParams(), { nodes: [], selectedNodeIds: [], paramValues: { count: 0 } });
+        expect("errors" in blocked).toBe(true);
+    });
+
+    test("未声明占位符报错不静默保留", () => {
+        const bad = action([{ type: "add_node", nodeType: "text", prompt: "{{ghost}}", offsetX: 0, offsetY: 0 }]);
+        const result = resolveCustomActionOps(bad, { nodes: [], selectedNodeIds: [] });
+        expect("errors" in result).toBe(true);
+    });
+});
+
+describe("选区槽位（泳道 C）", () => {
+    const withSlots = () =>
+        action(
+            [
+                { type: "add_node", ref: "cfg", nodeType: "config", offsetX: 0, offsetY: 0, maskFrom: { kind: "slot", slotKey: "img" } },
+                { type: "connect_nodes", from: { kind: "slot", slotKey: "img" }, to: { kind: "ref", ref: "cfg" } },
+                { type: "run_generation", target: { kind: "ref", ref: "cfg" } },
+            ],
+            { slots: [{ key: "img", name: "源图", accept: "image", maxCount: 1 }] },
+        );
+
+    test("槽位匹配选区，run_generation 链路与蒙版笔触复制+降级警告", () => {
+        const source = node("s1");
+        source.metadata = { maskStrokes: [{ mode: "paint", size: 10, points: [{ x: 1, y: 2 }] }] };
+        const result = resolveCustomActionOps(withSlots(), { nodes: [source], selectedNodeIds: ["s1"] });
+        if (!("ops" in result)) throw new Error("应解析成功");
+        const add = result.ops[0];
+        if (add.type !== "add_node") throw new Error("应为 add_node");
+        expect(add.metadata?.maskStrokes?.length).toBe(1);
+        expect(add.metadata?.generationType).toBe("edit");
+        expect(result.warnings.length).toBe(1);
+        expect(result.outputNodeIds).toEqual([add.id]);
+    });
+
+    test("超槽/类型不符逐项拦截，不足下限拦截", () => {
+        const nodes = [node("i1"), node("i2"), node("t1", 0, 0, CanvasNodeType.Text)];
+        const over = validateSelectionSlots(withSlots(), nodes, ["i1", "i2"]);
+        expect(over.ok).toBe(false);
+        if (!over.ok) expect(over.errors.some((error) => error.includes("i2"))).toBe(true);
+        const wrongType = validateSelectionSlots(withSlots(), nodes, ["t1"]);
+        expect(wrongType.ok).toBe(false);
+        if (!wrongType.ok) expect(wrongType.errors.length).toBe(2); // 不足 + 未被接收点名
+        const empty = resolveCustomActionOps(withSlots(), { nodes, selectedNodeIds: [] });
+        expect("errors" in empty).toBe(true);
+    });
+
+    test("多槽位按顺序消费，每节点只归一个槽位", () => {
+        const multi = action([{ type: "select_nodes", targets: [{ kind: "slot", slotKey: "imgs", index: 1 }] }], {
+            slots: [
+                { key: "imgs", name: "图片组", accept: "image", maxCount: 2 },
+                { key: "txt", name: "文本", accept: "text", maxCount: 1, minCount: 0 },
+            ],
+        });
+        const nodes = [node("i1"), node("t1", 0, 0, CanvasNodeType.Text), node("i2")];
+        const check = validateSelectionSlots(multi, nodes, ["i1", "t1", "i2"]);
+        expect(check.ok).toBe(true);
+        expect(check.assignments).toEqual({ imgs: ["i1", "i2"], txt: ["t1"] });
+        const result = resolveCustomActionOps(multi, { nodes, selectedNodeIds: ["i1", "t1", "i2"] });
+        if (!("ops" in result)) throw new Error("应解析成功");
+        expect(result.ops[0]).toEqual({ type: "select_nodes", ids: ["i2"] });
+    });
+});
+
+describe("信封 v1→v2 升级 / 导入 / 运行记录（泳道 C）", () => {
+    test("v1 信封读入自动升级，写出 v2；未知版本整份拒绝", () => {
+        const v1 = JSON.stringify({ version: 1, actions: [{ id: "old", name: "旧动作", steps: [{ type: "select_nodes", targets: [{ kind: "selection" }] }], createdAt: "x", updatedAt: "x" }] });
+        const parsed = parseCustomActions(v1);
+        expect(parsed?.[0].params).toEqual([]);
+        expect(parsed?.[0].slots).toEqual([]);
+        expect(JSON.parse(serializeCustomActions(parsed!)).version).toBe(2);
+        expect(parseCustomActions(JSON.stringify({ version: 3, actions: [] }))).toBeNull();
+    });
+
+    test("导入：畸形显形、坏动作逐项拒绝、重名改名、id 冲突换新", () => {
+        const existing = [action([{ type: "select_nodes", targets: [{ kind: "selection" }] }])];
+        expect(parseCustomActionImport("not json", existing).ok).toBe(false);
+        expect(parseCustomActionImport(JSON.stringify({ version: 9, actions: [] }), existing).ok).toBe(false);
+        const incoming = JSON.stringify({
+            version: 2,
+            actions: [
+                { id: "a1", name: "测试动作", steps: [{ type: "select_nodes", targets: [{ kind: "selection" }] }] },
+                { id: "bad", name: "", steps: [] },
+            ],
+        });
+        const result = parseCustomActionImport(incoming, existing);
+        if (!result.ok) throw new Error("应导入成功");
+        expect(result.actions.length).toBe(1);
+        expect(result.actions[0].id).not.toBe("a1");
+        expect(result.renamed.length).toBe(1);
+        expect(result.actions[0].name).not.toBe("测试动作");
+        expect(result.rejected).toEqual([{ index: 2, reason: expect.any(String) }]);
+    });
+
+    test("运行记录上限裁剪与信封解析", () => {
+        const record = (index: number): CustomActionRunRecord => ({ id: `r${index}`, actionId: "a1", actionName: "动作", at: "2026-12-15T00:00:00.000Z", applied: 1, totalSteps: 1, failures: [], outputNodeIds: [], inputNodeIds: [] });
+        const many = Array.from({ length: MAX_ACTION_RUNS + 10 }, (_, index) => record(index));
+        expect(trimActionRuns(many).length).toBe(MAX_ACTION_RUNS);
+        expect(trimActionRuns(many)[0].id).toBe("r0");
+        const parsed = parseCustomActionRuns(JSON.stringify({ version: 1, runs: many }));
+        expect(parsed?.length).toBe(MAX_ACTION_RUNS);
+        expect(parseCustomActionRuns(JSON.stringify({ version: 2, runs: [] }))).toBeNull();
+        expect(parseCustomActionRuns("broken")).toBeNull();
     });
 });

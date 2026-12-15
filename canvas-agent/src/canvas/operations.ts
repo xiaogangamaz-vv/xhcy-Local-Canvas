@@ -136,6 +136,19 @@ export function buildCanvasToolRequest(name: ToolName, input: Record<string, unk
         const data = input as { nodeId?: string };
         return applyOps([{ type: "episode_check", nodeId: data.nodeId }]);
     }
+    if (name === "canvas_get_director_scene") {
+        const data = input as { nodeId?: string };
+        return applyOps([{ type: "director_scene", nodeId: data.nodeId }]);
+    }
+    if (name === "canvas_director_scene_action") {
+        // 导演台操作翻译成单个 director_scene_action op：校验/锁定拒绝/摘要在 web 侧 scene-agent，回执带 director 摘要。
+        const { nodeId, action, object, objectId, patch, camera, cameraId, cameraPatch, group, groupId, panorama, keyframe, trackId, keyframeId, keyframeTime } = input as Record<string, unknown>;
+        return applyOps([{ type: "director_scene_action", nodeId, action, object, objectId, patch, camera, cameraId, cameraPatch, group, groupId, panorama, keyframe, trackId, keyframeId, keyframeTime }]);
+    }
+    if (name === "canvas_director_capture") {
+        const data = input as { nodeId: string; cameraId?: string };
+        return applyOps([{ type: "director_capture", nodeId: data.nodeId, cameraId: data.cameraId }]);
+    }
     throw new Error(`未知工具：${name}`);
 }
 

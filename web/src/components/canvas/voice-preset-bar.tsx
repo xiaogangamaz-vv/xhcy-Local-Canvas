@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { App, Button, Input, Popconfirm, Select } from "antd";
-import { Check, Pencil, Play, Plus, Trash2, X } from "lucide-react";
+import { Check, Mic, Pencil, Play, Plus, Star, Trash2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { audioVoiceLabel } from "@/lib/audio-generation";
 import { getMediaBlob } from "@/services/file-storage";
 import type { CanvasTheme } from "@/lib/canvas-theme";
 import { createVoicePreset, loadVoiceLibrary, removeVoicePreset, saveVoiceLibrary, updateVoicePreset, voicePresetConfig, type VoiceLibraryLoad, type VoicePreset, type VoicePresetConfig } from "@/lib/canvas/voice-library";
+import { filterVoices, loadVoiceFavorites, saveVoiceFavorites, toggleVoiceFavorite } from "@/lib/canvas/voice-favorites";
+import { CanvasRecordVoiceDialog } from "./canvas-record-voice-dialog";
 
 /**
  * 音色库的读写 hook：先加载已保存音色、加载完成前不许写（#12b），变更即落盘
@@ -114,6 +116,35 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
     const [draftName, setDraftName] = useState("");
     const [managing, setManaging] = useState(false);
     const [renamingId, setRenamingId] = useState<string | null>(null);
+    const [query, setQuery] = useState("");
+    const [onlyFavorites, setOnlyFavorites] = useState(false);
+    const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+    const [favoritesCorrupt, setFavoritesCorrupt] = useState(false);
+    const [recordOpen, setRecordOpen] = useState(false);
+    useEffect(() => {
+        let live = true;
+        void loadVoiceFavorites().then(
+            (loaded) => {
+                if (!live) return;
+                setFavoriteIds(loaded.ids);
+                setFavoritesCorrupt(loaded.corrupt);
+            },
+            () => undefined,
+        );
+        return () => {
+            live = false;
+        };
+    }, []);
+    const toggleFavorite = (id: string) => {
+        if (favoritesCorrupt) return;
+        const next = toggleVoiceFavorite(favoriteIds, id);
+        setFavoriteIds(next);
+        void saveVoiceFavorites(next).catch(() => message.error(t("settingsPanels.audio.presets.saveFailed")));
+    };
+    const visiblePresets = filterVoices(
+        library.presets.map((preset) => ({ id: preset.id, label: preset.name, preset })),
+        { query, favorites: favoriteIds, onlyFavorites },
+    ).map((item) => item.preset);
     const [renameText, setRenameText] = useState("");
     const muted = theme.node.muted;
     // 已保存音色加载完成前整条只读（#12b）：空占位列表不许被当成真空库操作。
@@ -148,10 +179,20 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                     <Button type="text" size="small" icon={<Plus className="size-3.5" />} disabled={unavailable} onClick={() => setSaving((value) => !value)}>
                         {t("settingsPanels.audio.presets.saveAs")}
                     </Button>
+                    <Button type="text" size="small" icon={<Mic className="size-3.5" />} disabled={unavailable} onClick={() => setRecordOpen(true)}>
+                        {t("canvas.recordVoice.entry")}
+                    </Button>
                     <Button type="text" size="small" icon={<Pencil className="size-3.5" />} disabled={unavailable} onClick={() => setManaging((value) => !value)}>
                         {t("settingsPanels.audio.presets.manage")}
                     </Button>
                 </div>
+            </div>
+            <div className="flex items-center gap-2">
+                <Input size="small" value={query} placeholder={t("settingsPanels.audio.presets.searchPlaceholder")} onChange={(event) => setQuery(event.target.value)} allowClear className="min-w-0 flex-1" />
+                <label className="flex shrink-0 cursor-pointer items-center gap-1 text-xs" style={{ color: muted }}>
+                    <input type="checkbox" checked={onlyFavorites} onChange={(event) => setOnlyFavorites(event.target.checked)} />
+                    {t("settingsPanels.audio.onlyFavorites")}
+                </label>
             </div>
             <Select
                 className="w-full"
@@ -159,7 +200,7 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                 loading={!library.loaded && !library.loadError}
                 value={selectedId}
                 placeholder={t("settingsPanels.audio.presets.selectPlaceholder")}
-                options={library.presets.map((preset) => ({ value: preset.id, label: `${preset.name} · ${audioVoiceLabel(preset.voice)}${preset.sample ? ` · ${t("canvas.audioTools.voiceSampleBadge")}` : ""}` }))}
+                options={visiblePresets.map((preset) => ({ value: preset.id, label: `${preset.name} · ${audioVoiceLabel(preset.voice)}${preset.sample ? ` · ${t("canvas.audioTools.voiceSampleBadge")}` : ""}` }))}
                 onChange={applyPreset}
                 allowClear
                 onClear={() => setSelectedId(undefined)}
@@ -176,8 +217,8 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
             ) : null}
             {managing ? (
                 <div className="space-y-1.5">
-                    {library.presets.length ? (
-                        library.presets.map((preset) => (
+                    {visiblePresets.length ? (
+                        visiblePresets.map((preset) => (
                             <div key={preset.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5" style={{ background: theme.node.fill }}>
                                 {renamingId === preset.id ? (
                                     <>
@@ -212,6 +253,17 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                                                 </span>
                                             ) : null}
                                         </span>
+                                        <Button
+                                            type="text"
+                                            size="small"
+                                            icon={<Star className="size-3.5" fill={favoriteIds.includes(preset.id) ? "currentColor" : "none"} />}
+                                            title={favoritesCorrupt ? t("settingsPanels.audio.favoritesCorrupt") : t(favoriteIds.includes(preset.id) ? "settingsPanels.audio.unfavoriteVoice" : "settingsPanels.audio.favoriteVoice")}
+                                            disabled={favoritesCorrupt}
+                                            onClick={() => toggleFavorite(preset.id)}
+                                        />
+                                        {!preset.sample ? (
+                                            <Button type="text" size="small" icon={<Play className="size-3.5" />} disabled title={t("settingsPanels.audio.presets.previewGated")} />
+                                        ) : null}
                                         {preset.sample ? (
                                             <Button
                                                 type="text"
@@ -277,6 +329,7 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
             <div className="text-xs leading-5" style={{ color: muted }}>
                 {t("settingsPanels.audio.presets.hint")}
             </div>
+            <CanvasRecordVoiceDialog open={recordOpen} onClose={() => setRecordOpen(false)} library={library} />
         </div>
     );
 }

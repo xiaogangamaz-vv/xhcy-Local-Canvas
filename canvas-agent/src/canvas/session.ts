@@ -50,6 +50,9 @@ const SITE_TOOLS = new Set<ToolName>([
     // 写/删走 buildCanvasToolRequest 翻译成 docs_write / docs_delete op 随 canvas_apply_ops 走，不在此列。
     "canvas_docs_tree",
     "canvas_docs_read",
+    // 自定义动作在网页本地存储里、执行走宿主 applyOps：列表与运行原名转发网页由面板回答（见 custom-actions-agent）。
+    "canvas_list_custom_actions",
+    "canvas_run_custom_action",
 ]);
 
 /** 管理网页画布连接、状态、附件和工具请求。 */

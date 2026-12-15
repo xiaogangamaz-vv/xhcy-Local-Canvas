@@ -1,7 +1,7 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
-import { audioMimeType, buildMinimaxSpeechBody, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue } from "@/lib/audio-generation";
+import { audioMimeType, buildMinimaxSpeechBody, hasMinimaxVoiceModify, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue, type MinimaxVoiceParams } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { tryAgentAudioGetVoice, tryAgentAudioSpeech, tryAgentAudioT2a } from "./agent-media-proxy";
@@ -109,7 +109,18 @@ async function requestMinimaxSpeech(requestConfig: AiConfig, model: string, prom
     if (!isMinimaxAudioFormat(format)) throw new Error(apiText("minimaxAudioFormatUnsupported", { format: format.toUpperCase() }));
     const voiceId = requestConfig.audioVoice.trim();
     if (!voiceId) throw new Error(apiText("minimaxVoiceRequired"));
-    const body = buildMinimaxSpeechBody({ model, text: prompt, voiceId, speed: Number(normalizeMinimaxAudioSpeedValue(requestConfig.audioSpeed)), format });
+    const params: MinimaxVoiceParams = {
+        emotion: requestConfig.audioEmotion,
+        pitch: requestConfig.audioPitch,
+        vol: requestConfig.audioVol,
+        modifyPitch: requestConfig.audioModifyPitch,
+        modifyIntensity: requestConfig.audioModifyIntensity,
+        modifyTimbre: requestConfig.audioModifyTimbre,
+        soundEffect: requestConfig.audioSoundEffect,
+    };
+    // voice_modify 公开口径仅支持 mp3/wav/flac：pcm 下提前拦截显形，不发出去吃上游 400。
+    if (format === "pcm" && hasMinimaxVoiceModify(params)) throw new Error(apiText("minimaxVoiceModifyPcmUnsupported"));
+    const body = buildMinimaxSpeechBody({ model, text: prompt, voiceId, speed: Number(normalizeMinimaxAudioSpeedValue(requestConfig.audioSpeed)), format, params });
     let data: unknown;
     try {
         const response = await axios.post<unknown>(aiApiUrl(requestConfig, "/t2a_v2"), body, { headers: aiHeaders(requestConfig), signal: options?.signal });

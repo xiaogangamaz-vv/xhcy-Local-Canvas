@@ -26,6 +26,7 @@ import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/l
 import { type CanvasAgentOp, type CanvasAgentOpReceipt, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { executeDocsOps, getDocumentTreeForAgent, notifyDocsChanged, readDocumentForAgent, validateDocsDeleteInput, validateDocsWriteInput, type DocsOpEntry } from "@/lib/canvas/document-agent";
 import { executeSubjectSaveOps, listSubjectSummaries, notifySubjectsChanged, validateSubjectSaveInput } from "@/lib/canvas/subject-library-agent";
+import { listCustomActionsForAgent, runCustomActionForAgent } from "@/lib/canvas/custom-actions-agent";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
 import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptClaudeTurn, interruptCodexTurn, interruptNativeTurn, interruptProviderTurn, postAskAnswer, postClaudeTurn, postCodexApproval, postNativeTurn, postProviderTurn, postState, postToolResult, rewindNativeConversation, type AgentClaudeAttachment, type AgentNativeAttachment, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
@@ -1857,6 +1858,42 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             try {
                 addEventLog(toolName(payload.name), payload, payload);
                 const result = await listSubjectSummaries();
+                await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, result });
+                addEventLog(rt("toolCompleted", { tool: toolName(payload.name) }), result, result);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : rt("toolExecutionFailed");
+                await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, error: message });
+            }
+            return;
+        }
+        if (payload.name === "canvas_list_custom_actions" || payload.name === "canvas_run_custom_action") {
+            // 自定义动作在网页本地存储里、执行走宿主 applyOps：与主体库列表同路，由面板直调 custom-actions-agent 回答。
+            try {
+                addEventLog(toolName(payload.name), payload, payload);
+                let result: unknown;
+                if (payload.name === "canvas_list_custom_actions") {
+                    result = await listCustomActionsForAgent();
+                } else {
+                    const context = canvasContextRef.current;
+                    if (!context) throw new Error(rt("openCanvasFirst"));
+                    let appliedSnapshot: CanvasAgentSnapshot | null = null;
+                    result = await runCustomActionForAgent(
+                        {
+                            actionId: typeof payload.input?.actionId === "string" ? payload.input.actionId : undefined,
+                            name: typeof payload.input?.name === "string" ? payload.input.name : undefined,
+                            params: payload.input?.params && typeof payload.input.params === "object" && !Array.isArray(payload.input.params) ? (payload.input.params as Record<string, unknown>) : undefined,
+                        },
+                        {
+                            getNodes: () => context.snapshot.nodes,
+                            getSelectedNodeIds: () => context.snapshot.selectedNodeIds,
+                            applyOps: (ops) => {
+                                appliedSnapshot = context.applyOps(ops, { transactional: true, agentTurnId: typeof payload.input?.__txnId === "string" ? payload.input.__txnId : undefined }) as CanvasAgentSnapshot;
+                                return appliedSnapshot;
+                            },
+                        },
+                    );
+                    if (appliedSnapshot) void postState(endpoint, token, clientIdRef.current, appliedSnapshot);
+                }
                 await postToolResult(endpoint, token, clientIdRef.current, { requestId: payload.requestId, result });
                 addEventLog(rt("toolCompleted", { tool: toolName(payload.name) }), result, result);
             } catch (error) {

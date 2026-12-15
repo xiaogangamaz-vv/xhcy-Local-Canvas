@@ -203,6 +203,24 @@ export function encodeWav(channels: Float32Array[], sampleRate: number): Uint8Ar
     return new Uint8Array(buffer);
 }
 
+export const AUDIO_GAIN_MIN_DB = -24;
+export const AUDIO_GAIN_MAX_DB = 24;
+
+/**
+ * 音量增益（后处理，落新节点）：按 dB 乘增益系数并硬钳 [-1, 1] 防爆音；
+ * dB 钳到 [-24, +24]，0dB 原样复制。增益过大会削波，UI 必须明示。
+ */
+export function applyGainDb(channels: Float32Array[], gainDb: number): Float32Array[] {
+    const clamped = Math.max(AUDIO_GAIN_MIN_DB, Math.min(AUDIO_GAIN_MAX_DB, Number.isFinite(gainDb) ? gainDb : 0));
+    const factor = Math.pow(10, clamped / 20);
+    return channels.map((channel) => {
+        if (clamped === 0) return channel.slice();
+        const out = new Float32Array(channel.length);
+        for (let i = 0; i < channel.length; i++) out[i] = Math.max(-1, Math.min(1, channel[i] * factor));
+        return out;
+    });
+}
+
 export function formatAudioTime(seconds: number): string {
     if (!Number.isFinite(seconds) || seconds < 0) return "0:00.0";
     const minutes = Math.floor(seconds / 60);
@@ -217,8 +235,8 @@ export function audioDecodeGate(bytes: number | undefined): { ok: true } | { ok:
 
 /* ---------------- 音频工具栏自定义（仿第一批图片工具栏口径） ---------------- */
 
-export type AudioToolId = "trim" | "speed" | "split" | "saveVoice" | "download";
-export const AUDIO_TOOL_IDS: AudioToolId[] = ["trim", "speed", "split", "saveVoice", "download"];
+export type AudioToolId = "trim" | "speed" | "split" | "gain" | "saveVoice" | "download";
+export const AUDIO_TOOL_IDS: AudioToolId[] = ["trim", "speed", "split", "gain", "saveVoice", "download"];
 export const AUDIO_QUICK_TOOLS_STORAGE_KEY = "canvas-audio-quick-tools-v1";
 
 export type AudioQuickToolsConfig = { ids: AudioToolId[]; showLabels: boolean };

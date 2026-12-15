@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
-import { Brush, Camera, Copy, Eraser, Expand, FileText, FlipHorizontal2, Grid2x2, LayoutTemplate, Lock, LockOpen, Maximize2, PenLine, Scissors, Sparkles, Upload, ZoomIn } from "lucide-react";
+import { Brush, Camera, Copy, Eraser, Expand, FileText, FlipHorizontal2, Grid2x2, LayoutTemplate, Lock, LockOpen, Maximize2, Music2, PenLine, Scissors, Sparkles, Upload, ZoomIn } from "lucide-react";
 
 import type { CanvasNodeData } from "@/types/canvas";
 import i18n from "@/i18n";
 import { isBitmapToolDisabledForSvg } from "@/lib/canvas/svg-result-tools";
 
-export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view" | "removeBackground" | "outpaint" | "erase" | "annotate" | "transform" | "imagePresets";
+export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view" | "removeBackground" | "outpaint" | "erase" | "annotate" | "transform" | "imagePresets" | "soundtrack";
 export type ImageQuickToolId = "info" | "delete" | "saveAsset" | "download" | "copyImage" | ImageNodeActionToolId;
 
 export type ImageToolHandlers = {
@@ -26,6 +26,8 @@ export type ImageToolHandlers = {
     onAnnotate: (node: CanvasNodeData) => void;
     onTransform: (node: CanvasNodeData) => void;
     onImagePresets: (node: CanvasNodeData) => void;
+    /** 看图配乐（第五批泳道E）：打开配乐提示词弹窗，宿主接线。 */
+    onSoundtrack: (node: CanvasNodeData) => void;
 };
 
 export type ImageToolDefinition = {
@@ -46,7 +48,7 @@ export type ImageQuickToolsConfig = {
 export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v8";
 /** v7 存量迁移：annotate/transform/imagePresets 是本批新增工具，旧配置里不存在≠用户隐藏，迁移时补入默认可见集。 */
 export const IMAGE_QUICK_TOOLS_LEGACY_STORAGE_KEY = "canvas-image-quick-tools-v7";
-export const IMAGE_QUICK_TOOLS_NEW_TOOL_IDS: ImageQuickToolId[] = ["annotate", "transform", "imagePresets"];
+export const IMAGE_QUICK_TOOLS_NEW_TOOL_IDS: ImageQuickToolId[] = ["annotate", "transform", "imagePresets", "soundtrack"];
 
 const defaultBaseToolIds: ImageQuickToolId[] = ["info", "delete", "saveAsset", "download", "copyImage"];
 
@@ -187,6 +189,14 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
         title: () => i18n.t("canvas.imageTools.imagePresetsTitle"),
         icon: () => <LayoutTemplate className="size-4" />,
         run: (node, handlers) => handlers.onImagePresets(node),
+    },
+    {
+        id: "soundtrack",
+        defaultVisible: true,
+        label: () => i18n.t("canvas.imageTools.soundtrack"),
+        title: () => i18n.t("canvas.imageTools.soundtrackTitle"),
+        icon: () => <Music2 className="size-4" />,
+        run: (node, handlers) => handlers.onSoundtrack(node),
     },
 ];
 

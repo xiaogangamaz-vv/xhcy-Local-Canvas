@@ -139,3 +139,28 @@ test("script tools translate into create_script / script_action / episode_check 
     assert.equal(canvasOpSchema.safeParse({ type: "episode_check" }).success, true);
     assert.equal(canvasOpSchema.safeParse({ type: "script_action", nodeId: "sb1", action: "remove_shots", shotNo: 2 }).success, true);
 });
+
+test("director tools translate into director_scene / director_scene_action / director_capture ops with shared schemas", () => {
+    for (const name of ["canvas_get_director_scene", "canvas_director_scene_action", "canvas_director_capture", "canvas_list_custom_actions", "canvas_run_custom_action"] as const) assert.ok(toolNames.includes(name));
+    assert.deepEqual(opsOf("canvas_get_director_scene", {}), [{ type: "director_scene", nodeId: undefined }]);
+    assert.deepEqual(opsOf("canvas_get_director_scene", { nodeId: "d1" }), [{ type: "director_scene", nodeId: "d1" }]);
+    const acted = opsOf("canvas_director_scene_action", { nodeId: "d1", action: "add_object", object: { kind: "light", name: "路灯", position: [2, 3, 0] } });
+    assert.equal(acted.length, 1);
+    assert.equal(acted[0].type, "director_scene_action");
+    assert.equal(acted[0].action, "add_object");
+    assert.deepEqual(acted[0].object, { kind: "light", name: "路灯", position: [2, 3, 0] });
+    assert.deepEqual(opsOf("canvas_director_capture", { nodeId: "d1" }), [{ type: "director_capture", nodeId: "d1", cameraId: undefined }]);
+    // schema 口径：action 枚举受控、物体字段 strict 拒未知键、position 必须是三元组。
+    assert.equal(toolInputSchemas.canvas_director_scene_action.safeParse({ nodeId: "d1", action: "teleport" }).success, false);
+    assert.equal(toolInputSchemas.canvas_director_scene_action.safeParse({ nodeId: "d1", action: "add_object", object: { kind: "box", bogus: 1 } }).success, false);
+    assert.equal(toolInputSchemas.canvas_director_scene_action.safeParse({ nodeId: "d1", action: "add_object", object: { kind: "box", position: [1, 2] } }).success, false);
+    assert.equal(toolInputSchemas.canvas_director_scene_action.safeParse({ nodeId: "d1", action: "update_object", objectId: "o1", patch: { pose: { armRightPitch: -1.2 } } }).success, true);
+    assert.equal(toolInputSchemas.canvas_director_scene_action.safeParse({ nodeId: "d1", action: "set_panorama", panorama: null }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "director_scene_action", nodeId: "d1", action: "set_active_camera", cameraId: "c1" }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "director_scene" }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "director_capture", nodeId: "d1" }).success, true);
+    // 自定义动作工具 schema：params record 透传、id/name 可选。
+    assert.equal(toolInputSchemas.canvas_run_custom_action.safeParse({ name: "生图", params: { 主体: "橘猫" } }).success, true);
+    assert.equal(toolInputSchemas.canvas_run_custom_action.safeParse({ params: "橘猫" }).success, false);
+    assert.equal(toolInputSchemas.canvas_list_custom_actions.safeParse({}).success, true);
+});

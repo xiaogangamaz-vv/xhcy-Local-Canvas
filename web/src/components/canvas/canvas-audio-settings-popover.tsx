@@ -9,7 +9,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
-export type CanvasAudioSettingKey = "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions";
+export type CanvasAudioSettingKey = "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" | "audioEmotion" | "audioPitch" | "audioVol" | "audioModifyPitch" | "audioModifyIntensity" | "audioModifyTimbre" | "audioSoundEffect";
 
 type CanvasAudioSettingsPopoverProps = {
     config: AiConfig;

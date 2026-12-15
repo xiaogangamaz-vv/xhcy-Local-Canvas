@@ -9,6 +9,7 @@ import { applyTimelineEdit, type SequenceEdits, type TimelineEditInput } from "@
 import { readNodeStoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import { postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/canvas/storyboard-postprocess";
 import { applyScriptAction, buildCreateScript, checkEpisode, type CreateScriptInput, type EpisodeCheckReport, type ScriptActionInput } from "@/lib/canvas/script-tools";
+import { applyDirectorSceneAction, directorActiveCameraName, summarizeDirectorScene, DIRECTOR_CAPTURE_UNAVAILABLE_REASON, type DirectorSceneActionInput, type DirectorSceneSummary } from "@/lib/canvas/director3d/scene-agent";
 import { findStoryboardMirrorNodes } from "@/lib/canvas/storyboard-mirror";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type ViewportTransform } from "@/types/canvas";
 
@@ -37,9 +38,15 @@ export type CanvasAgentOp =
     /** 剧本专用工具（script_action）：追加/替换/改镜/删镜/移 Step，确认位强制保留既有值。 */
     | ({ type: "script_action"; nodeId: string } & ScriptActionInput)
     /** 分集检查（episode_check）：只读体检分镜镜像，报告进回执，不改状态。nodeId 缺省查全部剧本节点。 */
-    | { type: "episode_check"; nodeId?: string };
+    | { type: "episode_check"; nodeId?: string }
+    /** 导演台场景摘要（director_scene）：只读，摘要进回执 directorScene。nodeId 缺省查全部导演台节点。 */
+    | { type: "director_scene"; nodeId?: string }
+    /** 导演台结构化操作（director_scene_action）：增删改物体/机位、当前机位、分组、全景、关键帧，整单成败，锁定物体拒绝。 */
+    | ({ type: "director_scene_action"; nodeId: string } & DirectorSceneActionInput)
+    /** 导演台截图（director_capture）：执行面无视口句柄，明示不可用原因进回执，不冒充已截图。 */
+    | { type: "director_capture"; nodeId: string; cameraId?: string };
 
-const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save", "docs_write", "docs_delete", "edit_timeline", "create_script", "script_action", "episode_check"]);
+const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save", "docs_write", "docs_delete", "edit_timeline", "create_script", "script_action", "episode_check", "director_scene", "director_scene_action", "director_capture"]);
 
 /** 把数字字符串宽容地转成数字（模型偶尔会把坐标写成字符串）；转不了就原样返回，交给主流程按失败处理。 */
 function coerceNumber(value: unknown): unknown {
@@ -107,6 +114,12 @@ export type CanvasAgentOpReceipt = {
     script?: string[];
     /** episode_check 的分集检查报告（只读）。 */
     episodeCheck?: EpisodeCheckReport[];
+    /** director_scene 的场景摘要（只读，逐导演台节点一条）。 */
+    directorScene?: DirectorSceneSummary[];
+    /** director_scene_action 的应用摘要。 */
+    director?: string[];
+    /** director_capture 的结果：执行面不支持时 available=false 并带原文原因，不冒充已截图。 */
+    directorCapture?: { available: boolean; nodeId: string; cameraName: string | null; reason: string };
 };
 
 export function summarizeCanvasAgentOps(ops?: CanvasAgentOp[]) {
@@ -260,6 +273,59 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             const nodeIds = new Set(nodes.map((node) => node.id));
             receipt.episodeCheck = [...(receipt.episodeCheck || []), ...found.map(({ node, mirror }) => checkEpisode(node.id, node.title, mirror, (id) => nodeIds.has(id)))];
             receipt.applied += 1;
+            return;
+        }
+        if (op.type === "director_scene" || op.type === "director_scene_action" || op.type === "director_capture") {
+            // 导演台节点判定：节点类型 director3d，或 metadata 带 directorScene（防类型漂移）。
+            const isDirectorNode = (node: CanvasNodeData) => node.type === CanvasNodeType.Director3d || Boolean(node.metadata?.directorScene);
+            if (op.type === "director_scene") {
+                const targets = op.nodeId ? nodes.filter((node) => node.id === op.nodeId) : nodes.filter(isDirectorNode);
+                if (op.nodeId && !targets.length) {
+                    fail(index, op.type, `节点不存在：${op.nodeId}`);
+                    return;
+                }
+                const found = targets.filter(isDirectorNode);
+                if (!found.length) {
+                    fail(index, op.type, op.nodeId ? `节点不是导演台节点：${op.nodeId}` : "画布上没有导演台节点");
+                    return;
+                }
+                receipt.directorScene = [...(receipt.directorScene || []), ...found.map((node) => summarizeDirectorScene(node.id, node.title, node.metadata?.directorScene))];
+                receipt.applied += 1;
+                return;
+            }
+            const target = nodes.find((node) => node.id === op.nodeId);
+            if (!target) {
+                fail(index, op.type, `节点不存在：${op.nodeId}`);
+                return;
+            }
+            if (!isDirectorNode(target)) {
+                fail(index, op.type, `节点不是导演台节点：${op.nodeId}`);
+                return;
+            }
+            if (op.type === "director_capture") {
+                // 截图需要已挂载的编辑器视口，ops 执行面没有视口句柄：明示不可用，不冒充已截图落节点。
+                receipt.directorCapture = {
+                    available: false,
+                    nodeId: target.id,
+                    cameraName: directorActiveCameraName(target.metadata?.directorScene),
+                    reason: DIRECTOR_CAPTURE_UNAVAILABLE_REASON,
+                };
+                receipt.applied += 1;
+                return;
+            }
+            if (lockedNode(op.nodeId)) {
+                fail(index, op.type, `节点已锁定，无法修改：${op.nodeId}`);
+                return;
+            }
+            const result = applyDirectorSceneAction(target.metadata?.directorScene, op);
+            if ("errors" in result) {
+                for (const error of result.errors) fail(index, op.type, error);
+                return;
+            }
+            nodes = nodes.map((node) => (node.id === op.nodeId ? { ...node, metadata: { ...node.metadata, directorScene: result.scene } } : node));
+            receipt.applied += 1;
+            receipt.updatedNodeIds.push(op.nodeId);
+            receipt.director = [...(receipt.director || []), ...result.summary];
             return;
         }
         if (op.type === "add_node") {

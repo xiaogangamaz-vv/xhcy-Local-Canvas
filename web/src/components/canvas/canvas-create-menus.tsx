@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { History as HistoryIcon, ImageIcon, List, Music2, Palette, Search, Settings2, User, Video, X } from "lucide-react";
+import { History as HistoryIcon, ImageIcon, List, Music2, Palette, Search, Settings2, User, Video, X, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -206,6 +206,8 @@ export function NodeCreateMenu({
     onCreate,
     onClose,
     onAddFromHistory,
+    customActions,
+    onRunCustomAction,
 }: {
     position: Position;
     scale?: number;
@@ -213,6 +215,9 @@ export function NodeCreateMenu({
     onClose: () => void;
     /** 从生成历史添加：宿主按 historyEntryToNodeDraft 落节点；未接线时不渲染历史入口。 */
     onAddFromHistory?: (entry: UnifiedGenerationHistoryEntry) => void;
+    /** 自定义动作分组（第五批泳道 C）：与节点项共用搜索框过滤；未接线时不渲染。 */
+    customActions?: Array<{ id: string; name: string }>;
+    onRunCustomAction?: (id: string) => void;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
@@ -270,6 +275,14 @@ export function NodeCreateMenu({
                         ) : null}
                         {onAddFromHistory ? (
                             <ConnectionCreateOption theme={theme} icon={<HistoryIcon className="size-4" />} title={t("canvas.createMenu.fromHistory")} description={t("canvas.createMenu.fromHistoryDescription")} onClick={() => setHistoryOpen(true)} />
+                        ) : null}
+                        {customActions?.length && onRunCustomAction ? (
+                            <>
+                                <div className="px-2 pb-0.5 pt-2 text-[11px] font-medium" style={{ color: theme.node.muted }}>{t("canvas.toolbar.customActions")}</div>
+                                {customActions.filter((action) => !query.trim() || action.name.toLowerCase().includes(query.trim().toLowerCase())).map((action) => (
+                                    <ConnectionCreateOption key={action.id} theme={theme} icon={<Zap className="size-4" />} title={action.name} onClick={() => onRunCustomAction(action.id)} />
+                                ))}
+                            </>
                         ) : null}
                     </div>
                 </>

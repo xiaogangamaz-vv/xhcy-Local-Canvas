@@ -119,7 +119,7 @@ export type CanvasEmptyTextAction = "textToVideo" | "reversePrompt" | "music" | 
 // 音频空状态直达（第二批泳道D）：upload=对本节点上传替换；dubbing=打开本节点音频生成面板。
 export type CanvasEmptyAudioAction = "upload" | "dubbing";
 // 音频工具产物（截取/变速/切分，WAV Blob）：宿主落存储后旁建音频节点。
-export type CanvasAudioToolResult = { blob: Blob; title: string; durationMs: number; kind: "trim" | "speed" | "split" };
+export type CanvasAudioToolResult = { blob: Blob; title: string; durationMs: number; kind: "trim" | "speed" | "split" | "gain" };
 
 // Full render props handed by the canvas-node skeleton to a node's InternalContent renderer.
 // Editing state, batch callbacks and mention references live in the skeleton, so built-in

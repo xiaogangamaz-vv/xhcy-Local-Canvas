@@ -77,15 +77,81 @@ export function isDedicatedMinimaxSpeechModel(model: string) {
 }
 
 /**
+ * MiniMax 原生语音的可选参数（第五批泳道E核实，公开 t2a_v2 口径，多源一致）：
+ * - voice_setting.emotion：happy/sad/angry/fearful/disgusted/surprised/calm；
+ *   fluent/whisper 仅 speech-2.6 系、speech-2.8 系不支持 whisper，平台在售为
+ *   speech-2.8-hd/turbo，故不提供这两值（选了也会被上游拒/忽略，不做假控件）。
+ * - voice_setting.pitch：整数 [-12, 12]，0 = 原音高；voice_setting.vol：(0, 10]，默认 1。
+ * - voice_modify.pitch/intensity/timbre：整数 [-100, 100]；sound_effects 单选
+ *   spacious_echo/auditorium_echo/lofi_telephone/robotic。voice_modify 仅支持
+ *   mp3/wav/flac（非流式），pcm 下发送会被上游拒，请求层提前拦截显形。
+ * - 稳定性（stability）、停顿标记：t2a_v2 公开口径无对应参数，不提供控件（UI 明示门控）。
+ * 全部可选且「默认不发送」：未设置/等于上游默认值时不进请求体，老请求体逐字节不变。
+ */
+export const minimaxEmotionOptions = ["happy", "sad", "angry", "fearful", "disgusted", "surprised", "calm"] as const;
+export type MinimaxEmotion = (typeof minimaxEmotionOptions)[number];
+export const minimaxSoundEffectOptions = ["spacious_echo", "auditorium_echo", "lofi_telephone", "robotic"] as const;
+export type MinimaxSoundEffect = (typeof minimaxSoundEffectOptions)[number];
+
+/** 语音参数组（字符串口径与 AiConfig/节点 metadata 同形；空串/缺省 = 未设置不发送）。 */
+export type MinimaxVoiceParams = {
+    emotion?: string;
+    pitch?: string;
+    vol?: string;
+    modifyPitch?: string;
+    modifyIntensity?: string;
+    modifyTimbre?: string;
+    soundEffect?: string;
+};
+
+const clampInt = (value: string | undefined, min: number, max: number): number | undefined => {
+    if (value === undefined || value.trim() === "") return undefined;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return undefined;
+    return Math.max(min, Math.min(max, Math.round(num)));
+};
+
+/** 归一后的可发送参数：非法枚举丢弃、数值钳位取整、等于上游默认值的字段省略。 */
+export function normalizeMinimaxVoiceParams(params: MinimaxVoiceParams) {
+    const emotion = minimaxEmotionOptions.includes(params.emotion as MinimaxEmotion) ? (params.emotion as MinimaxEmotion) : undefined;
+    const pitchRaw = clampInt(params.pitch, -12, 12);
+    const volNum = params.vol === undefined || params.vol.trim() === "" ? NaN : Number(params.vol);
+    const vol = Number.isFinite(volNum) ? Math.max(0.1, Math.min(10, Number(volNum.toFixed(2)))) : undefined;
+    const modifyPitch = clampInt(params.modifyPitch, -100, 100);
+    const modifyIntensity = clampInt(params.modifyIntensity, -100, 100);
+    const modifyTimbre = clampInt(params.modifyTimbre, -100, 100);
+    const soundEffect = minimaxSoundEffectOptions.includes(params.soundEffect as MinimaxSoundEffect) ? (params.soundEffect as MinimaxSoundEffect) : undefined;
+    return {
+        ...(emotion ? { emotion } : {}),
+        ...(pitchRaw ? { pitch: pitchRaw } : {}),
+        ...(vol !== undefined && vol !== 1 ? { vol } : {}),
+        modify: {
+            ...(modifyPitch ? { pitch: modifyPitch } : {}),
+            ...(modifyIntensity ? { intensity: modifyIntensity } : {}),
+            ...(modifyTimbre ? { timbre: modifyTimbre } : {}),
+            ...(soundEffect ? { sound_effects: soundEffect } : {}),
+        },
+    };
+}
+
+/** 是否带 voice_modify（pcm 格式拦截判定用）。 */
+export function hasMinimaxVoiceModify(params: MinimaxVoiceParams): boolean {
+    return Object.keys(normalizeMinimaxVoiceParams(params).modify).length > 0;
+}
+
+/**
  * 组装原生同步合成 body：绝不带 output_format（平台回写清洗会把 url 形态的音频置空），
  * 固定非流式（画布音频管线要一次性 Blob）；instructions 无对应字段，不发送。
+ * params 缺省/全默认时与旧版请求体完全一致。
  */
-export function buildMinimaxSpeechBody(input: { model: string; text: string; voiceId: string; speed: number; format: string }) {
+export function buildMinimaxSpeechBody(input: { model: string; text: string; voiceId: string; speed: number; format: string; params?: MinimaxVoiceParams }) {
+    const { modify, ...voiceParams } = normalizeMinimaxVoiceParams(input.params ?? {});
     return {
         model: input.model,
         text: input.text,
         stream: false,
-        voice_setting: { voice_id: input.voiceId, speed: input.speed },
+        voice_setting: { voice_id: input.voiceId, speed: input.speed, ...voiceParams },
+        ...(Object.keys(modify).length ? { voice_modify: modify } : {}),
         audio_setting: { format: input.format },
     };
 }

@@ -1,16 +1,18 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Star } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { useVoiceLibrary, VoicePresetBar } from "@/components/canvas/voice-preset-bar";
-import { audioFormatOptions, audioSpeedLabel, audioVoiceOptions, isDedicatedMinimaxSpeechModel, minimaxAudioFormatOptions, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue } from "@/lib/audio-generation";
+import { audioFormatOptions, audioSpeedLabel, audioVoiceOptions, isDedicatedMinimaxSpeechModel, minimaxAudioFormatOptions, minimaxEmotionOptions, minimaxSoundEffectOptions, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue } from "@/lib/audio-generation";
+import { filterVoices, loadVoiceFavorites, saveVoiceFavorites, toggleVoiceFavorite } from "@/lib/canvas/voice-favorites";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { fetchMinimaxVoices, type MinimaxVoiceGroups } from "@/services/api/audio";
 import { resolveModelChannel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 const speedOptions = ["0.75", "1", "1.25", "1.5"];
 
-type AudioSettingKey = "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions";
+type AudioSettingKey = "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" | "audioEmotion" | "audioPitch" | "audioVol" | "audioModifyPitch" | "audioModifyIntensity" | "audioModifyTimbre" | "audioSoundEffect";
 
 type AudioSettingsPanelProps = {
     config: AiConfig;
@@ -36,6 +38,30 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
     // 点一下就把该渠道的协议改成 minimax，不用用户去渠道编辑里翻。
     const needsMinimaxSwitch = isDedicatedMinimaxSpeechModel(requestConfig.model) && !isMinimax;
     const [voices, setVoices] = useState<MinimaxVoiceGroups | null>(null);
+    const [voiceQuery, setVoiceQuery] = useState("");
+    const [onlyFavorites, setOnlyFavorites] = useState(false);
+    const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+    const [favoritesCorrupt, setFavoritesCorrupt] = useState(false);
+    useEffect(() => {
+        let live = true;
+        void loadVoiceFavorites().then(
+            (loaded) => {
+                if (!live) return;
+                setFavoriteIds(loaded.ids);
+                setFavoritesCorrupt(loaded.corrupt);
+            },
+            () => undefined,
+        );
+        return () => {
+            live = false;
+        };
+    }, []);
+    const toggleFavorite = (voiceId: string) => {
+        if (favoritesCorrupt || !voiceId) return;
+        const next = toggleVoiceFavorite(favoriteIds, voiceId);
+        setFavoriteIds(next);
+        void saveVoiceFavorites(next).catch(() => undefined);
+    };
     const [voicesLoading, setVoicesLoading] = useState(false);
     const [voicesError, setVoicesError] = useState("");
     const switchToMinimax = () => {
@@ -61,6 +87,11 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const speed = isMinimax ? normalizeMinimaxAudioSpeedValue(config.audioSpeed) : normalizeAudioSpeedValue(config.audioSpeed);
     const formatOptions = isMinimax ? minimaxAudioFormatOptions : audioFormatOptions;
     const totalVoices = voices ? voices.system.length + voices.cloning.length + voices.generation.length : 0;
+    const filterGroup = (group: { voiceId: string; label: string }[]) =>
+        filterVoices(group.map((item) => ({ id: item.voiceId, label: item.label })), { query: voiceQuery, favorites: favoriteIds, onlyFavorites }).map((item) => ({ voiceId: item.id, label: item.label }));
+    const filteredVoices = voices ? { system: filterGroup(voices.system), cloning: filterGroup(voices.cloning), generation: filterGroup(voices.generation) } : null;
+    const filteredTotal = filteredVoices ? filteredVoices.system.length + filteredVoices.cloning.length + filteredVoices.generation.length : 0;
+    const currentVoiceFavorite = Boolean(config.audioVoice) && favoriteIds.includes(config.audioVoice);
 
     return (
         <ImageSettingsTheme theme={theme}>
@@ -120,12 +151,41 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 >
                                     {voicesLoading ? t("settingsPanels.audio.fetchingVoices") : t("settingsPanels.audio.fetchVoices")}
                                 </button>
+                                <button
+                                    type="button"
+                                    disabled={!config.audioVoice || favoritesCorrupt}
+                                    title={favoritesCorrupt ? t("settingsPanels.audio.favoritesCorrupt") : t(currentVoiceFavorite ? "settingsPanels.audio.unfavoriteVoice" : "settingsPanels.audio.favoriteVoice")}
+                                    className="flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-3 text-xs transition hover:opacity-80 disabled:opacity-50"
+                                    style={{ borderColor: theme.node.text, color: theme.node.text }}
+                                    onMouseDown={(event) => event.stopPropagation()}
+                                    onClick={() => toggleFavorite(config.audioVoice)}
+                                >
+                                    <Star className="size-3.5" fill={currentVoiceFavorite ? "currentColor" : "none"} />
+                                    {t("settingsPanels.audio.favorite")}
+                                </button>
                                 {voicesError ? (
                                     <span className="text-xs leading-4" style={{ color: theme.node.muted }}>
                                         {voicesError}
                                     </span>
                                 ) : null}
                             </div>
+                            {voices ? (
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="text"
+                                        value={voiceQuery}
+                                        placeholder={t("settingsPanels.audio.voiceSearchPlaceholder")}
+                                        className="h-8 min-w-0 flex-1 rounded-full border bg-transparent px-3 text-xs outline-none"
+                                        style={{ borderColor: theme.node.stroke, color: theme.node.text, WebkitTextFillColor: theme.node.text }}
+                                        onChange={(event) => setVoiceQuery(event.target.value)}
+                                        onMouseDown={(event) => event.stopPropagation()}
+                                    />
+                                    <label className="flex shrink-0 cursor-pointer items-center gap-1 text-xs" style={{ color: theme.node.muted }} onMouseDown={(event) => event.stopPropagation()}>
+                                        <input type="checkbox" checked={onlyFavorites} onChange={(event) => setOnlyFavorites(event.target.checked)} />
+                                        {t("settingsPanels.audio.onlyFavorites")}
+                                    </label>
+                                </div>
+                            ) : null}
                             {voices ? (
                                 totalVoices === 0 ? (
                                     <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
@@ -139,28 +199,28 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                         onChange={(event) => onConfigChange("audioVoice", event.target.value)}
                                         onMouseDown={(event) => event.stopPropagation()}
                                     >
-                                        <option value="">{t("settingsPanels.audio.minimaxVoicePlaceholder")}</option>
-                                        {voices.system.length ? (
+                                        <option value="">{filteredTotal === 0 ? t("settingsPanels.audio.voicesNoMatch") : t("settingsPanels.audio.minimaxVoicePlaceholder")}</option>
+                                        {filteredVoices && filteredVoices.system.length ? (
                                             <optgroup label={t("settingsPanels.audio.voiceGroupSystem")}>
-                                                {voices.system.map((item) => (
+                                                {filteredVoices.system.map((item) => (
                                                     <option key={item.voiceId} value={item.voiceId}>
                                                         {item.label}
                                                     </option>
                                                 ))}
                                             </optgroup>
                                         ) : null}
-                                        {voices.cloning.length ? (
+                                        {filteredVoices && filteredVoices.cloning.length ? (
                                             <optgroup label={t("settingsPanels.audio.voiceGroupCloning")}>
-                                                {voices.cloning.map((item) => (
+                                                {filteredVoices.cloning.map((item) => (
                                                     <option key={item.voiceId} value={item.voiceId}>
                                                         {item.label}
                                                     </option>
                                                 ))}
                                             </optgroup>
                                         ) : null}
-                                        {voices.generation.length ? (
+                                        {filteredVoices && filteredVoices.generation.length ? (
                                             <optgroup label={t("settingsPanels.audio.voiceGroupGeneration")}>
-                                                {voices.generation.map((item) => (
+                                                {filteredVoices.generation.map((item) => (
                                                     <option key={item.voiceId} value={item.voiceId}>
                                                         {item.label}
                                                     </option>
@@ -211,6 +271,55 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         onMouseDown={(event) => event.stopPropagation()}
                     />
                 </SettingGroup>
+                {isMinimax ? (
+                    <>
+                        <SettingGroup title={t("settingsPanels.audio.emotion")} color={theme.node.muted}>
+                            <div className="flex flex-wrap gap-2">
+                                <OptionPill selected={!config.audioEmotion} theme={theme} onClick={() => onConfigChange("audioEmotion", "")}>
+                                    {t("settingsPanels.audio.emotionAuto")}
+                                </OptionPill>
+                                {minimaxEmotionOptions.map((emotion) => (
+                                    <OptionPill key={emotion} selected={config.audioEmotion === emotion} theme={theme} onClick={() => onConfigChange("audioEmotion", emotion)}>
+                                        {t(`settingsPanels.audio.emotions.${emotion}`)}
+                                    </OptionPill>
+                                ))}
+                            </div>
+                            <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
+                                {t("settingsPanels.audio.emotionHint")}
+                            </div>
+                        </SettingGroup>
+                        <SettingGroup title={t("settingsPanels.audio.pitchVol")} color={theme.node.muted}>
+                            <SliderRow label={t("settingsPanels.audio.pitch")} min={-12} max={12} step={1} value={config.audioPitch} fallback={0} theme={theme} onChange={(value) => onConfigChange("audioPitch", value)} />
+                            <SliderRow label={t("settingsPanels.audio.vol")} min={0.1} max={10} step={0.1} value={config.audioVol} fallback={1} theme={theme} onChange={(value) => onConfigChange("audioVol", value)} />
+                        </SettingGroup>
+                        <SettingGroup title={t("settingsPanels.audio.voiceModify")} color={theme.node.muted}>
+                            {format === "pcm" ? (
+                                <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
+                                    {t("settingsPanels.audio.voiceModifyPcmGated")}
+                                </div>
+                            ) : (
+                                <>
+                                    <SliderRow label={t("settingsPanels.audio.modifyPitch")} min={-100} max={100} step={1} value={config.audioModifyPitch} fallback={0} theme={theme} onChange={(value) => onConfigChange("audioModifyPitch", value)} />
+                                    <SliderRow label={t("settingsPanels.audio.modifyIntensity")} min={-100} max={100} step={1} value={config.audioModifyIntensity} fallback={0} theme={theme} onChange={(value) => onConfigChange("audioModifyIntensity", value)} />
+                                    <SliderRow label={t("settingsPanels.audio.modifyTimbre")} min={-100} max={100} step={1} value={config.audioModifyTimbre} fallback={0} theme={theme} onChange={(value) => onConfigChange("audioModifyTimbre", value)} />
+                                    <div className="flex flex-wrap gap-2">
+                                        <OptionPill selected={!config.audioSoundEffect} theme={theme} onClick={() => onConfigChange("audioSoundEffect", "")}>
+                                            {t("settingsPanels.audio.soundEffectNone")}
+                                        </OptionPill>
+                                        {minimaxSoundEffectOptions.map((effect) => (
+                                            <OptionPill key={effect} selected={config.audioSoundEffect === effect} theme={theme} onClick={() => onConfigChange("audioSoundEffect", effect)}>
+                                                {t(`settingsPanels.audio.soundEffects.${effect}`)}
+                                            </OptionPill>
+                                        ))}
+                                    </div>
+                                </>
+                            )}
+                            <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
+                                {t("settingsPanels.audio.gatedParamsHint")}
+                            </div>
+                        </SettingGroup>
+                    </>
+                ) : null}
                 {isMinimax ? null : (
                     <SettingGroup title={t("settingsPanels.audio.instructions")} color={theme.node.muted}>
                         <textarea
@@ -244,5 +353,19 @@ function SettingGroup({ title, color, children }: { title: string; color: string
             </div>
             {children}
         </div>
+    );
+}
+
+/** 数值滑杆行：空/缺省显示上游默认值，拖动写字符串值（与 AiConfig 字段口径一致）。 */
+function SliderRow({ label, min, max, step, value, fallback, theme, onChange }: { label: string; min: number; max: number; step: number; value?: string; fallback: number; theme: CanvasTheme; onChange: (value: string) => void }) {
+    const num = value === undefined || value.trim() === "" || !Number.isFinite(Number(value)) ? fallback : Number(value);
+    return (
+        <label className="flex items-center gap-2 text-xs" style={{ color: theme.node.muted }} onMouseDown={(event) => event.stopPropagation()}>
+            <span className="w-20 shrink-0">{label}</span>
+            <input type="range" min={min} max={max} step={step} value={num} className="min-w-0 flex-1" onChange={(event) => onChange(event.target.value)} />
+            <span className="w-10 shrink-0 text-right tabular-nums" style={{ color: theme.node.text }}>
+                {num}
+            </span>
+        </label>
     );
 }

@@ -44,6 +44,15 @@ export type AiConfig = {
     audioFormat: string;
     audioSpeed: string;
     audioInstructions: string;
+    /** MiniMax 原生语音可选参数（情绪/音高/音量/音色修正/音效，口径见 lib/audio-generation）：
+     * 可选字段，缺省/空串 = 不发送；值来自节点 metadata 合并，全局设置不提供入口。 */
+    audioEmotion?: string;
+    audioPitch?: string;
+    audioVol?: string;
+    audioModifyPitch?: string;
+    audioModifyIntensity?: string;
+    audioModifyTimbre?: string;
+    audioSoundEffect?: string;
     videoSeconds: string;
     vquality: string;
     videoGenerateAudio: string;

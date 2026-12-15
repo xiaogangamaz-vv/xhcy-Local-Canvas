@@ -103,6 +103,14 @@ export type CanvasNodeMetadata = {
     audioFormat?: string;
     audioSpeed?: string;
     audioInstructions?: string;
+    // MiniMax 原生语音可选参数（口径见 lib/audio-generation）：空/缺省 = 不发送。
+    audioEmotion?: string;
+    audioPitch?: string;
+    audioVol?: string;
+    audioModifyPitch?: string;
+    audioModifyIntensity?: string;
+    audioModifyTimbre?: string;
+    audioSoundEffect?: string;
     references?: string[];
     naturalWidth?: number;
     naturalHeight?: number;

@@ -53,6 +53,11 @@ export const toolNames = [
     "canvas_create_script",
     "canvas_script_action",
     "canvas_episode_check",
+    "canvas_get_director_scene",
+    "canvas_director_scene_action",
+    "canvas_director_capture",
+    "canvas_list_custom_actions",
+    "canvas_run_custom_action",
     "project_memory_update",
     "ask_user",
     "run_subagents",
@@ -157,6 +162,117 @@ const scriptActionShape = {
     step: z.number().int().min(0).max(5).optional(),
 };
 
+const vec3Schema = z.tuple([z.number(), z.number(), z.number()]);
+const directorPoseSchema = z
+    .object({
+        headPitch: z.number().optional(),
+        headYaw: z.number().optional(),
+        torsoPitch: z.number().optional(),
+        armLeftPitch: z.number().optional(),
+        armRightPitch: z.number().optional(),
+        armLeftSpread: z.number().optional(),
+        armRightSpread: z.number().optional(),
+        legLeftPitch: z.number().optional(),
+        legRightPitch: z.number().optional(),
+    })
+    .strict();
+/**
+ * 导演台物体可写字段：add 的 object 与 update 的 patch 共用（object 另带 id/kind）。
+ * strict 拒绝未知字段——拼错字段名在 schema 层就回给模型改，不静默剥键；
+ * 语义校验（锁定、分组/引用存在、颜色格式）在 web 侧 scene-agent 整单执行。
+ */
+const directorObjectPatchSchema = z
+    .object({
+        name: z.string().min(1).max(200).optional(),
+        position: vec3Schema.optional(),
+        rotationY: z.number().optional(),
+        scale: vec3Schema.optional(),
+        color: z.string().optional(),
+        visible: z.boolean().optional(),
+        locked: z.boolean().optional(),
+        groupId: z.string().nullable().optional(),
+        propId: z.string().nullable().optional(),
+        lightType: z.enum(["point", "spot", "directional"]).nullable().optional(),
+        lightIntensity: z.number().optional(),
+        crowdRows: z.number().optional(),
+        crowdCols: z.number().optional(),
+        crowdSpacing: z.number().optional(),
+        bodyHeight: z.number().optional(),
+        bodyBuild: z.number().optional(),
+        groundSnap: z.boolean().optional(),
+        modelAssetName: z.string().nullable().optional(),
+        modelFormat: z.enum(["glb", "gltf", "obj", "ply-splat"]).nullable().optional(),
+        pose: directorPoseSchema.optional(),
+    })
+    .strict();
+const directorCameraPatchSchema = z
+    .object({
+        name: z.string().min(1).max(200).optional(),
+        position: vec3Schema.optional(),
+        target: vec3Schema.optional(),
+        fov: z.number().optional(),
+        followObjectId: z.string().nullable().optional(),
+        lookAtObjectId: z.string().nullable().optional(),
+    })
+    .strict();
+
+/** director_scene_action 入参形状：op 与专用工具 canvas_director_scene_action 共用。action 结构化枚举，逐项字段按动作取用。 */
+const directorSceneActionShape = {
+    nodeId: z.string().min(1),
+    action: z.enum([
+        "add_object",
+        "update_object",
+        "remove_object",
+        "add_camera",
+        "update_camera",
+        "remove_camera",
+        "set_active_camera",
+        "add_group",
+        "remove_group",
+        "set_panorama",
+        "add_keyframe",
+        "remove_keyframe",
+    ]),
+    object: directorObjectPatchSchema
+        .extend({
+            id: z.string().min(1).optional(),
+            kind: z.enum(["box", "cylinder", "sphere", "character", "prop", "light", "empty", "crowd", "model"]).optional(),
+        })
+        .optional(),
+    objectId: z.string().min(1).optional(),
+    patch: directorObjectPatchSchema.optional(),
+    camera: directorCameraPatchSchema.extend({ id: z.string().min(1).optional() }).optional(),
+    cameraId: z.string().min(1).optional(),
+    cameraPatch: directorCameraPatchSchema.optional(),
+    group: z.object({ id: z.string().min(1).optional(), name: z.string().min(1).max(200).optional() }).strict().optional(),
+    groupId: z.string().min(1).optional(),
+    panorama: z
+        .object({
+            imageUrl: z.string().nullable().optional(),
+            rotationY: z.number().optional(),
+            radius: z.number().optional(),
+            skyColor: z.string().optional(),
+        })
+        .strict()
+        .nullable()
+        .optional(),
+    keyframe: z
+        .object({
+            trackId: z.string().min(1).optional(),
+            targetKind: z.enum(["camera", "object"]).optional(),
+            targetId: z.string().min(1).optional(),
+            property: z.enum(["position", "target", "rotationY", "fov"]).optional(),
+            time: z.number().optional(),
+            value: z.union([vec3Schema, z.number()]).optional(),
+            easing: z.enum(["linear", "easeIn", "easeOut", "easeInOut", "step"]).optional(),
+        })
+        .strict()
+        .optional(),
+    trackId: z.string().min(1).optional(),
+    keyframeId: z.string().min(1).optional(),
+    keyframeTime: z.number().optional(),
+};
+
 export const canvasOpSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("add_node"), nodeType: nodeTypeSchema.optional(), id: z.string().optional(), title: z.string().optional(), x: z.number().optional(), y: z.number().optional(), width: z.number().optional(), height: z.number().optional(), position: positionSchema.optional(), metadata: recordSchema.optional() }).passthrough(),
     z.object({ type: z.literal("update_node"), id: z.string(), patch: recordSchema.optional(), metadata: recordSchema.optional() }).passthrough(),
@@ -176,6 +292,9 @@ export const canvasOpSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("create_script"), id: z.string().optional(), position: positionSchema.optional(), ...createScriptShape }).passthrough(),
     z.object({ type: z.literal("script_action"), ...scriptActionShape }).passthrough(),
     z.object({ type: z.literal("episode_check"), nodeId: z.string().optional() }).passthrough(),
+    z.object({ type: z.literal("director_scene"), nodeId: z.string().optional() }).passthrough(),
+    z.object({ type: z.literal("director_scene_action"), ...directorSceneActionShape }).passthrough(),
+    z.object({ type: z.literal("director_capture"), nodeId: z.string().min(1), cameraId: z.string().optional() }).passthrough(),
 ]);
 
 const textNodeSchema = z.object({
@@ -257,6 +376,12 @@ export const toolInputSchemas = {
     canvas_create_script: z.object(createScriptShape),
     canvas_script_action: z.object(scriptActionShape),
     canvas_episode_check: z.object({ nodeId: z.string().optional() }),
+    canvas_get_director_scene: z.object({ nodeId: z.string().optional() }),
+    canvas_director_scene_action: z.object(directorSceneActionShape),
+    canvas_director_capture: z.object({ nodeId: z.string().min(1), cameraId: z.string().optional() }),
+    canvas_list_custom_actions: z.object({}).passthrough(),
+    // params 以 record 透传（参数槽位定义见 list 回执）；{{参数名}} 占位在 web 侧填充，未声明参数只登记不冒充消费。
+    canvas_run_custom_action: z.object({ actionId: z.string().min(1).optional(), name: z.string().min(1).optional(), params: recordSchema.optional() }),
     project_memory_update: z.object({ projectId: z.string().min(1), label: z.string().min(1), content: z.string().optional(), invalidate: z.boolean().optional() }),
     // 形状只做宽松校验（选项/问题数量、选择数范围、应答规则等语义校验在 agent/asks.ts 的 validateAskSpec 里，
     // 非法时以可读的工具级错误回给模型修正，而不是 zod 的原始报错）。
@@ -290,7 +415,7 @@ export const toolDescriptions: Record<ToolName, string> = {
     canvas_get_node: "按节点 ID 读取单个节点的内容；图片 dataUrl 只回元信息（类型/字节数），超长文本字段会截断并在回执 truncations 里点名字段与原长；读回《项目状态》、卖点库、分镜表等长文本节点时用它，fields 可只取需要的字段。",
     canvas_get_selection: "读取当前网页画布选中的节点。",
     canvas_export_snapshot: "导出当前画布快照，用于理解布局。",
-    canvas_apply_ops: "批量操作当前网页画布。ops 支持 add_node、update_node、delete_node、delete_connections、connect_nodes、insert_between（在一条已有连线中间插入新节点）、align_nodes（按 left/right/top/bottom/centerX/centerY 对齐一组节点）、distribute_nodes（横向/纵向等距分布一组节点）、set_viewport、select_nodes、run_generation、subjects_save（按 name+kind 把主体存入主体库，同名同类则更新，回执带 subject id 与 created/updated；锁定图只传引用不传图片字节）、docs_write / docs_delete（写/删当前项目文档树里的文档，与 canvas_docs_write / canvas_docs_delete 同口径）、edit_timeline（改成片时间线：顺序/时长/停用/转场/轨道，与 canvas_edit_timeline 同口径）、create_script / script_action / episode_check（剧本专用工具，与 canvas_create_script 等同口径）。传 validateOnly: true 时只干跑校验并返回逐条回执，不改动画布——大批量改动先干跑再真跑。",
+    canvas_apply_ops: "批量操作当前网页画布。ops 支持 add_node、update_node、delete_node、delete_connections、connect_nodes、insert_between（在一条已有连线中间插入新节点）、align_nodes（按 left/right/top/bottom/centerX/centerY 对齐一组节点）、distribute_nodes（横向/纵向等距分布一组节点）、set_viewport、select_nodes、run_generation、subjects_save（按 name+kind 把主体存入主体库，同名同类则更新，回执带 subject id 与 created/updated；锁定图只传引用不传图片字节）、docs_write / docs_delete（写/删当前项目文档树里的文档，与 canvas_docs_write / canvas_docs_delete 同口径）、edit_timeline（改成片时间线：顺序/时长/停用/转场/轨道，与 canvas_edit_timeline 同口径）、create_script / script_action / episode_check（剧本专用工具，与 canvas_create_script 等同口径）、director_scene / director_scene_action / director_capture（导演台专用工具，与 canvas_get_director_scene 等同口径）。传 validateOnly: true 时只干跑校验并返回逐条回执，不改动画布——大批量改动先干跑再真跑。",
     canvas_create_node: "创建任意类型节点：text、image、config、video、audio、character、style（风格节点：metadata.directorSelections/stylePalette/styleGrading，连到生成节点后拼风格后缀）。适合创建占位图、媒体占位、配置节点或自定义 metadata 节点。",
     canvas_create_attachment_nodes: "把当前对话中用户上传的图片附件创建成真实画布图片节点。attachmentIds 使用本轮附件清单中的 ID；返回的节点 ID 可传给 canvas_create_generation_flow.referenceNodeIds 作为生成参考图。",
     canvas_create_text_node: "在当前画布创建单个文本节点。",
@@ -329,6 +454,11 @@ export const toolDescriptions: Record<ToolName, string> = {
     canvas_create_script: "新建剧本（分镜表）节点：传 shots（镜头数组，每镜可给 title 画面描述、shotSize 景别、duration 时长秒、dialogue 台词、speaker 说话人、sceneRef 场景、characterNodeIds 角色节点）或 scriptText 剧本正文，至少给一个；episodeNo 标集数、title 缺省按集数生成。景别/时长由画布侧归一、镜头 id 自动分配；新建剧本确认位为空——剧本/分镜表/交付的确认只能由用户在画布上点，你不能替用户确认。回执 script 摘要与 createdNodes 给出节点 id，后续改镜用 canvas_script_action、体检用 canvas_episode_check。不要再手写 metadata.storyboard 原始结构建剧本。",
     canvas_script_action: "对已有剧本节点做结构化操作：append_shots 追加镜头（自动续号）、replace_shots 整表替换（镜头 id 与已生成产物按内容继承）、update_shot 改单镜（shotId 优先、其次 shotNo，patch 只改给出的字段）、remove_shots 删单镜并重新编号、set_step 只移动当前 Step 定位（0–5）。确认位（confirmedSteps）不在本工具能力内：任何动作都保留用户已确认的状态，你不能确认或撤销确认。整单成败，失败逐条回执原因。",
     canvas_episode_check: "分集检查（只读，不改画布、不扣费）：体检剧本节点的镜号连续性、每镜标题/景别/时长缺失、failed 镜头、失效的角色引用，并回阶段进度与总时长。nodeId 缺省时查画布上全部剧本节点。交付或批量生成前先跑一遍，按回执 episodeCheck.issues 逐条修（修镜用 canvas_script_action）。",
+    canvas_get_director_scene: "读 3D 导演台场景摘要（只读，不改画布、不扣费）：物体（id/kind/名称/位置/朝向/颜色/显隐/锁定/分组，角色带体型与姿势、灯光带类型与强度）、机位（位置/注视/fov/当前机位/跟随注视）、分组、全景、动画轨道概览。nodeId 缺省时查画布上全部导演台节点。改场景前先用它确认物体/机位 id，不要凭记忆猜 id，也不要手写 metadata.directorScene 原始结构。回执在 directorScene 数组里。",
+    canvas_director_scene_action: "对导演台节点做一条结构化场景操作：add_object 添加物体（object.kind 必填：box/cylinder/sphere/character/prop/light/empty/crowd/model，可带 name/position[x,y,z]米/rotationY 弧度/scale/color #rrggbb/visible/groupId/lightType/lightIntensity/bodyHeight/bodyBuild/pose 关节角弧度）、update_object 改物体（objectId+patch 只改给出字段，pose 按关节合并）、remove_object 删物体、add_camera 添加机位（camera{name,position,target,fov}）、update_camera 改机位（cameraId+cameraPatch）、remove_camera 删机位、set_active_camera 设当前机位（cameraId）、add_group 添加分组（group{name}，再用 update_object 的 patch.groupId 移入物体）、remove_group 删分组（groupId，组内物体保留）、set_panorama 设全景（panorama{imageUrl,rotationY,radius,skyColor}，传 null 清除；imageUrl 不接受 data: 图片字节）、add_keyframe 加动画关键帧（keyframe{targetKind:camera/object,targetId,property:position/target/rotationY/fov,time 秒,value,easing}，轨道不存在自动新建）、remove_keyframe 删关键帧（trackId+keyframeId 或 keyframeTime）。锁定物体拒绝修改/删除/加关键帧，解锁只能用户在编辑器做。整单成败，失败逐条回执原文原因，按回执修正重试。回执 director 摘要写明实际改了什么。",
+    canvas_director_capture: "触发导演台截图落图片节点。当前执行面没有已挂载的编辑器视口句柄，无法真实渲染：本工具会明示返回 available:false 与不可用原因，不会冒充已截图。收到不可用回执时原样转述用户（请用户打开导演台编辑器点「截图到画布」），不要声称截图已落画布。",
+    canvas_list_custom_actions: "列出用户保存的自定义动作（id、名称、步骤数、步骤类型、参数/槽位定义 params 与 slots），不执行。运行前先用它确认动作存在、id 与参数口径；回执 corrupt 为 true 时动作存储已损坏只读，不要尝试运行或写入。",
+    canvas_run_custom_action: "运行一个用户保存的自定义动作：actionId 优先、或按 name 定位（同名多个会报错要求改用 id）。params 以对象透传：步骤标题/提示词里的 {{参数名}} 占位会被填充，参数定义见 canvas_list_custom_actions 的 params/slots；未被占位消费的参数只在回执 paramsReceived 登记。执行走画布同一 ops 执行面（含锁定防线、可撤销）；回执 applied/failures 写明实际应用步数与逐条失败原因，据此向用户汇报，不要把部分失败说成全部成功。",
     project_memory_update: "维护当前画布项目的长期记忆（已确认决策、卖点库、角色设定、风格约束、项目状态等跨会话事实）。projectId 传当前画布项目 id（见 canvas_get_state 返回的 projectId，或开局注入的项目记忆一节里标注的 id），label 用稳定名（如《项目状态》、卖点库、已确认决策、角色设定、风格约束）。传 content 做新增/更新；传 invalidate: true 把该 label 的旧条目标记失效（失效条目保留备查、不再注入，旧条目被推翻时先失效再写新条目）。新会话开局时有效条目会自动注入上下文。关键确认、定版、卖点定稿后应同步调用本工具。由本地 Agent 直接处理，不经过画布网页。",
     ask_user: "暂停当前回合，在画布的 Agent 面板里向用户发一张结构化提问卡，等用户点选作答后才返回（最长等 540 秒）。只在决定确实属于用户、且能列出明确选项时用：创意方向拍板、破坏性操作确认、长耗时生成前的关键选择。不要拿它问开放式问题，也不要问你自己能从画布或上下文查到的事。单问：传 prompt + options（2..12 个，每个 {label, id?, description?}），maxSelections 缺省 1（单选），多选时调大它，minSelections 是最少必选数，allowOther: true 时用户可另填自由文本。多问：改传 questions（1..8 题，每题 {prompt, options?, maxSelections?, allowOther?, required?}，可加顶层 prompt 说明为何发问），一组相关问题一次问完。注意参数形状：questions 必须始终是数组，只问一题也要包成单元素数组 questions: [{…}]，不要把单个问题对象直接当 questions 传，也不要把整个入参序列化成 JSON 字符串再传。返回 {status:\"answered\", selected, otherText} 或多问的 {status:\"answered\", answers:{题id:{selected, otherText}}}。status 为 cancelled（用户跳过）或 expired（超时未答）时表示用户没有作答：不要替用户做这个决定，也不要立即重复提问，基于已有信息保守继续，或结束本轮并说明在等用户确认。",
     run_subagents: "把 2..4 件互相独立的子任务并行分发给子代理执行，收齐结论后汇总（适合多路调研、并行核对、拆开核查这类不需要彼此等待的活；有先后依赖的步骤不要拆）。tasks 每条给 name（短名）与 task（把要做的事、要查的对象、期望产出写清），guide 写所有子任务共用的背景（项目、画布现状、口径）。每个子代理是全新会话：看不到本回合的对话历史，只能靠 guide+task 理解任务；能读写画布，但不能再分发子任务、不能向用户提问、不能调用任何生成工具（生成决策由你汇总后走正常确认流程）。返回 {results:[{name, status:\"done\"|\"error\"|\"aborted\", reply, toolCalls}]}，reply 每条最长 800 字，单条失败不影响其余。仅内置 Agent（原生模式）可用。可传 team 指定团队包（如 storyboard-team），每条 task 可传 preset 指定包内成员（成员自带角色提示词与技能）；查无此 team/preset 会明确报错。",

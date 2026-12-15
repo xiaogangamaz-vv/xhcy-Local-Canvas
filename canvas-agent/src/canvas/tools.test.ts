@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { compactCanvasState, fullCanvasNode } from "./tools.js";
+import { compactCanvasState, findLockedTargets, fullCanvasNode, validateToolCall } from "./tools.js";
 import type { CanvasNode, CanvasSnapshot } from "./types.js";
 
 type TieredState = {
@@ -136,4 +136,22 @@ test("tiered canvas state: missing focusNodeIds and viewport fall back gracefull
     assert.equal(state.nodes[0].metadata?.content, "内容");
     assert.equal(state.generationSummary.total, 1);
     assert.equal(state.groups, undefined);
+});
+
+test("director_scene_action on a locked canvas node is a locked write target; read/capture are not", () => {
+    const snapshot = {
+        projectId: "p1",
+        title: "p1",
+        nodes: [{ id: "d1", type: "director3d", title: "导演台", position: { x: 0, y: 0 }, width: 400, height: 300, metadata: { locked: true } }],
+        connections: [],
+        selectedNodeIds: [],
+        viewport: { x: 0, y: 0, k: 1 },
+    } as unknown as CanvasSnapshot;
+    assert.deepEqual(findLockedTargets([{ type: "director_scene_action", nodeId: "d1", action: "add_object" }], snapshot).map((n) => n.id), ["d1"]);
+    assert.deepEqual(findLockedTargets([{ type: "director_scene", nodeId: "d1" }, { type: "director_capture", nodeId: "d1" }], snapshot), []);
+    // 硬校验：导演台工具目标节点不存在时拦截，存在时放行；get 不带 nodeId 放行。
+    assert.match(String(validateToolCall("canvas_director_scene_action", { nodeId: "missing", action: "add_object" }, snapshot)), /目标节点不存在/);
+    assert.equal(validateToolCall("canvas_director_scene_action", { nodeId: "d1", action: "add_object" }, snapshot), null);
+    assert.equal(validateToolCall("canvas_get_director_scene", {}, snapshot), null);
+    assert.match(String(validateToolCall("canvas_director_capture", { nodeId: "missing" }, snapshot)), /目标节点不存在/);
 });

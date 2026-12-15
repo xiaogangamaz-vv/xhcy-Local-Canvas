@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
     AUDIO_DECODE_MAX_BYTES,
+    applyGainDb,
     audioDecodeGate,
     computePeaks,
     detectSilenceSplits,
@@ -135,16 +136,16 @@ describe("audio-tools wav/gate/time", () => {
 describe("audio toolbar config", () => {
     test("normalize keeps order, dedupes, drops unknown", () => {
         expect(normalizeAudioQuickToolIds(["split", "bogus", "trim", "split", 3])).toEqual(["split", "trim"]);
-        expect(readAudioQuickToolsConfig(null).ids).toEqual(["trim", "speed", "split", "saveVoice", "download"]);
+        expect(readAudioQuickToolsConfig(null).ids).toEqual(["trim", "speed", "split", "gain", "saveVoice", "download"]);
         expect(readAudioQuickToolsConfig({ ids: ["trim"], showLabels: false })).toEqual({ ids: ["trim"], showLabels: false });
         expect(readAudioQuickToolsConfig(["speed"])).toEqual({ ids: ["speed"], showLabels: true });
     });
 
     test("move/visible are immutable with same-reference no-ops", () => {
         const ids = readAudioQuickToolsConfig(null).ids;
-        expect(moveAudioQuickToolId(ids, "trim", 1)).toEqual(["speed", "trim", "split", "saveVoice", "download"]);
+        expect(moveAudioQuickToolId(ids, "trim", 1)).toEqual(["speed", "trim", "split", "gain", "saveVoice", "download"]);
         expect(moveAudioQuickToolId(ids, "trim", -1)).toBe(ids);
-        expect(setAudioQuickToolVisible(ids, "trim", false)).toEqual(["speed", "split", "saveVoice", "download"]);
+        expect(setAudioQuickToolVisible(ids, "trim", false)).toEqual(["speed", "split", "gain", "saveVoice", "download"]);
         expect(setAudioQuickToolVisible(ids, "trim", true)).toBe(ids);
     });
 });
@@ -170,5 +171,23 @@ describe("voice-library sample (存为音色)", () => {
         const raw = JSON.parse(serializeVoiceLibrary([preset]));
         raw.presets[0].sample = "broken";
         expect(parseVoiceLibrary(JSON.stringify(raw))).toBeNull();
+    });
+});
+
+describe("audio-tools gain (batch5 lane E)", () => {
+    test("0dB copies, +6dB roughly doubles, clamps at full scale", () => {
+        const input = [new Float32Array([0.25, -0.25, 0.9])];
+        expect(applyGainDb(input, 0)[0][2]).toBeCloseTo(0.9, 6);
+        const boosted = applyGainDb(input, 6)[0];
+        expect(boosted[0]).toBeCloseTo(0.4988, 3);
+        expect(boosted[2]).toBe(1);
+        expect(input[0][0]).toBe(0.25);
+    });
+
+    test("gain clamps to [-24, +24] dB and non-finite falls back to 0", () => {
+        const input = [new Float32Array([0.5])];
+        expect(applyGainDb(input, 999)[0][0]).toBe(1);
+        expect(applyGainDb(input, -999)[0][0]).toBeCloseTo(0.5 * Math.pow(10, -24 / 20), 6);
+        expect(applyGainDb(input, Number.NaN)[0][0]).toBe(0.5);
     });
 });

@@ -175,6 +175,13 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,
         audioInstructions: node?.metadata?.audioInstructions || config.audioInstructions || defaultConfig.audioInstructions,
+        audioEmotion: node?.metadata?.audioEmotion ?? config.audioEmotion,
+        audioPitch: node?.metadata?.audioPitch ?? config.audioPitch,
+        audioVol: node?.metadata?.audioVol ?? config.audioVol,
+        audioModifyPitch: node?.metadata?.audioModifyPitch ?? config.audioModifyPitch,
+        audioModifyIntensity: node?.metadata?.audioModifyIntensity ?? config.audioModifyIntensity,
+        audioModifyTimbre: node?.metadata?.audioModifyTimbre ?? config.audioModifyTimbre,
+        audioSoundEffect: node?.metadata?.audioSoundEffect ?? config.audioSoundEffect,
         count: String(node?.metadata?.count || (mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count),
     };
 }
