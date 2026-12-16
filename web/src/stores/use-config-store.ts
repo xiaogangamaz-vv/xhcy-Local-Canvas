@@ -248,6 +248,24 @@ export function resolveAgentModelValue(config: AiConfig, sessionValue = "") {
     return config.textModel;
 }
 
+/**
+ * 提示词优化/翻译的文本模型选择：只在渠道就绪（baseUrl + apiKey 非空）的文本模型里选，
+ * 优先 config.textModel（归一后仍在就绪集合内）、其次调用方当前模型（如节点已选的文本模型）、
+ * 否则就绪集合第一个。textModel 失效（如默认 default::gpt-5.5 而渠道已换平台模型）时回退到
+ * 真正可用的模型，不再拿一个不存在的模型去撞就绪检查、永远弹配置弹窗。
+ * fellBack = 选中的不是 config.textModel 本身，调用方据此把选择记回 textModel；
+ * 无可用文本模型返回空 model，由调用方明示下一步。
+ */
+export function resolveTextAssistModel(config: AiConfig, currentModel?: string): { model: string; fellBack: boolean } {
+    const ready = selectableModelsByCapability(config, "text").filter((model) => isAiConfigReady(config, model));
+    if (!ready.length) return { model: "", fellBack: false };
+    const preferred = normalizeModelOptionValue(config.textModel, config.channels);
+    if (preferred && ready.includes(preferred)) return { model: preferred, fellBack: false };
+    const current = normalizeModelOptionValue(currentModel, config.channels);
+    if (current && ready.includes(current)) return { model: current, fellBack: true };
+    return { model: ready[0], fellBack: true };
+}
+
 /** The user script (if any) attached to a model; empty string means use the system default call. */
 export function resolveModelScript(config: AiConfig, value: string) {
     return findChannelModel(config, value)?.model.script?.trim() || "";

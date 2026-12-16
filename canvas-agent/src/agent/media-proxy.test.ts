@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioGetVoiceRequest, parseAudioSpeechRequest, parseAudioT2aRequest, parseVideoRequest, proxyAudioGetVoice, proxyAudioSpeech, proxyAudioT2a, proxyVideoRequest } from "./media-proxy.js";
+import { CHAT_PROXY_TIMEOUT_MS, MediaProxyUpstreamError, MediaProxyValidationError, parseAudioGetVoiceRequest, parseAudioSpeechRequest, parseAudioT2aRequest, parseChatCompletionsRequest, parseVideoRequest, proxyAudioGetVoice, proxyAudioSpeech, proxyAudioT2a, proxyChatCompletions, proxyVideoRequest } from "./media-proxy.js";
 
 function captureFetch(response: Response) {
     const seen: { url?: string; method?: string; authorization?: string; contentType?: string; body?: unknown } = {};
@@ -205,6 +205,61 @@ test("audio get-voice request parsing validates the channel pair like the t2a pr
     assert.equal(parsed.apiKey, "good-key");
     assert.throws(() => parseAudioGetVoiceRequest({ baseUrl: "https://example.com" }), /缺少 API Key/);
     assert.throws(() => parseAudioGetVoiceRequest({ baseUrl: "ftp://example.com", apiKey: "good-key" }), /http\/https/);
+});
+
+test("chat completions request parsing requires a model and a non-empty messages array and normalizes the base url", () => {
+    const chatBody = { model: "gpt-text", messages: [{ role: "user", content: "把这段提示词优化一下" }], temperature: 0.7 };
+    const parsed = parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: chatBody });
+    assert.equal(parsed.baseUrl, "https://example.com/v1");
+    assert.equal(parsed.apiKey, "good-key");
+    assert.deepEqual(parsed.body, chatBody);
+    // 文本超时口径：300 秒，与生图代理同量级（长于语音 120 秒）。
+    assert.equal(CHAT_PROXY_TIMEOUT_MS, 300_000);
+    // body 形状不对明确报错。
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key" }), /缺少文本请求体/);
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: "text" }), /缺少文本请求体/);
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: [1, 2] }), /缺少文本请求体/);
+    // model 必须是非空文本。
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: { messages: chatBody.messages } }), /body\.model 必须是非空文本/);
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: { model: " ", messages: chatBody.messages } }), /body\.model 必须是非空文本/);
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: { model: 42, messages: chatBody.messages } }), /body\.model 必须是非空文本/);
+    // messages 必须是非空数组。
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: { model: "gpt-text" } }), /body\.messages 必须是非空数组/);
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: { model: "gpt-text", messages: "你好" } }), /body\.messages 必须是非空数组/);
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "good-key", body: { model: "gpt-text", messages: [] } }), /body\.messages 必须是非空数组/);
+    // 渠道两件套与音频代理同口径校验。
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", body: chatBody }), /缺少 API Key/);
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "https://example.com", apiKey: "含中文的key", body: chatBody }), /API Key 格式不对/);
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "ftp://example.com", apiKey: "good-key", body: chatBody }), /http\/https/);
+    assert.throws(() => parseChatCompletionsRequest({ baseUrl: "not a url", apiKey: "good-key", body: chatBody }), /渠道地址格式不对/);
+});
+
+test("proxyChatCompletions posts to /chat/completions, forces stream false and forwards the rest of the body as-is", async () => {
+    const payload = { id: "chatcmpl-1", choices: [{ message: { role: "assistant", content: "优化后的提示词" } }] };
+    const { seen, fetchFn } = captureFetch(new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } }));
+    const chatBody = { model: "gpt-text", messages: [{ role: "system", content: "你是提示词优化助手" }, { role: "user", content: "一只猫" }], temperature: 0.7, stream: true, extra_field: { keep: "me" } };
+    const result = await proxyChatCompletions(parseChatCompletionsRequest({ baseUrl: "https://api.example.com", apiKey: "good-key", body: chatBody }), { fetchFn });
+    assert.equal(seen.url, "https://api.example.com/v1/chat/completions");
+    assert.equal(seen.method, "POST");
+    assert.equal(seen.authorization, "Bearer good-key");
+    assert.equal(seen.contentType, "application/json");
+    // stream 被强制 false（代理回完整 JSON，不做流式透传），其余字段原样。
+    assert.deepEqual(seen.body, { ...chatBody, stream: false });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data, payload);
+});
+
+test("proxyChatCompletions keeps upstream error status and body in the envelope instead of throwing", async () => {
+    const errorPayload = { error: { message: "model not found", type: "one_api_error", code: "invalid_request" } };
+    const { fetchFn } = captureFetch(new Response(JSON.stringify(errorPayload), { status: 404, headers: { "content-type": "application/json" } }));
+    const result = await proxyChatCompletions(parseChatCompletionsRequest({ baseUrl: "https://api.example.com", apiKey: "k", body: { model: "nope", messages: [{ role: "user", content: "翻译" }] } }), { fetchFn });
+    assert.equal(result.status, 404);
+    assert.deepEqual(result.data, errorPayload);
+
+    const plain = captureFetch(new Response("upstream busy page", { status: 503, headers: { "content-type": "text/plain" } }));
+    const busy = await proxyChatCompletions(parseChatCompletionsRequest({ baseUrl: "https://api.example.com", apiKey: "k", body: { model: "gpt-text", messages: [{ role: "user", content: "翻译" }] } }), { fetchFn: plain.fetchFn });
+    assert.equal(busy.status, 503);
+    assert.equal(busy.data, "upstream busy page");
 });
 
 test("media proxy honours the timeout budget: a never-resolving upstream is aborted by the signal", async () => {

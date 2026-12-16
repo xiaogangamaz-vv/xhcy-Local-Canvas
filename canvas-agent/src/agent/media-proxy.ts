@@ -7,11 +7,15 @@ import { normalizeChatBaseUrl } from "./native.js";
  * 多步），代理不理解任务语义，只做带鉴权的通用转发，由 web 侧驱动每一步。
  * MiniMax 原生语音（/t2a_v2）是第三种形态：请求/响应都是 JSON（音频在 data.audio 的 hex 串里），
  * 代理只做带鉴权的原样转发并以信封回 {status, data}，hex 解码与错误语义都归 web 侧。
+ * 文本对话（/chat/completions）是第四种形态：图片节点「优化/翻译」走文本模型，同样被跨域预检
+ * 挡死；请求/响应都是 JSON，代理带鉴权原样转发（仅强制 stream:false 回完整 JSON），
+ * 以信封回 {status, data}，响应解析与错误语义归 web 侧。
  *
  * 边界值（明示）：
  * - AUDIO_PROXY_TIMEOUT_MS = 120_000（120 秒）：TTS 合成常态秒级返回，120 秒是上游卡死时的等待上限，超时即报错，不无限等。
  * - VIDEO_PROXY_TIMEOUT_MS = 120_000（120 秒）：视频建任务/查状态/删任务都是短请求，与音频同口径封顶 120 秒。
  * - VIDEO_CONTENT_PROXY_TIMEOUT_MS = 300_000（300 秒）：视频内容下载可能是几十 MB 的文件，对齐生图代理的 300 秒时限。
+ * - CHAT_PROXY_TIMEOUT_MS = 300_000（300 秒）：文本生成（优化/翻译）可长于语音合成的 120 秒，与生图代理同量级封顶 300 秒，超时即报错，不无限等。
  * - UPSTREAM_ERROR_BODY_LIMIT = 2_000（字符）：上游非 2xx 时响应体原文透传的截断上限（音频合成失败、视频取内容失败时），避免把整页 HTML 拦截页塞进错误文案。
  * - 视频 path 长度上限 512 字符，且只准站内相对路径（必须以 "/" 开头，禁 ".."、"\\"、"://"）：
  *   代理只转发到渠道 baseUrl 之下，不给借道访问任意地址的机会。
@@ -20,6 +24,7 @@ import { normalizeChatBaseUrl } from "./native.js";
 export const AUDIO_PROXY_TIMEOUT_MS = 120_000;
 export const VIDEO_PROXY_TIMEOUT_MS = 120_000;
 export const VIDEO_CONTENT_PROXY_TIMEOUT_MS = 300_000;
+export const CHAT_PROXY_TIMEOUT_MS = 300_000;
 const UPSTREAM_ERROR_BODY_LIMIT = 2_000;
 const VIDEO_PATH_LIMIT = 512;
 
@@ -66,6 +71,15 @@ export interface AudioGetVoiceRequest {
 }
 
 export type AudioGetVoiceResult = AudioT2aResult;
+
+export interface ChatCompletionsRequest {
+    baseUrl: string;
+    apiKey: string;
+    /** OpenAI 形对话 body（model / messages 及可选参数），代理只验 model/messages 形状，其余原样转发。 */
+    body: Record<string, unknown>;
+}
+
+export type ChatCompletionsResult = AudioT2aResult;
 
 export interface VideoProxyRequest {
     baseUrl: string;
@@ -158,6 +172,18 @@ export function parseAudioGetVoiceRequest(body: unknown): AudioGetVoiceRequest {
     return { baseUrl: normalizeChatBaseUrl(baseUrl), apiKey };
 }
 
+/** 校验文本对话转发入参：渠道两件套与音频代理同口径；body 必须是 JSON 对象，且 body.model 为非空文本、body.messages 为非空数组（其余字段不验、原样转发）。baseUrl 同音频代理解析时归一补 /v1，代发时拼 /chat/completions。 */
+export function parseChatCompletionsRequest(body: unknown): ChatCompletionsRequest {
+    const record = bodyRecord(body);
+    const { baseUrl, apiKey } = parseChannel(record);
+    const inner = record.body;
+    if (!inner || typeof inner !== "object" || Array.isArray(inner)) throw new MediaProxyValidationError("缺少文本请求体：body 必须是 JSON 对象");
+    const chatBody = inner as Record<string, unknown>;
+    if (typeof chatBody.model !== "string" || !chatBody.model.trim()) throw new MediaProxyValidationError("缺少文本模型：body.model 必须是非空文本");
+    if (!Array.isArray(chatBody.messages) || chatBody.messages.length === 0) throw new MediaProxyValidationError("缺少对话消息：body.messages 必须是非空数组");
+    return { baseUrl: normalizeChatBaseUrl(baseUrl), apiKey, body: chatBody };
+}
+
 /** 校验视频通用转发入参：method 只收 GET/POST/DELETE；path 只准站内相对路径（校验规则见文件头）。baseUrl 只去掉尾部斜杠，不补 /v1——path 由 web 侧给全。 */
 export function parseVideoRequest(body: unknown): VideoProxyRequest {
     const record = bodyRecord(body);
@@ -245,6 +271,32 @@ export async function proxyAudioGetVoice(input: AudioGetVoiceRequest, options: M
         method: "POST",
         headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({ voice_type: "all" }),
+        signal: AbortSignal.timeout(timeoutMs),
+    });
+    const raw = await response.text().catch(() => "");
+    let data: unknown = raw;
+    try {
+        data = JSON.parse(raw);
+    } catch {
+        // 上游回的不是 JSON（如拦截页/纯文本状态）：原文字符串交回 web 侧判断。
+    }
+    return { status: response.status, data };
+}
+
+/**
+ * 转发一次文本对话：POST {baseUrl}/chat/completions，带渠道 Key，body 原样 JSON 转发，
+ * 仅强制 stream:false——代理回完整 JSON 信封，不做流式透传（web 侧优化/翻译只要最终文本）。
+ * 与 t2a 同口径：任何上游状态都回 {status, data} 不抛错——上游错误原文随 data 交回 web 侧
+ * 透出；data 优先解析为 JSON，解析不了回原文字符串。网络/超时错误原样抛，由路由兜底。
+ * 超时用 CHAT_PROXY_TIMEOUT_MS（300 秒，文本生成可长于语音）。
+ */
+export async function proxyChatCompletions(input: ChatCompletionsRequest, options: MediaProxyOptions = {}): Promise<ChatCompletionsResult> {
+    const fetchFn = options.fetchFn ?? fetch;
+    const timeoutMs = options.timeoutMs ?? CHAT_PROXY_TIMEOUT_MS;
+    const response = await fetchFn(`${input.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ...input.body, stream: false }),
         signal: AbortSignal.timeout(timeoutMs),
     });
     const raw = await response.text().catch(() => "");

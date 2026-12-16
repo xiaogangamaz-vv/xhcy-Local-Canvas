@@ -4,7 +4,7 @@ import { App, Button, Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
-import { defaultConfig, modelOptionLabel, resolveModelForCapability, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, modelOptionLabel, resolveModelForCapability, resolveTextAssistModel, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import type { GenerationTaskOrigin } from "@/stores/use-generation-task-store";
 import { requestImageQuestion } from "@/services/api/image";
 import { isImeComposing } from "@/lib/keyboard-event";
@@ -66,6 +66,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
+    const updateConfig = useConfigStore((state) => state.updateConfig);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = modeOverride ?? defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
@@ -182,17 +183,20 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         submit();
     };
 
-    // 提示词优化/翻译：走既有文本渠道（requestImageQuestion + buildNodeConfig 的 text
-    // 模型解析，与反推提示词的文本生成同路径），结果回填提示词框供核对，不自动生成。
+    // 提示词优化/翻译：走既有文本渠道（requestImageQuestion，与反推提示词的文本生成同路径），
+    // 结果回填提示词框供核对，不自动生成。文本模型用 resolveTextAssistModel 在渠道就绪的文本
+    // 模型里选：textModel 失效时回退到可用模型并记回设置，不再永远弹配置弹窗用不了。
     const runPromptAssist = async (action: PromptAssistAction) => {
         const snapshot = prompt.trim();
         if (!snapshot || assistAction || mode === "audio") return;
-        const textConfig = buildNodeConfig(globalConfig, node, "text");
-        if (!isAiConfigReady(textConfig, textConfig.model)) {
-            message.warning(t("canvas.promptPanel.assistTextModelNotReady"));
+        const { model: chosen, fellBack } = resolveTextAssistModel(globalConfig, node.metadata?.model);
+        if (!chosen) {
+            message.warning(t("canvas.promptPanel.assistNoTextModel"));
             openConfigDialog(true);
             return;
         }
+        if (fellBack) updateConfig("textModel", chosen);
+        const textConfig = { ...buildNodeConfig(globalConfig, node, "text"), model: chosen };
         const controller = new AbortController();
         assistAbortRef.current = controller;
         setAssistAction(action);
@@ -210,7 +214,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
             message.success(t("canvas.promptPanel.assistDone"));
         } catch (error) {
             if (controller.signal.aborted) return;
-            message.error(t("canvas.promptPanel.assistFailed", { error: error instanceof Error ? error.message : String(error) }));
+            message.error(t("canvas.promptPanel.assistFailed", { model: modelOptionLabel(globalConfig, chosen), error: error instanceof Error ? error.message : String(error) }));
         } finally {
             if (assistAbortRef.current === controller) {
                 assistAbortRef.current = null;

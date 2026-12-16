@@ -11,6 +11,9 @@ type RequestOptions = { signal?: AbortSignal };
 // 视频成片下载可能很大，给到与生图代理同一量级（320 秒）。
 const AGENT_MEDIA_PROXY_TIMEOUT_MS = 140_000;
 const AGENT_VIDEO_BINARY_PROXY_TIMEOUT_MS = 320_000;
+// 文本代理整体超时与 Agent 侧 CHAT_PROXY_TIMEOUT_MS 对齐（300 秒）：文本生成可能长思考，
+// 不用音频/视频状态查询的 140 秒口径截断。
+const AGENT_CHAT_PROXY_TIMEOUT_MS = 300_000;
 
 /** 与 image.ts 同一实现：组合「整体超时 + 调用方取消」的 AbortSignal；cleanup 必须在请求结束后调用。 */
 function withTimeoutSignal(timeoutMs: number, outer?: AbortSignal) {
@@ -191,6 +194,45 @@ export async function proxyVideoRequest(params: AgentVideoRequestParams, options
         if (error instanceof DOMException && error.name === "AbortError") throw error;
         // fetch 连不上 Agent 是 TypeError，整体超时是 TimeoutError：都按传输层失败回 null。
         if (error instanceof TypeError || error instanceof DOMException) return null;
+        throw error;
+    } finally {
+        cleanup();
+    }
+}
+
+export type AgentChatCompletionsParams = {
+    baseUrl: string;
+    apiKey: string;
+    /** chat completions 形 body（model / messages / 文本参数 / stream:false），代理原样转发到 {baseUrl}/chat/completions。 */
+    body: unknown;
+};
+
+type AgentChatCompletionsEnvelope = { ok?: boolean; status?: number; data?: unknown; error?: string };
+
+/**
+ * 经本地 Agent 代理一次 chat completions（契约见 /agent/chat/completions）：Agent 未连接返回 null。
+ * 与 t2a 同口径回 {status, data} 信封：data 为上游 chat completions JSON，上游业务错误也照此
+ * 返回、状态码原样保留，由调用方解析 choices 或透出 error.message。代理自身拒绝
+ * （AgentApiError / ok:false）抛 scrub 后原文；超时抛 chatProxyTimeout、取消抛 requestCanceled，
+ * 不吞成 null。
+ */
+export async function tryAgentChatCompletions(params: AgentChatCompletionsParams, options?: RequestOptions): Promise<{ status: number; data: unknown } | null> {
+    const agent = resolveConnectedAgent();
+    if (!agent) return null;
+    const { signal, cleanup } = withTimeoutSignal(AGENT_CHAT_PROXY_TIMEOUT_MS, options?.signal);
+    try {
+        const data = await fetchAgentJson<AgentChatCompletionsEnvelope>(agent.endpoint, agent.token, "/agent/chat/completions", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(params),
+            signal,
+        });
+        if (data.ok === false) throw new Error(scrubPresentedErrorText(data.error || apiText("requestFailed")));
+        return { status: data.status ?? 200, data: data.data };
+    } catch (error) {
+        if (error instanceof AgentApiError) throw new Error(scrubPresentedErrorText(error.message));
+        if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(apiText("chatProxyTimeout"));
+        if (error instanceof DOMException && error.name === "AbortError") throw new Error(apiText("requestCanceled"));
         throw error;
     } finally {
         cleanup();

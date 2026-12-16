@@ -8,7 +8,7 @@ import { interruptClaudeTurn } from "../agent/claude.js";
 import { readCostSummary } from "../agent/cost-ledger.js";
 import { interruptNativeTurn, isCodexAvailable, isNativeTurnActive, listUpstreamModels, resolveNativeApproval } from "../agent/native.js";
 import { ImageProxyValidationError, parseImageEditRequest, parseImageGenerateRequest, proxyImageEdit, proxyImageGenerate } from "../agent/image-proxy.js";
-import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioGetVoiceRequest, parseAudioSpeechRequest, parseAudioT2aRequest, parseVideoRequest, proxyAudioGetVoice, proxyAudioSpeech, proxyAudioT2a, proxyVideoRequest } from "../agent/media-proxy.js";
+import { MediaProxyUpstreamError, MediaProxyValidationError, parseAudioGetVoiceRequest, parseAudioSpeechRequest, parseAudioT2aRequest, parseChatCompletionsRequest, parseVideoRequest, proxyAudioGetVoice, proxyAudioSpeech, proxyAudioT2a, proxyChatCompletions, proxyVideoRequest } from "../agent/media-proxy.js";
 import { agentErrorPayload, createTurnHandle, getProvider, type TurnHandle } from "../agent/host.js";
 import { getDefaultNativeHistoryStore, toDisplayMessages } from "../agent/native-history.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
@@ -785,6 +785,18 @@ export function startHttpServer() {
             throw error;
         }
         const result = await proxyAudioGetVoice(input);
+        res.json({ ok: true, status: result.status, data: result.data });
+    }));
+    /** 文本对话代理：图片节点「优化/翻译」走文本模型直连，平台渠道浏览器跨域预检被拒（生图/音频/视频已有 Agent 代理回退，文本此前没有），改经本地 Agent 代发 /chat/completions；回 JSON 信封 { ok, status, data }，上游状态与 body 原样保留（含上游错误原文），代理强制 stream:false 回完整 JSON 不做流式透传，解析归 web 侧；入参校验 400，其余错误走统一兜底。 */
+    app.post("/agent/chat/completions", route(async (req, res) => {
+        let input;
+        try {
+            input = parseChatCompletionsRequest(req.body);
+        } catch (error) {
+            if (error instanceof MediaProxyValidationError) return res.status(400).json({ ok: false, error: error.message });
+            throw error;
+        }
+        const result = await proxyChatCompletions(input);
         res.json({ ok: true, status: result.status, data: result.data });
     }));
     /** 视频代理：视频是任务式接口（建任务/轮询/取内容），Agent 只做带渠道 Key 的通用转发，任务语义归 web 侧。binary=false 回 JSON 信封 { ok, status, data }（上游状态原样保留，含 404）；binary=true 取内容，成功回二进制、上游错误 502 透传原文。 */

@@ -4,7 +4,8 @@ import i18n from "@/i18n";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { AgentApiError, fetchAgentJson } from "./canvas-agent";
-import { readAxiosError as readSharedAxiosError, readStatusError, scrubPresentedErrorText } from "./request";
+import { readApiErrorMessage, readAxiosError as readSharedAxiosError, readStatusError, scrubPresentedErrorText } from "./request";
+import { tryAgentChatCompletions } from "./agent-media-proxy";
 import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformAspectParams, platformExtraParamFields, platformRequestRuns } from "./image-platform-compat";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
@@ -1155,6 +1156,55 @@ async function requestChatCompletions(
     return { content: text };
 }
 
+function channelHost(baseUrl: string) {
+    try {
+        return new URL(baseUrl.trim()).host;
+    } catch {
+        return baseUrl.trim();
+    }
+}
+
+/**
+ * 文本直连网络层失败（跨域预检被拒等 fetch TypeError）时的 Agent 代理回退，与生图/音频同一口径：
+ * 经本地 Agent 代发一次 chat completions（非流式）。Agent 未连接（或连不上）不假装成功——抛带
+ * 模型名、渠道 host 与 networkUnreachable 原文的增强错误，明示启动本地 Agent 或开启本地代理；
+ * 上游 HTTP 错误透出原文/状态文案；成功把全文经 onDelta 回填一次，空内容走 noContent 口径。
+ */
+async function requestChatCompletionsViaAgentProxy(requestConfig: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: RequestOptions) {
+    let proxied: { status: number; data: unknown } | null;
+    try {
+        proxied = await tryAgentChatCompletions(
+            {
+                baseUrl: requestConfig.baseUrl,
+                apiKey: requestConfig.apiKey,
+                body: {
+                    model: requestConfig.model,
+                    messages: withSystemMessage(requestConfig, messages),
+                    ...buildChatCompletionTextParams(requestConfig),
+                    stream: false,
+                },
+            },
+            options,
+        );
+    } catch (error) {
+        // Agent 已配置但连不上（fetch TypeError）与未连接同 remedy：走下面的增强错误，不漏英文原文。
+        if (!(error instanceof TypeError)) throw new Error(readAxiosError(error, apiText("requestFailed")));
+        proxied = null;
+    }
+    if (!proxied) {
+        throw new Error(scrubPresentedErrorText(apiText("textNetworkHint", { model: requestConfig.model, host: channelHost(requestConfig.baseUrl), error: apiText("networkUnreachable") }), [requestConfig.apiKey]));
+    }
+    if (proxied.status >= 400) {
+        throw new Error(scrubPresentedErrorText(readApiErrorMessage(proxied.data) || readStatusError(proxied.status, apiText("requestFailed")), [requestConfig.apiKey]));
+    }
+    const payload = proxied.data as { choices?: Array<{ message?: { content?: unknown } }> } | null;
+    const rawContent = payload?.choices?.[0]?.message?.content;
+    const content = typeof rawContent === "string" ? rawContent : Array.isArray(rawContent) ? rawContent.map((part) => (part && typeof part === "object" && "text" in part ? String((part as { text?: unknown }).text ?? "") : "")).join("") : "";
+    const answer = content || apiText("noContent");
+    onDelta(answer);
+    return answer;
+}
+
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: RequestOptions) {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
     const script = resolveModelScript(config, config.model || config.textModel);
@@ -1197,6 +1247,11 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
         if (answer === apiText("noContent")) onDelta(answer);
         return answer;
     } catch (error) {
+        // 只回退网络层失败（fetch TypeError 等，isNetworkLayerFailure 口径）：HTTP 4xx/5xx 是上游
+        // 真实错误，回退会重复计费并掩盖问题；取消不回退；gemini 协议不同不回退，原样抛。
+        if ((requestConfig.apiFormat === "openai" || requestConfig.apiFormat === "openai-compat") && !options?.signal?.aborted && isNetworkLayerFailure(error)) {
+            return requestChatCompletionsViaAgentProxy(requestConfig, messages, onDelta, options);
+        }
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }
 }

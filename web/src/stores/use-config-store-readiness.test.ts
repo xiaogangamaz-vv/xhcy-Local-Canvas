@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { defaultConfig, guessCapability, isSelectableTextModel, resolveAgentModelValue, useConfigStore, type AiConfig } from "./use-config-store";
+import { defaultConfig, guessCapability, isSelectableTextModel, resolveAgentModelValue, resolveTextAssistModel, useConfigStore, type AiConfig } from "./use-config-store";
 
 // NB-3 触发条件钉死：生成面板的无 Key/无渠道引导与发送前拦截都以 isAiConfigReady 为准，
 // 与分发层（use-generation-dispatch）的拦截口径必须是同一个判定，不许面板另写一份。
@@ -95,5 +95,64 @@ describe("resolveAgentModelValue (#22 默认 Agent 模型)", () => {
     test("no text models at all: returns the text default as-is for the readiness check to surface", () => {
         const empty: AiConfig = { ...config, channels: [{ ...config.channels[0], models: [{ name: "img-a", capability: "image" }] }], textModel: "", agentModel: "c1::chat-b" };
         expect(resolveAgentModelValue(empty)).toBe("");
+    });
+});
+
+describe("resolveTextAssistModel (提示词优化/翻译选模型)", () => {
+    const config: AiConfig = {
+        ...defaultConfig,
+        channels: [
+            {
+                id: "c1",
+                name: "平台",
+                baseUrl: "https://ai.example.org",
+                apiKey: "sk-x",
+                apiFormat: "openai",
+                models: [
+                    { name: "img-a", capability: "image" },
+                    { name: "chat-a", capability: "text" },
+                    { name: "chat-b", capability: "text" },
+                ],
+            },
+            {
+                id: "c2",
+                name: "无 Key 渠道",
+                baseUrl: "https://api.example.com",
+                apiKey: "",
+                apiFormat: "openai",
+                models: [{ name: "chat-c", capability: "text" }],
+            },
+        ],
+        textModel: "c1::chat-b",
+    };
+
+    test("a valid textModel wins and is not a fallback", () => {
+        expect(resolveTextAssistModel(config)).toEqual({ model: "c1::chat-b", fellBack: false });
+        // 裸模型名归一后命中同一模型，也不算回退。
+        expect(resolveTextAssistModel({ ...config, textModel: "chat-a" })).toEqual({ model: "c1::chat-a", fellBack: false });
+    });
+
+    test("a stale textModel (default::gpt-5.5 after switching channels) falls back to the first ready text model", () => {
+        expect(resolveTextAssistModel({ ...config, textModel: "default::gpt-5.5" })).toEqual({ model: "c1::chat-a", fellBack: true });
+        expect(resolveTextAssistModel({ ...config, textModel: "" })).toEqual({ model: "c1::chat-a", fellBack: true });
+    });
+
+    test("currentModel is second priority when it is a ready text model; a non-text current model is ignored", () => {
+        const stale = { ...config, textModel: "default::gpt-5.5" };
+        expect(resolveTextAssistModel(stale, "c1::chat-b")).toEqual({ model: "c1::chat-b", fellBack: true });
+        expect(resolveTextAssistModel(stale, "c1::img-a")).toEqual({ model: "c1::chat-a", fellBack: true });
+        // textModel 有效时仍优先于 currentModel。
+        expect(resolveTextAssistModel(config, "c1::chat-a")).toEqual({ model: "c1::chat-b", fellBack: false });
+    });
+
+    test("a channel without an API key is not ready, even if textModel points at it", () => {
+        expect(resolveTextAssistModel({ ...config, textModel: "c2::chat-c" })).toEqual({ model: "c1::chat-a", fellBack: true });
+        const onlyKeyless: AiConfig = { ...config, channels: [config.channels[1]], textModel: "c2::chat-c" };
+        expect(resolveTextAssistModel(onlyKeyless)).toEqual({ model: "", fellBack: false });
+    });
+
+    test("no text models at all returns empty for the caller to surface the next step", () => {
+        const noText: AiConfig = { ...config, channels: [{ ...config.channels[0], models: [{ name: "img-a", capability: "image" }] }], textModel: "default::gpt-5.5" };
+        expect(resolveTextAssistModel(noText)).toEqual({ model: "", fellBack: false });
     });
 });
