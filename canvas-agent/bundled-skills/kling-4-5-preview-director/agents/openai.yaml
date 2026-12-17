@@ -1,0 +1,13 @@
+interface:
+  display_name: 可灵4.5 Preview 通用型AI视频导演
+  short_description: 可灵4.5 Preview 创意导演、三档创作自由度及视频提示词
+  default_prompt: 使用 $kling-4-5-preview-director，优先尝试纯文生视频，按我的创意选择合适的创作方式。
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

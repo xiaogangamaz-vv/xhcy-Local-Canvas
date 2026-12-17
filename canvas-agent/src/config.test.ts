@@ -106,3 +106,39 @@ test("seedBundledSkills never overwrites a skill the user already has", async ()
         fs.rmSync(base, { recursive: true, force: true });
     }
 });
+
+test("seedBundledSkills seeds the complete Kling director skill", async () => {
+    const { seedBundledSkills } = await import("./config.js");
+    const base = makeTempBase();
+    const workspace = path.join(base, "workspace");
+    try {
+        seedBundledSkills(workspace);
+        const skillDir = path.join(workspace, ".agents", "skills", "kling-4-5-preview-director");
+        const files = fs.readdirSync(skillDir, { recursive: true })
+            .filter((entry) => fs.statSync(path.join(skillDir, entry)).isFile())
+            .sort();
+        assert.deepEqual(files, [
+            "SKILL.md",
+            path.join("agents", "openai.yaml"),
+            path.join("assets", "icon.svg"),
+            path.join("references", "case-divine-calamity.md"),
+            path.join("references", "case-wanwujiemo.md"),
+            path.join("references", "case-yilifuren.md"),
+            path.join("references", "creative-method.md"),
+            path.join("references", "evaluation.md"),
+            path.join("references", "model-guide.md"),
+            path.join("references", "performance-and-dialogue.md"),
+            path.join("references", "visual-language.md"),
+            path.join("references", "xhcy-canvas-adaptation.md"),
+        ].sort());
+        const skill = fs.readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
+        assert.match(skill, /精准控制/);
+        assert.match(skill, /自由导演/);
+        assert.match(skill, /极限创作/);
+        assert.match(skill, /优先尝试纯文生视频/);
+        const adaptation = fs.readFileSync(path.join(skillDir, "references", "xhcy-canvas-adaptation.md"), "utf8");
+        assert.match(adaptation, /没有写死 Kling 4\.5 Preview/);
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
+});
