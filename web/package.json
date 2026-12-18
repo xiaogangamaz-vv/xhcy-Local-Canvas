@@ -38,6 +38,7 @@
         "localforage": "^1.10.0",
         "lucide-react": "^1.16.0",
         "motion": "^12.38.0",
+        "mp4-muxer": "^5.2.2",
         "nanoid": "^5.1.11",
         "quickjs-emscripten": "^0.32.0",
         "radix-ui": "^1.4.3",

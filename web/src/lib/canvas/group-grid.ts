@@ -211,6 +211,63 @@ export function moveGroupMember(nodes: readonly CanvasNodeData[], groupId: strin
     });
 }
 
+// ---------------------------------------------------------------- 智能排序
+
+export type GroupSortMode = "filename" | "reading" | "created";
+
+/** 文件名自然序：数字段按数值比（镜2 < 镜10），其余按本地化字符串比；标题相同按 id 稳定。 */
+export function compareNaturalTitle(a: string, b: string): number {
+    const chunks = (value: string) => value.split(/(\d+)/).filter(Boolean);
+    const left = chunks(a || "");
+    const right = chunks(b || "");
+    for (let index = 0; index < Math.max(left.length, right.length); index++) {
+        const x = left[index] ?? "";
+        const y = right[index] ?? "";
+        if (x === y) continue;
+        if (/^\d+$/.test(x) && /^\d+$/.test(y)) return Number(x) - Number(y);
+        return x.localeCompare(y, "zh-Hans-CN", { numeric: true });
+    }
+    return 0;
+}
+
+/**
+ * 位置阅读序：先按行分带（y 差小于两者较小高度的一半视为同一行），
+ * 行内按 x 从左到右；同行判定用成员自身高度，避免固定阈值在不同尺寸下失真。
+ */
+export function compareReadingOrder(a: CanvasNodeData, b: CanvasNodeData): number {
+    const band = Math.min(a.height, b.height) / 2;
+    if (Math.abs(a.position.y - b.position.y) > band) return a.position.y - b.position.y;
+    return a.position.x - b.position.x || a.position.y - b.position.y;
+}
+
+/**
+ * 智能排序（LibTV 对照补齐）：一键按文件名序/节点位置阅读序/创建时间
+ * 重排组内顺序，写实 groupOrder（宫格组同步序号徽标并按新序重排格位）。
+ * 创建时间口径：节点无 createdAt 字段，节点列表序即加入画布的先后序，
+ * 以此为创建序（与 orderedGroupMembers 老成员兜底同口径），不虚构时间戳。
+ */
+export function sortGroupMembers(nodes: readonly CanvasNodeData[], groupId: string, mode: GroupSortMode, createId: () => string = () => `grid-fill-${Math.random().toString(36).slice(2, 9)}`, emptyTitle = ""): CanvasNodeData[] {
+    const found = orderedGroupMembers(nodes, groupId);
+    if (!found || found.members.length < 2) return nodes as CanvasNodeData[];
+    const listIndex = new Map((nodes as CanvasNodeData[]).map((node, index) => [node.id, index]));
+    const sorted = [...found.members].sort((a, b) => {
+        if (mode === "filename") return compareNaturalTitle(a.title || "", b.title || "") || (listIndex.get(a.id) ?? 0) - (listIndex.get(b.id) ?? 0);
+        if (mode === "reading") return compareReadingOrder(a, b) || (listIndex.get(a.id) ?? 0) - (listIndex.get(b.id) ?? 0);
+        return (listIndex.get(a.id) ?? 0) - (listIndex.get(b.id) ?? 0);
+    });
+    const orderById = new Map(sorted.map((member, index) => [member.id, index]));
+    const grid = sanitizeStoryboardGrid(found.group.metadata?.storyboardGrid);
+    const reordered = (nodes as CanvasNodeData[]).map((node) => {
+        const order = orderById.get(node.id);
+        if (order === undefined) return node;
+        return { ...node, metadata: { ...node.metadata, groupOrder: order, ...(grid ? { gridBadge: grid.showIndex ? order + 1 : undefined } : {}) } };
+    });
+    if (!grid) return reordered;
+    // 宫格组：按新序重排格位（不补空格，成员数不变）；重排失败（如成员超格）保留仅顺序的结果并由上层显形。
+    const relaid = convertGroupToGrid(reordered, groupId, { rows: grid.rows, cols: grid.cols, fillEmpty: false, showIndex: grid.showIndex }, createId, emptyTitle);
+    return relaid.error ? reordered : relaid.nodes;
+}
+
 // ---------------------------------------------------------------- 批量生图/重生成范围
 
 export type GroupGenerateScope = "all" | "pending";

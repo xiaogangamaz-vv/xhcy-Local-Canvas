@@ -5,11 +5,15 @@
  * 本模块不发请求、不新建节点。
  */
 
+import type { CameraControlParams } from "./lane-a-image-tools";
+
 export type CanvasImageAngleParams = {
     horizontalAngle: number;
     pitchAngle: number;
     cameraDistance: number;
     wideAngle: boolean;
+    /** 摄像机控制（泳道 A）：型号/镜头/焦距/光圈，组装进生成提示词；缺省=不指定。 */
+    camera?: CameraControlParams;
 };
 
 /**
@@ -73,6 +77,7 @@ export function clampAngleParams(params: CanvasImageAngleParams): CanvasImageAng
         pitchAngle: clamp(params.pitchAngle, ANGLE_PARAM_LIMITS.pitchAngle.min, ANGLE_PARAM_LIMITS.pitchAngle.max, DEFAULT_ANGLE_PARAMS.pitchAngle),
         cameraDistance: clamp(params.cameraDistance, ANGLE_PARAM_LIMITS.cameraDistance.min, ANGLE_PARAM_LIMITS.cameraDistance.max, DEFAULT_ANGLE_PARAMS.cameraDistance),
         wideAngle: Boolean(params.wideAngle),
+        ...(params.camera ? { camera: params.camera } : {}),
     };
 }
 

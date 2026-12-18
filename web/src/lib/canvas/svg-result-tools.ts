@@ -9,7 +9,7 @@ import type { CanvasNodeData } from "@/types/canvas";
  * 集成补丁说明见交付汇报。
  */
 
-export const SVG_DISABLED_BITMAP_TOOL_IDS: readonly string[] = ["maskEdit", "split", "upscale", "superResolve", "removeBackground", "outpaint", "erase", "annotate", "transform", "imagePresets", "angle", "resize", "layerDecompose", "vectorize"];
+export const SVG_DISABLED_BITMAP_TOOL_IDS: readonly string[] = ["maskEdit", "split", "upscale", "superResolve", "removeBackground", "outpaint", "erase", "annotate", "transform", "imagePresets", "angle", "resize", "layerDecompose", "vectorize", "focusEdit", "lensFocus"];
 
 /** 主图是否为 SVG：优先 mimeType，其次 data URL 前缀 / .svg 后缀（忽略查询串）。 */
 export function isSvgImageResult(node: Pick<CanvasNodeData, "metadata">): boolean {

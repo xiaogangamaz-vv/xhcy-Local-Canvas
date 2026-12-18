@@ -226,6 +226,8 @@ export type CanvasNodeMetadata = {
     chainKind?: string;
     chainSourceId?: string;
     chainStep?: string;
+    /** 智能续写任意时间点起续的截帧秒数（源视频时间轴）；尾帧续写无此字段。 */
+    chainStartAtSec?: number;
 };
 
 export type CanvasNodeData = {

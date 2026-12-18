@@ -6,6 +6,7 @@ import type { CanvasNodeData } from "@/types/canvas";
 import { captureVideoFrame } from "./canvas-video-frame";
 import { STORYBOARD_SHOT_SIZES } from "./storyboard-postprocess";
 import {
+    BREAKDOWN_AUDIO_NOT_ANALYZED,
     buildShotsFromCuts,
     detectCutTimes,
     parseShotAnalysis,
@@ -138,11 +139,13 @@ async function captureRepresentativeFrame(sourceUrl: string, time: number): Prom
 }
 
 const shotAnalysisPrompt = [
-    "你是分镜拉片分析员。下面这张图是某个视频里一个镜头的代表帧。",
+    "你是分镜拉片分析员。下面这张图是某个视频里一个镜头的代表帧（只有画面，没有音频）。",
     "请只输出一个 JSON 对象，不要输出任何其他文字，格式：",
-    '{"shotSize":"景别","summary":"一句话内容","composition":"一句话构图"}',
+    '{"shotSize":"景别","summary":"一句话内容","composition":"一句话构图","narrative":"叙事作用","cameraMovement":"运镜","action":"主体动作"}',
     `shotSize 必须从这组词里选一个：${STORYBOARD_SHOT_SIZES.join("、")}。`,
     "summary 不超过 30 个汉字，说清这一镜画面里有什么、在发生什么；composition 一句话说清构图（如主体位置、视角、画面层次）。",
+    "narrative 一句话说清这一镜在叙事上的作用（如交代环境/推进冲突/情绪转折）；action 一句话说清主体正在做的动作。",
+    "cameraMovement 只能依据单帧的运动模糊、构图倾向谨慎判断（如固定/推近/横移倾向），判断不了就写「单帧无法判断」，不要编造确定的运镜。不要输出任何音频相关字段——你没有听到音频。",
 ].join("\n");
 
 /**
@@ -162,7 +165,7 @@ export async function analyzeVideoBreakdown(
     const shots: BreakdownShot[] = [];
     for (const [index, span] of spans.entries()) {
         if (isCancelled()) throw new Error("Cancelled");
-        const shot: BreakdownShot = { ...span };
+        const shot: BreakdownShot = { ...span, audioNote: BREAKDOWN_AUDIO_NOT_ANALYZED };
         try {
             shot.frameDataUrl = await captureRepresentativeFrame(sourceUrl, representativeTime(span));
         } catch (error) {
@@ -185,6 +188,9 @@ export async function analyzeVideoBreakdown(
                 shot.shotSize = analysis.shotSize;
                 shot.summary = analysis.summary;
                 shot.composition = analysis.composition;
+                shot.narrative = analysis.narrative;
+                shot.cameraMovement = analysis.cameraMovement;
+                shot.action = analysis.action;
             } catch (error) {
                 shot.analysisError = error instanceof Error ? error.message : String(error);
             }

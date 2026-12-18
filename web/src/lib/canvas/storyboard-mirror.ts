@@ -55,6 +55,17 @@ export type StoryboardShotMirror = {
      */
     imagePrompt?: string;
     motionPrompt?: string;
+    /**
+     * 拉片多维分析（LibTV 对照泳道 B）：构图/叙事/运镜/动作/音频参考，由参考视频
+     * 拆解的 vision 分析写入（此前构图分析完即丢弃，无字段承接）。可选字段，
+     * version 保持 1；校验时非字符串/空串丢弃。audioNote 在无音频输入时写明示
+     * 「未分析」，不许由 vision 模型编造音频内容。
+     */
+    composition?: string;
+    narrative?: string;
+    cameraMovement?: string;
+    action?: string;
+    audioNote?: string;
     imageNodeId?: string;
     videoNodeId?: string;
     state: StoryboardShotState;
@@ -174,6 +185,11 @@ export function validateStoryboardMirror(value: unknown): StoryboardMirror | nul
             })(),
             imagePrompt: text(shot.imagePrompt),
             motionPrompt: text(shot.motionPrompt),
+            composition: text(shot.composition),
+            narrative: text(shot.narrative),
+            cameraMovement: text(shot.cameraMovement),
+            action: text(shot.action),
+            audioNote: text(shot.audioNote),
             imageNodeId: text(shot.imageNodeId),
             videoNodeId: text(shot.videoNodeId),
             state: (shot.state as StoryboardShotState | undefined) || "draft",

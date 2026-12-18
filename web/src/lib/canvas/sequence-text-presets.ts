@@ -24,7 +24,8 @@ export const SEQUENCE_TEXT_KINDS: readonly SequenceTextKind[] = ["title", "subti
 /** 位置锚点：九宫格，决定 left/top 基准百分比与 translate 对齐方式。 */
 export type TextAnchor = "top-left" | "top-center" | "top-right" | "center-left" | "center" | "center-right" | "bottom-left" | "bottom-center" | "bottom-right";
 
-const ANCHOR_POINT: Record<TextAnchor, { x: number; y: number; tx: number; ty: number }> = {
+/** 锚点九宫格坐标（MP4 烧录与 DOM 渲染共用一份口径，勿在别处复制）。 */
+export const SEQUENCE_TEXT_ANCHOR_POINT: Record<TextAnchor, { x: number; y: number; tx: number; ty: number }> = {
     "top-left": { x: 6, y: 6, tx: 0, ty: 0 },
     "top-center": { x: 50, y: 6, tx: -50, ty: 0 },
     "top-right": { x: 94, y: 6, tx: -100, ty: 0 },
@@ -430,7 +431,7 @@ const round2 = (value: number) => Math.round(value * 100) / 100;
 export function textClipStyle(clip: SequenceTextClip, frame: SequenceFrame): Record<string, string | number> {
     const { preset } = resolveTextPreset(clip.presetId, clip.kind);
     const { font } = resolveTextFont(clip.fontId);
-    const anchor = ANCHOR_POINT[preset.anchor];
+    const anchor = SEQUENCE_TEXT_ANCHOR_POINT[preset.anchor];
     const transform = clip.transform || {};
     const x = clampNum(transform.x, -50, 50, 0);
     const y = clampNum(transform.y, -50, 50, 0);

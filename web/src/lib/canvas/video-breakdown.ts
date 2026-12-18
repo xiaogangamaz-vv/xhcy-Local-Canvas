@@ -100,11 +100,20 @@ export function formatTimecode(seconds: number): string {
     return `${minutes}:${String(Math.floor(rest / 10)).padStart(2, "0")}.${rest % 10}`;
 }
 
-export type ShotAnalysis = { shotSize?: string; summary?: string; composition?: string };
+/**
+ * 单镜多维分析（LibTV 对照泳道 B）：景别/内容/构图之外补叙事/运镜/动作三维。
+ * 音频维度不在此类型里：拉片只喂代表帧图片、无音频输入，音频参考由调用方写
+ * BREAKDOWN_AUDIO_NOT_ANALYZED 明示，解析端即使模型编造 audio 字段也丢弃。
+ */
+export type ShotAnalysis = { shotSize?: string; summary?: string; composition?: string; narrative?: string; cameraMovement?: string; action?: string };
+
+/** 音频维度明示文案：无音频输入时写入分镜表 audioNote，不编造。 */
+export const BREAKDOWN_AUDIO_NOT_ANALYZED = "无音频输入，未分析音频（拉片只分析画面帧）";
 
 /**
  * 解析 vision 模型对单镜代表帧的回答：期望是一个 JSON 对象
- * （{"shotSize": "...", "summary": "...", "composition": "..."}），
+ * （{"shotSize": "...", "summary": "...", "composition": "...", "narrative": "...",
+ * "cameraMovement": "...", "action": "..."}），
  * 容忍代码围栏与前后缀文字（取首个 { 到末个 }）；字段只收非空字符串，
  * 全部字段都缺失或 JSON 不合法返回 null（调用方据此把该镜标为分析失败）。
  */
@@ -122,8 +131,15 @@ export function parseShotAnalysis(text: string): ShotAnalysis | null {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
     const pick = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
-    const analysis: ShotAnalysis = { shotSize: pick(record.shotSize), summary: pick(record.summary), composition: pick(record.composition) };
-    return analysis.shotSize || analysis.summary || analysis.composition ? analysis : null;
+    const analysis: ShotAnalysis = {
+        shotSize: pick(record.shotSize),
+        summary: pick(record.summary),
+        composition: pick(record.composition),
+        narrative: pick(record.narrative),
+        cameraMovement: pick(record.cameraMovement),
+        action: pick(record.action),
+    };
+    return Object.values(analysis).some(Boolean) ? analysis : null;
 }
 
 /** 拆解稿的一镜：实测区间 + 代表帧 + 分析结果（分析失败带原文错误，不静默）。 */
@@ -132,13 +148,19 @@ export type BreakdownShot = BreakdownShotSpan & {
     shotSize?: string;
     summary?: string;
     composition?: string;
+    narrative?: string;
+    cameraMovement?: string;
+    action?: string;
+    /** 音频参考：无音频输入时为明示文案（BREAKDOWN_AUDIO_NOT_ANALYZED），不编造。 */
+    audioNote?: string;
     /** 分析或代表帧抽取失败的原因（原文）；有此字段即该镜分析未完成，其余镜不受影响。 */
     analysisError?: string;
 };
 
 /**
  * 拆解稿 → 分镜镜像草稿：标题取内容一句话（缺失则留空，面板显示未命名镜头），
- * 景别原样带入（写盘时由后处理层归一到 12 值表），时长带**实测值**——
+ * 景别原样带入（写盘时由后处理层归一到 12 值表），构图/叙事/运镜/动作/音频
+ * 参考五维一并带入镜像对应列（构图此前无字段承接被丢弃，现已补齐），时长带**实测值**——
  * 后处理层会在落镜像时按镜像口径钳制到 5–15 秒整数，拆解稿本身不预先篡改实测数据。
  */
 export function buildBreakdownMirrorShots(shots: readonly BreakdownShot[]): StoryboardShotDraft[] {
@@ -147,6 +169,11 @@ export function buildBreakdownMirrorShots(shots: readonly BreakdownShot[]): Stor
         title: shot.summary || undefined,
         shotSize: shot.shotSize,
         duration: Number(shot.duration.toFixed(3)),
+        composition: shot.composition,
+        narrative: shot.narrative,
+        cameraMovement: shot.cameraMovement,
+        action: shot.action,
+        audioNote: shot.audioNote || BREAKDOWN_AUDIO_NOT_ANALYZED,
         state: "draft" as const,
     }));
 }

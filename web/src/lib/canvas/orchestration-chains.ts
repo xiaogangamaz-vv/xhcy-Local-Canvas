@@ -11,8 +11,9 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/ty
  *   贴合程度以编辑模型为准。
  * - 生成正片：样片作视频参考高清重生成，走位/运镜/节奏保持程度以视频模型为准，
  *   不是逐帧复刻。
- * - 智能续写：尾帧截取 → 图生视频的续拍编排，不是上游原生无限续写/无缝 extend；
- *   拼接在时间线里完成，接缝可能可见。
+ * - 智能续写：尾帧或任意时间点截帧 → 图生视频的续拍编排，不是上游原生无限
+ *   续写/无缝 extend；拼接在时间线里完成，接缝可能可见。续写可加新参考图/视频：
+ *   加了参考就切 reference 模式，截帧降为参考图 1、不再锁定首帧（界面明示）。
  *
  * 本模块只做计划（节点/连线 ops）与派发编排（注入式 dispatch/waitProduct，
  * 生产走 applyOps run_generation + 回读节点状态，测试走假端点）；
@@ -28,7 +29,7 @@ export const CHAIN_KINDS: readonly ChainKind[] = ["mockup", "finalFilm", "contin
 export const CHAIN_BOUNDARY: Record<ChainKind, string> = {
     mockup: "样机是图片编辑模型的贴图合成预设：没有真分割，也没有透视贴图引擎，贴合、光影与褶皱以编辑模型为准。",
     finalFilm: "生成正片是把样片作视频参考高清重生成：走位、运镜与节奏的保持程度以视频模型为准，不是逐帧复刻。",
-    continueVideo: "智能续写是尾帧截取后图生视频的续拍编排，不是上游原生无限续写；与原片拼接后接缝可能可见。",
+    continueVideo: "智能续写是截帧（尾帧或任意时间点）后图生视频的续拍编排，不是上游原生无限续写；与原片拼接后接缝可能可见。加新参考时切参考模式，截帧不再锁定首帧。",
 };
 
 export type ChainStepPlan = {
@@ -60,6 +61,10 @@ type ChainBuildOptions = {
     frameNodeId?: string;
     /** Mockup 场景/载体参考图节点（可选；无则只用设计图 + 文字描述载体）。 */
     sceneNodeId?: string;
+    /** 智能续写起续时间点（秒，源视频时间轴）；缺省为尾帧续写。 */
+    startAtSec?: number;
+    /** 智能续写新增参考节点（图片/视频，可选）：连入配置并切 reference 模式。 */
+    extraReferenceNodeIds?: string[];
     titles?: Partial<Record<string, string>>;
 };
 
@@ -121,20 +126,51 @@ export function planFinalFilmChain(source: CanvasNodeData, options: ChainBuildOp
 }
 
 /**
- * 智能续写链：尾帧图节点（调用方截帧建好）→ 视频配置（frames 模式，尾帧作首帧）。
- * 原视频不连入配置（frames 模式只认帧图参考，混入视频参考会触发模式不合规）。
+ * 智能续写链：截帧图节点（调用方截帧建好，尾帧或任意时间点）→ 视频配置。
+ * 无新参考时 frames 模式截帧作首帧锁定；加了新参考图/视频则切 reference 模式
+ * （参考顺序：截帧为参考 1、新参考依次在后），截帧不再锁定首帧——提示词与
+ * 边界文案同口径明示，不冒充首帧锁定。原视频本身不连入配置。
  */
 export function planContinueVideoChain(source: CanvasNodeData, options: ChainBuildOptions & { frameNodeId: string }): ChainPlan {
     const instruction = clean(options.instruction);
-    const prompt = `智能续写：以首帧图为起点续拍下一段，人物身份、服装、场景、光线与镜头语言与首帧保持连贯，动作从首帧姿态自然延续，不要跳切或换场景。${instruction ? `续写方向：${instruction}。` : ""}`;
+    const extraRefs = [...new Set((options.extraReferenceNodeIds || []).filter((id) => id && id !== options.frameNodeId && id !== source.id))];
+    const startAt = typeof options.startAtSec === "number" && Number.isFinite(options.startAtSec) && options.startAtSec >= 0 ? options.startAtSec : undefined;
+    const startLabel = startAt !== undefined ? `源视频 ${Number(startAt.toFixed(2))} 秒处截帧` : "源视频尾帧";
+    const prompt = extraRefs.length
+        ? `智能续写：参考 1 是${startLabel}，其后 ${extraRefs.length} 个是新增参考（图/视频）。以参考 1 的画面为续拍起点，人物身份、服装、场景、光线与镜头语言保持连贯，新增参考的主体/场景按提示融入，不要跳切。注意参考模式下截帧不锁定首帧，起幅以模型为准。${instruction ? `续写方向：${instruction}。` : ""}`
+        : `智能续写：以首帧图（${startLabel}）为起点续拍下一段，人物身份、服装、场景、光线与镜头语言与首帧保持连贯，动作从首帧姿态自然延续，不要跳切或换场景。${instruction ? `续写方向：${instruction}。` : ""}`;
     const configNodeId = options.createId("continue-config");
     const title = options.titles?.continueVideo || "智能续写";
     const ops: CanvasAgentOp[] = [
-        configOp(configNodeId, title, source, 96, 0, chainMeta("continueVideo", source.id, "continueVideo", prompt, { generationMode: "video", videoMode: "frames" })),
+        configOp(
+            configNodeId,
+            title,
+            source,
+            96,
+            0,
+            chainMeta("continueVideo", source.id, "continueVideo", prompt, {
+                generationMode: "video",
+                videoMode: extraRefs.length ? "reference" : "frames",
+                ...(startAt !== undefined ? { chainStartAtSec: Number(startAt.toFixed(3)) } : {}),
+            }),
+        ),
         { type: "connect_nodes", fromNodeId: options.frameNodeId, toNodeId: configNodeId },
+        ...extraRefs.map((id): CanvasAgentOp => ({ type: "connect_nodes", fromNodeId: id, toNodeId: configNodeId })),
         { type: "select_nodes", ids: [configNodeId] },
     ];
     return { kind: "continueVideo", sourceNodeId: source.id, steps: [{ stepId: "continueVideo", title, configNodeId, mode: "video", prompt }], ops, boundary: CHAIN_BOUNDARY.continueVideo };
+}
+
+/**
+ * 任意时间点起续的秒数校验（纯函数）：输入须为有限非负数；源时长已知时
+ * 必须 < 时长（恰在结尾无帧可截，用尾帧模式）。失败带原文原因，不静默钳制。
+ */
+export function resolveContinueStartSec(input: number, durationSec?: number | null): { ok: true; startAtSec: number } | { ok: false; error: string } {
+    if (!Number.isFinite(input) || input < 0) return { ok: false, error: `起续时间点不合法：${String(input)}（填非负秒数，如 3.5）` };
+    if (durationSec !== undefined && durationSec !== null && Number.isFinite(durationSec) && durationSec > 0 && input >= durationSec) {
+        return { ok: false, error: `起续时间点 ${input} 秒已达到或超过源视频时长 ${Number(durationSec.toFixed(2))} 秒，无帧可截；改小秒数或用尾帧续写` };
+    }
+    return { ok: true, startAtSec: Math.round(input * 1000) / 1000 };
 }
 
 export type ExistingChain = {

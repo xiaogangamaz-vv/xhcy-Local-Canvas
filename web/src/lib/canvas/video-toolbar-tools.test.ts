@@ -2,7 +2,9 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+    VIDEO_GATED_TOOL_IDS,
     defaultVideoQuickToolIds,
+    migrateVideoQuickToolsConfig,
     moveVideoQuickToolId,
     normalizeVideoQuickToolIds,
     readVideoQuickToolsConfig,
@@ -17,8 +19,19 @@ import {
 const withAudio: VideoToolState = { hasContent: true, audio: "has", durationSec: 30 };
 
 describe("videoToolDisabledReasonKey", () => {
-    test("有内容有音轨时全可用", () => {
-        for (const tool of videoToolDefinitions) expect(videoToolDisabledReasonKey(tool.id, withAudio)).toBeNull();
+    test("有内容有音轨时非门控工具全可用；门控四项恒禁用并给原因", () => {
+        for (const tool of videoToolDefinitions) {
+            if (VIDEO_GATED_TOOL_IDS.includes(tool.id)) expect(videoToolDisabledReasonKey(tool.id, withAudio)).toContain("canvas.videoGated.");
+            else expect(videoToolDisabledReasonKey(tool.id, withAudio)).toBeNull();
+        }
+        expect(VIDEO_GATED_TOOL_IDS).toEqual(["gatedReshoot", "gatedSubtitleErase", "gatedFpsBoost", "gatedDepthSkeleton"]);
+        for (const id of VIDEO_GATED_TOOL_IDS) expect(defaultVideoQuickToolIds).toContain(id);
+    });
+    test("存量配置迁移补入未见门控项，用户隐藏后不再强补", () => {
+        const migrated = migrateVideoQuickToolsConfig({ ids: ["info"], showLabels: true });
+        expect(migrated.ids).toEqual(["info", ...VIDEO_GATED_TOOL_IDS]);
+        const hiddenByUser = migrateVideoQuickToolsConfig({ ids: ["info"], showLabels: true, seenNewToolIds: [...VIDEO_GATED_TOOL_IDS] });
+        expect(hiddenByUser.ids).toEqual(["info"]);
     });
     test("无内容时媒体工具禁用并给原因，信息/删除/编辑/上传仍可用", () => {
         const empty: VideoToolState = { hasContent: false, audio: "unknown", durationSec: null };
@@ -47,7 +60,7 @@ describe("工具栏自定义纯函数", () => {
     test("默认集含拆音轨/去音轨且与定义序一致", () => {
         expect(defaultVideoQuickToolIds).toContain("splitAudio");
         expect(defaultVideoQuickToolIds).toContain("muteVideo");
-        expect(resetVideoQuickToolsConfig()).toEqual({ ids: defaultVideoQuickToolIds, showLabels: true });
+        expect(resetVideoQuickToolsConfig()).toEqual({ ids: defaultVideoQuickToolIds, showLabels: true, seenNewToolIds: [...VIDEO_GATED_TOOL_IDS] });
     });
     test("normalize 保序去重滤未知", () => {
         expect(normalizeVideoQuickToolIds(["download", "download", "junk", "info", 42])).toEqual(["download", "info"]);
@@ -69,7 +82,7 @@ describe("工具栏自定义纯函数", () => {
     });
     test("读存量配置：数组/对象/坏值", () => {
         expect(readVideoQuickToolsConfig(["info", "junk"])).toEqual({ ids: ["info"], showLabels: true });
-        expect(readVideoQuickToolsConfig({ ids: ["edit"], showLabels: false })).toEqual({ ids: ["edit"], showLabels: false });
+        expect(readVideoQuickToolsConfig({ ids: ["edit"], showLabels: false })).toMatchObject({ ids: ["edit"], showLabels: false });
         expect(readVideoQuickToolsConfig(null).ids).toEqual(defaultVideoQuickToolIds);
     });
 });

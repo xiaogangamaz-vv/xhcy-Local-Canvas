@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Camera, Download, FolderPlus, Info, MessageSquare, Scissors, Trash2, Video, Volume2, VolumeX } from "lucide-react";
+import { Bone, Camera, CaptionsOff, Download, FolderPlus, Gauge, Info, MessageSquare, Scissors, Trash2, Video, Volume2, VolumeX, WandSparkles } from "lucide-react";
 
 import i18n from "@/i18n";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -12,7 +12,29 @@ import { planVideoSplit, type VideoAudioPresence } from "./video-split";
  * 禁用工具保留显示并以 title/tooltip 给出原因，不静默消失。
  */
 
-export type VideoQuickToolId = "info" | "delete" | "saveAsset" | "download" | "captureFrame" | "cropVideo" | "splitAudio" | "muteVideo" | "edit" | "uploadVideo";
+export type VideoQuickToolId =
+    | "info"
+    | "delete"
+    | "saveAsset"
+    | "download"
+    | "captureFrame"
+    | "cropVideo"
+    | "splitAudio"
+    | "muteVideo"
+    | "edit"
+    | "uploadVideo"
+    // 模型门控明示项（LibTV 对照泳道 B）：平台无对应模型契约，恒禁用 + 原因，
+    // 不做假入口假装能用；契约登记后才接真实现并解除禁用。
+    | "gatedReshoot"
+    | "gatedSubtitleErase"
+    | "gatedFpsBoost"
+    | "gatedDepthSkeleton";
+
+/** 门控工具 id 集（恒禁用）；存量工具栏配置迁移时补入，保证明示可见。 */
+export const VIDEO_GATED_TOOL_IDS: readonly VideoQuickToolId[] = ["gatedReshoot", "gatedSubtitleErase", "gatedFpsBoost", "gatedDepthSkeleton"];
+
+/** 本批新增工具（存量 localStorage 配置缺失时由宿主补入，与图片工具栏 NEW_TOOL_IDS 同口径）。 */
+export const VIDEO_QUICK_TOOLS_NEW_TOOL_IDS: readonly VideoQuickToolId[] = VIDEO_GATED_TOOL_IDS;
 
 export type VideoToolHandlers = {
     onInfo: (node: CanvasNodeData) => void;
@@ -46,6 +68,8 @@ export type VideoToolDefinition = {
 export type VideoQuickToolsConfig = {
     ids: VideoQuickToolId[];
     showLabels: boolean;
+    /** 已向用户展示过的新增工具 id：迁移补入只补未见的，用户隐藏后不再强补。 */
+    seenNewToolIds?: VideoQuickToolId[];
 };
 
 /** 小配置走 localStorage（与图片工具栏同口径）。 */
@@ -69,6 +93,12 @@ export const videoToolDefinitions: VideoToolDefinition[] = [
         icon: () => <Video className="size-4" />,
         run: (node, handlers) => handlers.onUpload(node),
     },
+    // 门控明示项：run 永不触发（buildVideoToolbarTools 对禁用项不调用），
+    // title 即门控原因；保留在工具栏设置里可勾选显隐，默认可见。
+    { id: "gatedReshoot", defaultVisible: true, label: () => i18n.t("canvas.videoGated.reshoot"), title: () => i18n.t("canvas.videoGated.reshootReason"), icon: () => <WandSparkles className="size-4" />, run: () => undefined },
+    { id: "gatedSubtitleErase", defaultVisible: true, label: () => i18n.t("canvas.videoGated.subtitleErase"), title: () => i18n.t("canvas.videoGated.subtitleEraseReason"), icon: () => <CaptionsOff className="size-4" />, run: () => undefined },
+    { id: "gatedFpsBoost", defaultVisible: true, label: () => i18n.t("canvas.videoGated.fpsBoost"), title: () => i18n.t("canvas.videoGated.fpsBoostReason"), icon: () => <Gauge className="size-4" />, run: () => undefined },
+    { id: "gatedDepthSkeleton", defaultVisible: true, label: () => i18n.t("canvas.videoGated.depthSkeleton"), title: () => i18n.t("canvas.videoGated.depthSkeletonReason"), icon: () => <Bone className="size-4" />, run: () => undefined },
 ];
 
 export const defaultVideoQuickToolIds: VideoQuickToolId[] = videoToolDefinitions.filter((tool) => tool.defaultVisible).map((tool) => tool.id);
@@ -79,6 +109,11 @@ export const defaultVideoQuickToolIds: VideoQuickToolId[] = videoToolDefinitions
  * 超实时分离上限时拆音轨/去音轨禁用并提示先裁剪（裁剪本身无此上限，不禁用）。
  */
 export function videoToolDisabledReasonKey(id: VideoQuickToolId, state: VideoToolState): string | null {
+    // 门控项恒禁用，原因 key 与定义 title 同源（平台无对应模型契约）。
+    if (id === "gatedReshoot") return "canvas.videoGated.reshootReason";
+    if (id === "gatedSubtitleErase") return "canvas.videoGated.subtitleEraseReason";
+    if (id === "gatedFpsBoost") return "canvas.videoGated.fpsBoostReason";
+    if (id === "gatedDepthSkeleton") return "canvas.videoGated.depthSkeletonReason";
     const mediaTools: VideoQuickToolId[] = ["saveAsset", "download", "captureFrame", "cropVideo", "splitAudio", "muteVideo"];
     if (!state.hasContent && mediaTools.includes(id)) return "canvas.videoTools.disabledNoContent";
     if (id === "splitAudio" && state.audio === "none") return "canvas.videoTools.disabledNoAudio";
@@ -136,7 +171,14 @@ export function setVideoQuickToolVisible(ids: VideoQuickToolId[], id: VideoQuick
 }
 
 export function resetVideoQuickToolsConfig(): VideoQuickToolsConfig {
-    return { ids: [...defaultVideoQuickToolIds], showLabels: true };
+    return { ids: [...defaultVideoQuickToolIds], showLabels: true, seenNewToolIds: [...VIDEO_QUICK_TOOLS_NEW_TOOL_IDS] };
+}
+
+/** 存量配置迁移：补入未见的新增工具并标记已见；已见的（哪怕被用户隐藏）不强补。 */
+export function migrateVideoQuickToolsConfig(config: VideoQuickToolsConfig): VideoQuickToolsConfig {
+    const seen = new Set(config.seenNewToolIds || []);
+    const unseen = VIDEO_QUICK_TOOLS_NEW_TOOL_IDS.filter((id) => !seen.has(id) && !config.ids.includes(id));
+    return { ...config, ids: [...config.ids, ...unseen], seenNewToolIds: [...new Set([...seen, ...VIDEO_QUICK_TOOLS_NEW_TOOL_IDS])] };
 }
 
 export function sortByVideoQuickToolOrder<T extends { id: string }>(tools: T[], ids: VideoQuickToolId[]): T[] {
@@ -151,6 +193,7 @@ export function readVideoQuickToolsConfig(value: unknown): VideoQuickToolsConfig
     return {
         ids: Array.isArray(data.ids) ? normalizeVideoQuickToolIds(data.ids) : [...defaultVideoQuickToolIds],
         showLabels: data.showLabels !== false,
+        seenNewToolIds: Array.isArray(data.seenNewToolIds) ? normalizeVideoQuickToolIds(data.seenNewToolIds) : undefined,
     };
 }
 

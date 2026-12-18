@@ -7,12 +7,10 @@ import { assembleFilmSequence, type SequenceEdits } from "./sequence-model";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 /**
- * 「MP4 导出」覆盖说明（审计缺口项 3）：
+ * 「MP4 导出」覆盖说明（审计缺口项 3，2026-12-18 泳道 D 已补齐管线）：
  *
- * 产品当前没有 MP4 合成/编码导出管线——sequence-timeline-panel.tsx 明确写明
- * 「MP4 成片渲染不在一期」，全仓无 ffmpeg/WebCodecs/MediaRecorder 依赖，
- * 时间线面板也没有 MP4 导出入口。因此不存在可测的「MP4 导出任务状态流转」。
- * 本文件测的是 MP4 导出将来必然建于其上的两段真实管线在边界上的行为：
+ * 画布内 MP4 合成已落地（mp4-export-plan 纯逻辑单测 + mp4-export WebCodecs 引擎，
+ * 入口在导出弹窗，上限 10 分钟明示）。本文件测的是其建于其上的两段真实管线在边界上的行为：
  *   1. 成片序列组装（sequence-model）：空时间线、单镜头、全停用；
  *   2. 导出工程组装（jianying-project / jianying-draft，与 MP4 同源的
  *      「节点 → 有序片段 → 打包文件」路径）：空选区、纯文本、无媒体、

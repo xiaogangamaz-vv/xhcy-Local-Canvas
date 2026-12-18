@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { CHAIN_KINDS, findExistingChain, planContinueVideoChain, planFinalFilmChain, planMockupChain, runChainSteps, type ChainProgressEvent, type ChainStepPlan } from "./orchestration-chains";
+import { CHAIN_KINDS, findExistingChain, planContinueVideoChain, planFinalFilmChain, planMockupChain, resolveContinueStartSec, runChainSteps, type ChainProgressEvent, type ChainStepPlan } from "./orchestration-chains";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 const video = (id = "v1"): CanvasNodeData => ({ id, type: CanvasNodeType.Video, title: "样片", position: { x: 0, y: 0 }, width: 420, height: 300, metadata: { content: "blob:v", storageKey: "k1" } });
@@ -62,6 +62,33 @@ describe("编排链计划", () => {
         const connects = plan.ops.filter((op) => op.type === "connect_nodes");
         expect(connects).toHaveLength(1);
         expect(connects[0].type === "connect_nodes" && connects[0].fromNodeId).toBe("tail1");
+    });
+
+    test("任意时间点续写：截帧秒数进提示词与留痕，frames 模式锁定首帧", () => {
+        const plan = planContinueVideoChain(video(), { createId, frameNodeId: "frame35", startAtSec: 3.5 });
+        expect(plan.steps[0].prompt).toContain("3.5 秒处截帧");
+        const add = plan.ops.find((op) => op.type === "add_node");
+        expect(add?.type === "add_node" && add.metadata?.videoMode).toBe("frames");
+        expect(add?.type === "add_node" && add.metadata?.chainStartAtSec).toBe(3.5);
+    });
+
+    test("续写加新参考：切 reference 模式、参考顺序截帧在前、明示不锁定首帧", () => {
+        const plan = planContinueVideoChain(video(), { createId, frameNodeId: "frame35", startAtSec: 3.5, extraReferenceNodeIds: ["img-new", "vid-new", "img-new", "v1"] });
+        const add = plan.ops.find((op) => op.type === "add_node");
+        expect(add?.type === "add_node" && add.metadata?.videoMode).toBe("reference");
+        const connects = plan.ops.filter((op) => op.type === "connect_nodes");
+        expect(connects.map((op) => (op.type === "connect_nodes" ? op.fromNodeId : ""))).toEqual(["frame35", "img-new", "vid-new"]);
+        expect(plan.steps[0].prompt).toContain("不锁定首帧");
+        expect(plan.boundary).toContain("截帧不再锁定首帧");
+    });
+
+    test("起续秒数校验：负数/超时长带原文拒绝，不静默钳制", () => {
+        expect(resolveContinueStartSec(3.5, 10)).toEqual({ ok: true, startAtSec: 3.5 });
+        expect(resolveContinueStartSec(-1, 10).ok).toBe(false);
+        const over = resolveContinueStartSec(10, 10);
+        expect(over.ok).toBe(false);
+        if (!over.ok) expect(over.error).toContain("无帧可截");
+        expect(resolveContinueStartSec(99, null)).toEqual({ ok: true, startAtSec: 99 });
     });
 
     test("去重守卫：编排链只含 Mockup/正片/续写，两步编辑不在此模块（唯一入口为右键 video-edit-chain）", () => {

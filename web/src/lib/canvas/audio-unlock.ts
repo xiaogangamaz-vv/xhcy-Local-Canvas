@@ -113,8 +113,17 @@ export function assessSfxMusicEntry(kind: "sfx" | "music"): { gated: true; reaso
     };
 }
 
-/** ASR 时间戳片段（秒）。 */
-export type AsrSegment = { startSec: number; endSec: number; text: string };
+/** ASR 词级时间戳（秒）：平台响应带 words 时才有，缺失即无词级粒度，不编造。 */
+export type AsrWord = { startSec: number; endSec: number; text: string };
+
+/** ASR 时间戳片段（秒）。words 为该段内的词级时间戳（响应带了才有）。 */
+export type AsrSegment = { startSec: number; endSec: number; text: string; words?: AsrWord[] };
+
+/** ASR 时间戳粒度：word=有词级时间戳，segment=只有段级，none=无时间戳。粗剪据此明示降级。 */
+export function asrTimestampGranularity(segments: readonly AsrSegment[]): "word" | "segment" | "none" {
+    if (!segments.length) return "none";
+    return segments.some((segment) => segment.words?.length) ? "word" : "segment";
+}
 
 const asRecord = (value: unknown): Record<string, unknown> | null => (value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
 
@@ -145,28 +154,50 @@ export function parseAsrResponse(data: unknown): { text: string; segments: AsrSe
         return "";
     };
     const text = textOf(root) || textOf(inner);
-    const segmentArrays = [root.segments, root.sentences, root.utterances, root.words, inner.segments, inner.sentences, inner.utterances, inner.words];
+    const parseTimed = (item: unknown): AsrWord | null => {
+        const record = asRecord(item);
+        if (!record) return null;
+        const segText = textOf(record) || (typeof record.word === "string" ? record.word.trim() : "");
+        if (!segText) return null;
+        const startMs = readNumber(record, ["start_ms", "begin_ms", "start_time", "begin_time"]);
+        const endMs = readNumber(record, ["end_ms", "end_time"]);
+        let start = startMs !== undefined ? startMs / 1000 : readNumber(record, ["start", "begin", "startSec"]);
+        let end = endMs !== undefined ? endMs / 1000 : readNumber(record, ["end", "endSec"]);
+        if (start === undefined || end === undefined) return null;
+        if (start > 36000 || end > 36000) {
+            start /= 1000;
+            end /= 1000;
+        }
+        if (end <= start) return null;
+        return { startSec: start, endSec: end, text: segText };
+    };
+    const parseWords = (value: unknown): AsrWord[] =>
+        (Array.isArray(value) ? value : []).map(parseTimed).filter((word): word is AsrWord => Boolean(word)).sort((a, b) => a.startSec - b.startSec);
+    const segmentArrays = [root.segments, root.sentences, root.utterances, inner.segments, inner.sentences, inner.utterances];
     const segments: AsrSegment[] = [];
     for (const candidate of segmentArrays) {
         if (!Array.isArray(candidate)) continue;
         for (const item of candidate) {
+            const timed = parseTimed(item);
+            if (!timed) continue;
             const record = asRecord(item);
-            if (!record) continue;
-            const segText = textOf(record) || (typeof record.word === "string" ? record.word.trim() : "");
-            if (!segText) continue;
-            const startMs = readNumber(record, ["start_ms", "begin_ms", "start_time", "begin_time"]);
-            const endMs = readNumber(record, ["end_ms", "end_time"]);
-            let start = startMs !== undefined ? startMs / 1000 : readNumber(record, ["start", "begin"]);
-            let end = endMs !== undefined ? endMs / 1000 : readNumber(record, ["end"]);
-            if (start === undefined || end === undefined) continue;
-            if (start > 36000 || end > 36000) {
-                start /= 1000;
-                end /= 1000;
-            }
-            if (end <= start) continue;
-            segments.push({ startSec: start, endSec: end, text: segText });
+            const words = record ? parseWords(record.words) : [];
+            segments.push({ ...timed, ...(words.length ? { words } : {}) });
         }
         if (segments.length) break;
+    }
+    // 顶层 words：有段时按时间重叠挂回各段（词级粒度）；无段时词本身即片段（段级粒度，
+    // 每词一段，粗剪仍可按词切，但粒度口径如实记为 segment——见 asrTimestampGranularity
+    // 只认段内 words，避免把「词数组冒充段」说成完整词级转写）。
+    const topWords = parseWords(root.words).length ? parseWords(root.words) : parseWords(inner.words);
+    if (segments.length && topWords.length) {
+        for (const segment of segments) {
+            if (segment.words?.length) continue;
+            const inside = topWords.filter((word) => word.startSec >= segment.startSec - 0.001 && word.endSec <= segment.endSec + 0.001);
+            if (inside.length) segment.words = inside;
+        }
+    } else if (!segments.length && topWords.length) {
+        segments.push(...topWords.map((word) => ({ ...word })));
     }
     segments.sort((a, b) => a.startSec - b.startSec);
     return { text: text || segments.map((segment) => segment.text).join(""), segments };

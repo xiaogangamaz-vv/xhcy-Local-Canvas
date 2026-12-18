@@ -9,10 +9,12 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Connec
  * 规则可假数据单测。已有快捷键（撤销/全选/复制粘贴/打组解散/删除/Esc）仍走页面原分支，不在此重复分类。
  */
 
-export type ShellShortcutAction = "createNode" | "duplicateSelection" | "mergeGroups" | "connectMode" | "searchNodes" | "toolSelect" | "toolPan" | "fitCanvas" | "fitSelection";
+export type ShellShortcutAction = "createNode" | "duplicateSelection" | "mergeGroups" | "connectMode" | "searchNodes" | "toolSelect" | "toolPan" | "fitCanvas" | "fitSelection" | "tidyCanvas";
 
 export type ShellShortcutInput = {
     key: string;
+    /** 物理键位（KeyboardEvent.code）；Shift+Option+F 在 mac 上 key 是 ƒ，靠 code 判定。 */
+    code?: string;
     ctrlKey?: boolean;
     metaKey?: boolean;
     altKey?: boolean;
@@ -29,6 +31,9 @@ export function classifyShellShortcut(input: ShellShortcutInput): ShellShortcutA
     const key = input.key.toLowerCase();
     const mod = Boolean(input.ctrlKey || input.metaKey);
     if (mod && input.altKey && !input.shiftKey && key === "g") return "mergeGroups";
+    // 一键整理画布 Shift+Alt/Option+F（LibTV 对照补齐）：与 Ctrl/Cmd+F 搜索不冲突；
+    // mac Option+F 的 key 是 ƒ，故认 code=KeyF，key=f 作无 code 时的兜底。
+    if (!mod && input.altKey && input.shiftKey && (input.code === "KeyF" || key === "f")) return "tidyCanvas";
     if (mod && !input.altKey && !input.shiftKey) {
         if (key === "d") return "duplicateSelection";
         if (key === "l") return "connectMode";
