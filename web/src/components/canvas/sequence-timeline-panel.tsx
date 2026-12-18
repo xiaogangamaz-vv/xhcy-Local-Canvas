@@ -84,7 +84,7 @@ const formatSeconds = (sec: number) => (Number.isInteger(sec) ? String(sec) : St
  * 编辑（ComfyReel #20 子集）：拖拽排序、拖到轨道之间开新轨/拖到已有轨换轨、点击标尺放播放头、
  * 选中镜头右缘修剪手柄拖动改时长（吸附播放头与下一镜边界）、视频轨空白处框选多镜批量
  * 启用/停用/恢复时长（一次回调 = 一条历史）、转场标记点开转场库贴预览并应用。
- * 轨道只是组织层（顺序/起点/导出不随轨道变，见 sequence-model）；MP4 成片渲染不在本期。
+ * 轨道只是组织层（顺序/起点/导出不随轨道变，见 sequence-model）；MP4 成片合成在导出弹窗（mp4-export，WebCodecs+mp4-muxer，上限 10 分钟明示）。
  * 画布上没有分镜表时不渲染。
  */
 export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode, open, onClose, callTextModel }: SequenceTimelinePanelProps) {

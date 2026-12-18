@@ -12,6 +12,7 @@ import { clampStoryboardShotDurationSeconds, postprocessStoryboardMirror, type S
 import { buildStoryboardDraftFromScript, mergeRuleDraftIssues, toStoryboardShots, validateRuleDraft, type RuleDraft, type RuleIssue } from "@/lib/canvas/storyboard-rule-engine";
 import { analyzeVideoBreakdown, resolveVideoNodeSource, type BreakdownProgress } from "@/lib/canvas/video-breakdown-source";
 import { buildBreakdownMirrorShots, formatTimecode, type BreakdownShot } from "@/lib/canvas/video-breakdown";
+import { buildMaterialPackFromBreakdown, buildMaterialPackFromStoryboard, downloadMaterialPack } from "@/lib/canvas/breakdown-material-pack";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import {
@@ -579,6 +580,27 @@ export function StoryboardStagePanel({ nodes, onNodesChange, connections = [], o
                         <p className="text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
                             {t("canvas.storyboardPanel.breakdown.policyNote")}
                         </p>
+                        <p className="text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
+                            {t("canvas.breakdownPackB.multiNote")}
+                        </p>
+                        <div className="flex gap-2">
+                            <button
+                                type="button"
+                                className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
+                                style={{ color: theme.toolbar.item }}
+                                onClick={() => downloadMaterialPack(buildMaterialPackFromBreakdown(bdUpload?.name || board?.node.title || "拉片", bdShots), "json")}
+                            >
+                                {t("canvas.breakdownPackB.exportJson")}
+                            </button>
+                            <button
+                                type="button"
+                                className="rounded-md px-2.5 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
+                                style={{ color: theme.toolbar.item }}
+                                onClick={() => downloadMaterialPack(buildMaterialPackFromBreakdown(bdUpload?.name || board?.node.title || "拉片", bdShots), "markdown")}
+                            >
+                                {t("canvas.breakdownPackB.exportMarkdown")}
+                            </button>
+                        </div>
                         <div className="flex max-h-[46vh] flex-col gap-2.5 overflow-y-auto pr-1">
                             {bdShots.map((shot, index) => {
                                 const writtenSeconds = clampStoryboardShotDurationSeconds(shot.duration);
@@ -612,6 +634,16 @@ export function StoryboardStagePanel({ nodes, onNodesChange, connections = [], o
                                             {shot.composition ? (
                                                 <p className="truncate text-[11px]" style={{ color: theme.node.muted }} title={shot.composition}>
                                                     {shot.composition}
+                                                </p>
+                                            ) : null}
+                                            {[shot.narrative, shot.cameraMovement, shot.action].filter(Boolean).length ? (
+                                                <p className="truncate text-[11px]" style={{ color: theme.node.muted }} title={[shot.narrative, shot.cameraMovement, shot.action].filter(Boolean).join(" · ")}>
+                                                    {[shot.narrative, shot.cameraMovement, shot.action].filter(Boolean).join(" · ")}
+                                                </p>
+                                            ) : null}
+                                            {shot.audioNote ? (
+                                                <p className="truncate text-[11px]" style={{ color: theme.node.muted }} title={shot.audioNote}>
+                                                    {t("canvas.breakdownPackB.audioNote")}：{shot.audioNote}
                                                 </p>
                                             ) : null}
                                             {shot.analysisError ? (
@@ -737,6 +769,24 @@ export function StoryboardStagePanel({ nodes, onNodesChange, connections = [], o
                 <button type="button" className={flatButton} style={{ color: theme.toolbar.item }} onClick={exportCsv}>
                     <Download className="size-3.5" />
                     {t("canvas.storyboardPanel.csv.export")}
+                </button>
+                <button
+                    type="button"
+                    className={flatButton}
+                    style={{ color: theme.toolbar.item }}
+                    onClick={() => downloadMaterialPack(buildMaterialPackFromStoryboard(node.title, mirror.shots), "json")}
+                >
+                    <Download className="size-3.5" />
+                    {t("canvas.breakdownPackB.exportJson")}
+                </button>
+                <button
+                    type="button"
+                    className={flatButton}
+                    style={{ color: theme.toolbar.item }}
+                    onClick={() => downloadMaterialPack(buildMaterialPackFromStoryboard(node.title, mirror.shots), "markdown")}
+                >
+                    <Download className="size-3.5" />
+                    {t("canvas.breakdownPackB.exportMarkdown")}
                 </button>
             </div>
 

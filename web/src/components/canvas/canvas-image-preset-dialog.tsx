@@ -87,6 +87,11 @@ export function CanvasImagePresetDialog({ dataUrl, open, onClose, onConfirm, ini
                             <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
                                 {t(`canvas.imagePresets.preset.${presetId}.boundary`)}
                             </p>
+                            {presetId === "relight" ? (
+                                <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                                    {t("canvas.laneA.relightNote")}
+                                </p>
+                            ) : null}
                         </div>
                         {preset.fields.map((field) => (
                             <PresetFieldInput key={field.key} field={field} value={values[field.key] || ""} theme={theme} onChange={(value) => setValues((current) => ({ ...current, [field.key]: value }))} />

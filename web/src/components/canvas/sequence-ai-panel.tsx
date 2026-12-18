@@ -15,7 +15,14 @@ import {
     type SequenceSfxSuggestion,
     type SubtitleGenerationAssessment,
 } from "@/lib/canvas/sequence-ai-edit";
-import { buildSemanticSplitPrompt, parseSemanticSplitResponse, type SubtitleCueLike } from "@/lib/canvas/audio-unlock";
+import { buildSemanticSplitPrompt, parseAsrResponse, parseSemanticSplitResponse, type SubtitleCueLike } from "@/lib/canvas/audio-unlock";
+import {
+    ROUGH_CUT_DEFAULT_FILLER_WORDS,
+    ROUGH_CUT_DEFAULT_PAUSE_THRESHOLD_SEC,
+    applyRoughCutToSequenceEdits,
+    buildRoughCutPlan,
+    type RoughCutPlan,
+} from "@/lib/canvas/rough-cut";
 import type { FilmSequence, SequenceEdits } from "@/lib/canvas/sequence-model";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -51,6 +58,14 @@ export function SequenceAiPanel({ film, edits, onEditsChange, callTextModel, dec
     const [sfxList, setSfxList] = useState<SequenceSfxSuggestion[] | null>(null);
     const [subtitleAssessment, setSubtitleAssessment] = useState<SubtitleGenerationAssessment | null>(null);
     const [semanticCues, setSemanticCues] = useState<SubtitleCueLike[] | null>(null);
+    // 口播粗剪（泳道 B）：粘贴 ASR 转写 JSON → 提案逐条勾选 → 应用到目标镜时间线。
+    const [roughJson, setRoughJson] = useState("");
+    const [roughShotKey, setRoughShotKey] = useState("");
+    const [roughFillers, setRoughFillers] = useState(ROUGH_CUT_DEFAULT_FILLER_WORDS.join("，"));
+    const [roughPause, setRoughPause] = useState(String(ROUGH_CUT_DEFAULT_PAUSE_THRESHOLD_SEC));
+    const [roughPlan, setRoughPlan] = useState<RoughCutPlan | null>(null);
+    const [roughChecked, setRoughChecked] = useState<ReadonlySet<string>>(new Set());
+    const [roughNotice, setRoughNotice] = useState("");
     const [busy, setBusy] = useState<BusyKind>(null);
     const [error, setError] = useState("");
 
@@ -114,6 +129,45 @@ export function SequenceAiPanel({ film, edits, onEditsChange, callTextModel, dec
         } finally {
             setBusy(null);
         }
+    };
+
+    const analyzeRoughCut = () => {
+        setRoughNotice("");
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(roughJson);
+        } catch (parseError) {
+            setRoughPlan(null);
+            setRoughNotice(t("canvas.roughCutB.parseFailed", { error: parseError instanceof Error ? parseError.message : String(parseError) }));
+            return;
+        }
+        const { segments } = parseAsrResponse(parsed);
+        if (!segments.length) {
+            setRoughPlan(null);
+            setRoughNotice(t("canvas.roughCutB.noSegments"));
+            return;
+        }
+        const fillerWords = roughFillers.split(/[,，、\s]+/).map((word) => word.trim()).filter(Boolean);
+        const pauseThresholdSec = Number(roughPause);
+        const plan = buildRoughCutPlan(segments, {
+            fillerWords: fillerWords.length ? fillerWords : undefined,
+            pauseThresholdSec: Number.isFinite(pauseThresholdSec) && pauseThresholdSec > 0 ? pauseThresholdSec : undefined,
+        });
+        setRoughPlan(plan);
+        setRoughChecked(new Set(plan.proposals.map((proposal) => proposal.id)));
+    };
+
+    const applyRoughCut = () => {
+        if (!film || !roughPlan) return;
+        const shot = film.shots.find((item) => item.key === roughShotKey) || film.shots.find((item) => item.enabled) || film.shots[0];
+        if (!shot) return;
+        const accepted = roughPlan.proposals.filter((proposal) => roughChecked.has(proposal.id));
+        const result = applyRoughCutToSequenceEdits(edits, shot.key, shot.baseDurationSec, accepted);
+        if (result.applied.length) onEditsChange(result.edits);
+        const parts = [t("canvas.roughCutB.applied", { removed: result.removedSec.toFixed(1), kept: result.keptSec.toFixed(1) })];
+        if (result.skipped.length) parts.push(t("canvas.roughCutB.skipped", { count: result.skipped.length, reasons: result.skipped.map((item) => item.reason).join("；") }));
+        setRoughNotice(parts.join(" "));
+        if (result.applied.length) setRoughPlan(null);
     };
 
     const rowClass = "flex items-start gap-2 rounded-xl border px-2.5 py-2";
@@ -217,6 +271,115 @@ export function SequenceAiPanel({ film, edits, onEditsChange, callTextModel, dec
                         </p>
                     )
                 ) : null}
+            </div>
+
+            <div>
+                <h3 className={sectionTitleClass}>
+                    <Scissors className="size-4" />
+                    {t("canvas.roughCutB.title")}
+                </h3>
+                <p className="mb-2 mt-1 text-xs leading-relaxed" style={{ color: theme.node.muted }}>
+                    {t("canvas.roughCutB.hint")}
+                </p>
+                <div className="grid gap-2">
+                    <textarea
+                        value={roughJson}
+                        rows={3}
+                        placeholder={t("canvas.roughCutB.placeholder")}
+                        className="w-full rounded-lg border bg-transparent px-2 py-1.5 text-xs"
+                        style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                        onChange={(event) => setRoughJson(event.target.value)}
+                    />
+                    <label className="flex items-center gap-2 text-xs" style={{ color: theme.node.muted }}>
+                        {t("canvas.roughCutB.targetShot")}
+                        <select
+                            value={roughShotKey || film.shots.find((item) => item.enabled)?.key || film.shots[0]?.key || ""}
+                            className="rounded-md border bg-transparent px-1.5 py-1 text-xs"
+                            style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                            onChange={(event) => setRoughShotKey(event.target.value)}
+                        >
+                            {film.shots.map((shot) => (
+                                <option key={shot.key} value={shot.key}>
+                                    {t("timeline4e.ai.shotLabel", { no: shot.no })}
+                                    {shot.title ? ` · ${shot.title}` : ""}（{shot.baseDurationSec.toFixed(1)}s）
+                                </option>
+                            ))}
+                        </select>
+                        {t("canvas.roughCutB.pauseThreshold")}
+                        <input
+                            value={roughPause}
+                            inputMode="decimal"
+                            className="w-16 rounded-md border bg-transparent px-1.5 py-1 text-xs"
+                            style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                            onChange={(event) => setRoughPause(event.target.value)}
+                        />
+                    </label>
+                    <label className="grid gap-1 text-xs" style={{ color: theme.node.muted }}>
+                        {t("canvas.roughCutB.fillerWords")}
+                        <input
+                            value={roughFillers}
+                            className="rounded-md border bg-transparent px-1.5 py-1 text-xs"
+                            style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                            onChange={(event) => setRoughFillers(event.target.value)}
+                        />
+                    </label>
+                    <button type="button" className={`${actionClass} justify-self-start`} disabled={!roughJson.trim()} onClick={analyzeRoughCut}>
+                        {t("canvas.roughCutB.analyze")}
+                    </button>
+                    {roughPlan ? (
+                        <div className="grid gap-1.5">
+                            <p className="text-xs" style={{ color: theme.node.muted }}>
+                                {roughPlan.granularity === "word" ? t("canvas.roughCutB.granularityWord") : t("canvas.roughCutB.granularitySegment")}
+                            </p>
+                            {roughPlan.notices.map((notice, index) => (
+                                <p key={index} className="text-xs leading-relaxed" style={{ color: theme.node.muted }}>
+                                    {notice}
+                                </p>
+                            ))}
+                            {roughPlan.proposals.length ? (
+                                <>
+                                    <p className="text-xs" style={{ color: theme.node.muted }}>
+                                        {t("canvas.roughCutB.summary", { count: roughPlan.proposals.length, seconds: roughPlan.removableSec.toFixed(1) })}
+                                    </p>
+                                    {roughPlan.proposals.map((proposal) => (
+                                        <label key={proposal.id} className={rowClass} style={{ borderColor: theme.node.stroke }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={roughChecked.has(proposal.id)}
+                                                onChange={(event) =>
+                                                    setRoughChecked((prev) => {
+                                                        const next = new Set(prev);
+                                                        if (event.target.checked) next.add(proposal.id);
+                                                        else next.delete(proposal.id);
+                                                        return next;
+                                                    })
+                                                }
+                                            />
+                                            <span className="min-w-0 flex-1 text-sm leading-snug">
+                                                <span className="tabular-nums" style={{ color: theme.node.muted }}>
+                                                    {proposal.startSec.toFixed(2)}–{proposal.endSec.toFixed(2)}s
+                                                </span>{" "}
+                                                {t(`canvas.roughCutB.kind${proposal.kind === "filler" ? "Filler" : proposal.kind === "pause" ? "Pause" : "Repeat"}`)}：{proposal.reason}
+                                            </span>
+                                        </label>
+                                    ))}
+                                    <button type="button" className={`${actionClass} justify-self-start`} disabled={!roughChecked.size} onClick={applyRoughCut}>
+                                        {t("canvas.roughCutB.apply", { count: roughChecked.size })}
+                                    </button>
+                                </>
+                            ) : (
+                                <p className="text-sm" style={{ color: theme.node.muted }}>
+                                    {t("canvas.roughCutB.empty")}
+                                </p>
+                            )}
+                        </div>
+                    ) : null}
+                    {roughNotice ? (
+                        <p className="whitespace-pre-wrap break-words text-xs leading-relaxed" role="alert" style={{ color: theme.node.muted }}>
+                            {roughNotice}
+                        </p>
+                    ) : null}
+                </div>
             </div>
 
             <div>

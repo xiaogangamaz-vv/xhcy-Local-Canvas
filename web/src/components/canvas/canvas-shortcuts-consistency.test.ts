@@ -186,6 +186,8 @@ const ROWS: Row[] = [
     { name: "hold space + drag pans", declaration: 'keys={["Space", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.spacePan")}', bindings: [["page", /spacePanRef\.current\.held = true/]] },
     { name: "fit canvas (Ctrl/Cmd+0)", declaration: 'keys={["Ctrl / Cmd", "0"]} value={t("canvas.shortcut.fitCanvas")}', bindings: [["page handler", /shellAction === "fitCanvas"/], ["page handler", /resetViewport\(\)/]] },
     { name: "fit selection (.)", declaration: 'keys={["."]} value={t("canvas.shortcut.fitSelection")}', bindings: [["page handler", /shellAction === "fitSelection"/], ["page handler", /fitViewportToNodes\(selected, size\)/]] },
+    // LibTV 对照补齐：画布整理快捷键，分类在 canvas-shell-actions（tidyCanvas）。
+    { name: "tidy canvas (Shift+Alt/Option+F)", declaration: 'keys={["Shift", "Alt / Option", "F"]} value={t("canvas.shortcut.tidyCanvas")}', bindings: [["page handler", /shellAction === "tidyCanvas"/], ["page handler", /tidyCanvas\(\)/]] },
     {
         name: "dropping media files uploads them as nodes",
         declaration: 'keys={[t("canvas.shortcut.dropMedia")]}',

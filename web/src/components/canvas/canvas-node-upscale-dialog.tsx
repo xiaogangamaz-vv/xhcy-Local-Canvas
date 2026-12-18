@@ -79,6 +79,7 @@ export function CanvasNodeUpscaleDialog({ dataUrl, open, onClose, onConfirm }: {
             <div className="space-y-5">
                 <div>
                     <h2 className="text-xl font-semibold">{t("canvas.editors.upscaleTitle")}</h2>
+                    <p className="mt-1 text-xs opacity-60">{t("canvas.editors.upscaleContractHint", { defaultValue: "本地插值放大（2/3/4 倍、3 种插值、长边封顶 4K），不是 AI 超分：平台公开目录未登记图片 AI 超分模型，6 倍与 AI 模式档暂无契约。" })}</p>
                 </div>
                 <div className="grid gap-6 md:grid-cols-[minmax(260px,1fr)_360px]">
                     <div className="rounded-xl border p-4">

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Button, InputNumber, Modal, Tooltip } from "antd";
+import { Button, Checkbox, InputNumber, Modal, Tooltip } from "antd";
 import { Grid2x2, ListRestart, PanelTop, Redo2, Rows3, ScanSearch, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -14,7 +14,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
  * 切图确认参数：cell 给定时只送该格到画布（宫格格子送画布）；
  * hdMultiplier 给定时在该格旁组装 HD 超分配置节点入口（不自动生成，真生成由用户核对后触发）。
  */
-export type CanvasImageSplitParams = ImageSplitParams & { cell?: ImageSplitCell; hdMultiplier?: number };
+export type CanvasImageSplitParams = ImageSplitParams & { cell?: ImageSplitCell; hdMultiplier?: number; /** 切分后直接创建分镜组（整图切分且总格数 ≤25 时可用）。 */ createStoryboardGroup?: boolean };
 
 const defaultParams: CanvasImageSplitParams = { rows: 2, columns: 2, horizontalLines: [0.5], verticalLines: [0.5] };
 const maxGridSize = 12;
@@ -36,6 +36,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
     const [params, setParams] = useState(defaultParams);
     const [detectMessage, setDetectMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
     const [detecting, setDetecting] = useState(false);
+    const [createStoryboardGroup, setCreateStoryboardGroup] = useState(false);
     const [image, setImage] = useState<{ width: number; height: number } | null>(null);
     const [active, setActive] = useState<ActiveLine>(null);
     const [selectedCell, setSelectedCell] = useState<ImageSplitCell | null>(null);
@@ -65,6 +66,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
         setRedoSize(0);
         setDetectMessage(null);
         setDetecting(false);
+        setCreateStoryboardGroup(false);
     }, [dataUrl, open]);
 
     useEffect(() => {
@@ -323,7 +325,13 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
                                 <span className="font-semibold">{pieceSize ? `${pieceSize.width} x ${pieceSize.height}` : t("canvas.editors.unknown")}</span>
                             </div>
                         </div>
-                        <Button type="primary" size="large" className="w-full" icon={<Grid2x2 className="size-4" />} onClick={() => onConfirm(confirmParams)}>
+                        <div className="space-y-1">
+                            <Checkbox checked={createStoryboardGroup} disabled={total > 25} onChange={(event) => setCreateStoryboardGroup(event.target.checked)}>
+                                {t("canvas.storyboardGroup.splitCreate", { defaultValue: "切分后直接创建分镜组" })}
+                            </Checkbox>
+                            {total > 25 ? <div className="text-xs opacity-55">{t("canvas.storyboardGroup.splitTooMany", { count: total, defaultValue: "共 {{count}} 格，超过分镜组 25 格上限，不能直创分镜组" })}</div> : null}
+                        </div>
+                        <Button type="primary" size="large" className="w-full" icon={<Grid2x2 className="size-4" />} onClick={() => onConfirm({ ...confirmParams, createStoryboardGroup: createStoryboardGroup && total <= 25 })}>
                             {t("canvas.editors.generateChildren")}
                         </Button>
                         <div className="space-y-2 rounded-xl border px-4 py-3 text-sm">

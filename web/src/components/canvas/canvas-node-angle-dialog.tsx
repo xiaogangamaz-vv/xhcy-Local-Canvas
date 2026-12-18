@@ -1,9 +1,21 @@
 import { useEffect, useState } from "react";
-import { Button, Modal, Segmented, Slider } from "antd";
+import { Button, Modal, Segmented, Select, Slider } from "antd";
 import { RotateCcw, WandSparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ANGLE_PARAM_LIMITS, ANGLE_PRESETS, clampAngleParams, DEFAULT_ANGLE_PARAMS, isAnglePresetActive, type CanvasImageAngleParams } from "@/lib/canvas/angle-presets";
+import {
+    ANGLE_ORBIT_STEPS,
+    ANGLE_PITCH_STEPS,
+    ANGLE_SHOT_STEPS,
+    CAMERA_APERTURES,
+    CAMERA_BODIES,
+    CAMERA_FOCAL_LENGTHS,
+    CAMERA_LENSES,
+    DEFAULT_CAMERA_PARAMS,
+    isOrbitBeyondModelComfort,
+    type CameraControlParams,
+} from "@/lib/canvas/lane-a-image-tools";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -22,6 +34,13 @@ export function CanvasNodeAngleDialog({ dataUrl, open, onClose, onConfirm }: { d
     }, [dataUrl, open]);
 
     const update = <Key extends keyof CanvasImageAngleParams>(key: Key, value: CanvasImageAngleParams[Key]) => setParams((current) => clampAngleParams({ ...current, [key]: value }));
+    const camera: CameraControlParams = params.camera || DEFAULT_CAMERA_PARAMS;
+    const updateCamera = (patch: Partial<CameraControlParams>) => setParams((current) => clampAngleParams({ ...current, camera: { ...(current.camera || DEFAULT_CAMERA_PARAMS), ...patch } }));
+    const chipStyle = (active: boolean) => ({
+        background: active ? theme.toolbar.activeBg : "transparent",
+        borderColor: active ? theme.node.text : theme.node.stroke,
+        color: theme.node.text,
+    });
 
     return (
         <Modal title={null} open={open && Boolean(dataUrl)} onCancel={onClose} footer={null} width={860} centered destroyOnHidden>
@@ -47,7 +66,7 @@ export function CanvasNodeAngleDialog({ dataUrl, open, onClose, onConfirm }: { d
                                         borderColor: active ? theme.node.text : theme.node.stroke,
                                         color: theme.node.text,
                                     }}
-                                    onClick={() => setParams(clampAngleParams({ ...preset.params }))}
+                                    onClick={() => setParams((current) => clampAngleParams({ ...preset.params, camera: current.camera }))}
                                 >
                                     {t(`canvas.angle.preset.${preset.id}`)}
                                 </button>
@@ -102,6 +121,87 @@ export function CanvasNodeAngleDialog({ dataUrl, open, onClose, onConfirm }: { d
                             />
                         </div>
                     </div>
+                </div>
+                <div className="space-y-3">
+                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                        {t("canvas.laneA.orbitSteps")}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                        {ANGLE_ORBIT_STEPS.map((step) => (
+                            <button key={step.id} type="button" className="h-9 cursor-pointer rounded-full border px-3.5 text-sm transition hover:opacity-80" style={chipStyle(params.horizontalAngle === step.horizontalAngle)} onClick={() => update("horizontalAngle", step.horizontalAngle)}>
+                                {t(`canvas.laneA.orbit.${step.id}`)}
+                            </button>
+                        ))}
+                    </div>
+                    {isOrbitBeyondModelComfort(params.horizontalAngle) ? (
+                        <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.85 }}>
+                            {t("canvas.laneA.orbitBeyondHint")}
+                        </p>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                            {t("canvas.laneA.pitchSteps")}
+                        </span>
+                        {ANGLE_PITCH_STEPS.map((step) => (
+                            <button key={step.id} type="button" className="h-9 cursor-pointer rounded-full border px-3.5 text-sm transition hover:opacity-80" style={chipStyle(params.pitchAngle === step.pitchAngle)} onClick={() => update("pitchAngle", step.pitchAngle)}>
+                                {t(`canvas.laneA.pitchStep.${step.id}`)}
+                            </button>
+                        ))}
+                        <span className="ml-3 text-xs font-medium" style={{ color: theme.node.muted }}>
+                            {t("canvas.laneA.shotSteps")}
+                        </span>
+                        {ANGLE_SHOT_STEPS.map((step) => (
+                            <button key={step.id} type="button" className="h-9 cursor-pointer rounded-full border px-3.5 text-sm transition hover:opacity-80" style={chipStyle(params.cameraDistance === step.cameraDistance)} onClick={() => update("cameraDistance", step.cameraDistance)}>
+                                {t(`canvas.laneA.shot.${step.id}`)}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+                <div className="space-y-3">
+                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                        {t("canvas.laneA.cameraTitle")}
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                        <label className="space-y-1 text-xs" style={{ color: theme.node.muted }}>
+                            {t("canvas.laneA.cameraBody")}
+                            <Select
+                                className="w-full"
+                                value={camera.body}
+                                options={[{ label: t("canvas.laneA.cameraNone"), value: "" }, ...CAMERA_BODIES.map((item) => ({ label: t(`canvas.laneA.body.${item.id}`), value: item.id }))]}
+                                onChange={(value) => updateCamera({ body: value })}
+                            />
+                        </label>
+                        <label className="space-y-1 text-xs" style={{ color: theme.node.muted }}>
+                            {t("canvas.laneA.cameraLens")}
+                            <Select
+                                className="w-full"
+                                value={camera.lens}
+                                options={[{ label: t("canvas.laneA.cameraNone"), value: "" }, ...CAMERA_LENSES.map((item) => ({ label: t(`canvas.laneA.lens.${item.id}`), value: item.id }))]}
+                                onChange={(value) => updateCamera({ lens: value })}
+                            />
+                        </label>
+                        <label className="space-y-1 text-xs" style={{ color: theme.node.muted }}>
+                            {t("canvas.laneA.cameraFocal")}
+                            <Select
+                                className="w-full"
+                                value={camera.focalLength}
+                                options={[{ label: t("canvas.laneA.cameraNone"), value: 0 }, ...CAMERA_FOCAL_LENGTHS.map((value) => ({ label: `${value}mm`, value }))]}
+                                onChange={(value) => updateCamera({ focalLength: value })}
+                            />
+                        </label>
+                        <label className="space-y-1 text-xs" style={{ color: theme.node.muted }}>
+                            {t("canvas.laneA.cameraAperture")}
+                            <Select
+                                className="w-full"
+                                value={camera.aperture}
+                                options={[{ label: t("canvas.laneA.cameraNone"), value: 0 }, ...CAMERA_APERTURES.map((value) => ({ label: `f/${value}`, value }))]}
+                                onChange={(value) => updateCamera({ aperture: value })}
+                            />
+                        </label>
+                    </div>
+                    <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                        {t("canvas.laneA.cameraHint")}
+                    </p>
                 </div>
                 <div className="flex justify-end">
                     <Button type="primary" size="large" icon={<WandSparkles className="size-4" />} onClick={() => onConfirm(clampAngleParams(params))}>

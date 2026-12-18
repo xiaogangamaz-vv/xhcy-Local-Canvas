@@ -299,7 +299,7 @@ function VideoNodeFace({ node, theme, onRetry, pluginContext }: CanvasNodeConten
                     {t("canvas.videoChains.entry", { defaultValue: "编排链" })}
                 </button>
             ) : null}
-            {pluginContext ? <CanvasVideoChainDialog node={node} pluginContext={pluginContext} open={chainOpen} onClose={() => setChainOpen(false)} /> : null}
+            {pluginContext ? <CanvasVideoChainDialog node={node} pluginContext={pluginContext} open={chainOpen} onClose={() => setChainOpen(false)} getPlayheadSec={() => videoRef.current?.currentTime ?? (latestPositionRef.current > 0 ? latestPositionRef.current : null)} /> : null}
         </div>
     );
 }

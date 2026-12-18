@@ -10,8 +10,10 @@ import {
     parseSemanticSplitResponse,
     segmentsToCues,
     suggestVoiceId,
+    type AsrSegment,
     type SubtitleCueLike,
 } from "@/lib/canvas/audio-unlock";
+import { buildRoughCutPlan } from "@/lib/canvas/rough-cut";
 import { buildSrtText } from "@/lib/canvas/subtitle-export";
 import { cloneVoice, designVoice, transcribeAudio, type VoiceCreationResult } from "@/services/api/audio-unlock";
 import { useConfigStore } from "@/stores/use-config-store";
@@ -66,6 +68,7 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
     const [asrFileName, setAsrFileName] = useState("");
     const [asrText, setAsrText] = useState("");
     const [cues, setCues] = useState<SubtitleCueLike[]>([]);
+    const [asrSegments, setAsrSegments] = useState<AsrSegment[]>([]);
     const [asrNoTimestamps, setAsrNoTimestamps] = useState(false);
 
     useEffect(() => {
@@ -145,6 +148,7 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
             if (!asrFile) throw new Error(t("canvas.audioUnlock.asrFileRequired", { defaultValue: "先选择要转写的音频（≤50MB）再提交。" }));
             const result = await transcribeAudio(config, { file: asrFile }, { signal, billingConfirmed });
             setAsrText(result.text);
+            setAsrSegments(result.segments);
             setAsrNoTimestamps(result.segments.length === 0);
             setCues(segmentsToCues(result.segments));
         });
@@ -168,6 +172,19 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
         const link = document.createElement("a");
         link.href = url;
         link.download = "subtitles.srt";
+        link.click();
+        URL.revokeObjectURL(url);
+    };
+
+    // 粗剪衔接（泳道 B）：转写 JSON 下载后粘贴到时间线「智能剪辑→口播粗剪」应用；
+    // 这里只预览提案，不在此改时间线（本弹窗没有时间线上下文，不假装已应用）。
+    const roughPlan = asrSegments.length ? buildRoughCutPlan(asrSegments) : null;
+    const downloadAsrJson = () => {
+        const payload = JSON.stringify({ text: asrText, segments: asrSegments }, null, 2);
+        const url = URL.createObjectURL(new Blob([payload], { type: "application/json;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "asr-transcription.json";
         link.click();
         URL.revokeObjectURL(url);
     };
@@ -308,6 +325,9 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
                                         <Button disabled={!cues.length} onClick={downloadSrt}>
                                             {t("canvas.audioUnlock.downloadSrt", { defaultValue: "下载 SRT" })}
                                         </Button>
+                                        <Button disabled={!asrSegments.length} onClick={downloadAsrJson}>
+                                            {t("canvas.roughCutB.downloadAsrJson")}
+                                        </Button>
                                     </div>
                                     {asrNoTimestamps && asrText ? note(t("canvas.audioUnlock.asrNoTimestamps", { defaultValue: "本次转写未返回时间戳：只有纯文本，不能生成 SRT（不编造时间轴）。" })) : null}
                                     {asrText ? <Input.TextArea value={asrText} rows={4} readOnly /> : null}
@@ -321,6 +341,29 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
                                                     {cue.text}
                                                 </div>
                                             ))}
+                                        </div>
+                                    ) : null}
+                                    {roughPlan ? (
+                                        <div className="space-y-1">
+                                            <div className="text-sm font-medium">{t("canvas.roughCutB.previewTitle")}</div>
+                                            {note(roughPlan.granularity === "word" ? t("canvas.roughCutB.granularityWord") : t("canvas.roughCutB.granularitySegment"))}
+                                            {roughPlan.notices.map((notice, index) => (
+                                                <div key={index}>{note(notice)}</div>
+                                            ))}
+                                            {roughPlan.proposals.length ? (
+                                                <div className="max-h-40 space-y-1 overflow-y-auto text-xs leading-5">
+                                                    {roughPlan.proposals.map((proposal) => (
+                                                        <div key={proposal.id}>
+                                                            <span className="tabular-nums" style={{ color: muted }}>
+                                                                {proposal.startSec.toFixed(2)}–{proposal.endSec.toFixed(2)}s
+                                                            </span>{" "}
+                                                            {proposal.reason}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            ) : (
+                                                note(t("canvas.roughCutB.empty"))
+                                            )}
                                         </div>
                                     ) : null}
                                 </div>

@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
-import { Brush, Camera, Copy, Eraser, Expand, FileText, FlipHorizontal2, Grid2x2, Layers, LayoutTemplate, Lock, LockOpen, Maximize2, Music2, PenLine, Scissors, Shapes, Sparkles, Upload, ZoomIn } from "lucide-react";
+import { Brush, Camera, Copy, Crosshair, Eraser, Expand, FileText, FlipHorizontal2, Focus, Grid2x2, Layers, LayoutTemplate, Lock, LockOpen, Maximize2, Music2, PenLine, Scissors, Shapes, Sparkles, Upload, ZoomIn } from "lucide-react";
 
 import type { CanvasNodeData } from "@/types/canvas";
 import i18n from "@/i18n";
 import { isBitmapToolDisabledForSvg } from "@/lib/canvas/svg-result-tools";
 
-export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view" | "removeBackground" | "outpaint" | "erase" | "annotate" | "transform" | "imagePresets" | "soundtrack" | "layerDecompose" | "vectorize";
+export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view" | "removeBackground" | "outpaint" | "erase" | "annotate" | "transform" | "imagePresets" | "soundtrack" | "layerDecompose" | "vectorize" | "focusEdit" | "lensFocus";
 export type ImageQuickToolId = "info" | "delete" | "saveAsset" | "download" | "copyImage" | ImageNodeActionToolId;
 
 export type ImageToolHandlers = {
@@ -32,6 +32,10 @@ export type ImageToolHandlers = {
     onLayerDecompose: (node: CanvasNodeData) => void;
     /** 快速描摹矢量化（收尾泳道E）：浏览器端非模型算法，宿主接线。 */
     onVectorize: (node: CanvasNodeData) => void;
+    /** 焦点编辑（LibTV 泳道A）：点选焦平面，本地景深模糊/AI 重绘，宿主接线。 */
+    onFocusEdit: (node: CanvasNodeData) => void;
+    /** 镜头聚焦（LibTV 泳道A）：主体强调（背景虚化+暗角+主体提升），宿主接线。 */
+    onLensFocus: (node: CanvasNodeData) => void;
 };
 
 export type ImageToolDefinition = {
@@ -49,10 +53,10 @@ export type ImageQuickToolsConfig = {
     showLabels: boolean;
 };
 
-export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v8";
-/** v7 存量迁移：annotate/transform/imagePresets 是本批新增工具，旧配置里不存在≠用户隐藏，迁移时补入默认可见集。 */
-export const IMAGE_QUICK_TOOLS_LEGACY_STORAGE_KEY = "canvas-image-quick-tools-v7";
-export const IMAGE_QUICK_TOOLS_NEW_TOOL_IDS: ImageQuickToolId[] = ["annotate", "transform", "imagePresets", "soundtrack", "layerDecompose", "vectorize"];
+export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v9";
+/** v8 存量迁移：focusEdit/lensFocus 是 LibTV 泳道A 新增工具，旧配置里不存在≠用户隐藏，迁移时补入。 */
+export const IMAGE_QUICK_TOOLS_LEGACY_STORAGE_KEY = "canvas-image-quick-tools-v8";
+export const IMAGE_QUICK_TOOLS_NEW_TOOL_IDS: ImageQuickToolId[] = ["focusEdit", "lensFocus"];
 
 const defaultBaseToolIds: ImageQuickToolId[] = ["info", "delete", "saveAsset", "download", "copyImage"];
 
@@ -126,7 +130,7 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
         id: "superResolve",
         defaultVisible: false,
         label: () => i18n.t("canvas.imageTools.superResolve"),
-        title: () => i18n.t("canvas.imageTools.superResolveTitle"),
+        title: () => i18n.t("canvas.imageTools.superResolveGatedTitle", { defaultValue: "AI 超分暂不可用：平台公开目录未登记图片 AI 超分模型（无 6 倍/AI 模式档契约）；本地插值放大请用「放大」（2/3/4 倍、长边封顶 4K）" }),
         icon: () => <Sparkles className="size-4" />,
         run: (node, handlers) => handlers.onSuperResolve(node),
     },
@@ -198,7 +202,7 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
         id: "layerDecompose",
         defaultVisible: true,
         label: () => i18n.t("canvas.imageTools.layerDecompose", { defaultValue: "图层分离" }),
-        title: () => i18n.t("canvas.imageTools.layerDecomposeTitle", { defaultValue: "拆为底图+透明图层（平台 Seedream 图层模型，真调用计费）" }),
+        title: () => i18n.t("canvas.imageTools.layerDecomposeContractTitle", { defaultValue: "拆为底图+透明图层（平台 Seedream 图层模型已登记、参数规格未公开，画布按上游规格组装，真调用计费且付费实测未做）" }),
         icon: () => <Layers className="size-4" />,
         run: (node, handlers) => handlers.onLayerDecompose(node),
     },
@@ -209,6 +213,22 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
         title: () => i18n.t("canvas.imageTools.vectorizeTitle", { defaultValue: "浏览器端快速描摹为 SVG（非 AI 矢量，适合 logo/扁平图）" }),
         icon: () => <Shapes className="size-4" />,
         run: (node, handlers) => handlers.onVectorize(node),
+    },
+    {
+        id: "focusEdit",
+        defaultVisible: true,
+        label: () => i18n.t("canvas.laneA.focusEdit"),
+        title: () => i18n.t("canvas.laneA.focusEditTitle"),
+        icon: () => <Crosshair className="size-4" />,
+        run: (node, handlers) => handlers.onFocusEdit(node),
+    },
+    {
+        id: "lensFocus",
+        defaultVisible: true,
+        label: () => i18n.t("canvas.laneA.lensFocus"),
+        title: () => i18n.t("canvas.laneA.lensFocusTitle"),
+        icon: () => <Focus className="size-4" />,
+        run: (node, handlers) => handlers.onLensFocus(node),
     },
     {
         id: "soundtrack",

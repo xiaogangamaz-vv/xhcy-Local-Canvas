@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { App, Checkbox, Input, InputNumber, Modal, Segmented } from "antd";
-import { ArrowDown, ArrowUp, Grid2x2, LayoutGrid, MoveHorizontal, MoveVertical } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowDownWideNarrow, Grid2x2, LayoutGrid, MoveHorizontal, MoveVertical } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -22,8 +22,10 @@ import {
     serializeGroupPresets,
     setGridShowIndex,
     snapshotGroupPreset,
+    sortGroupMembers,
     suggestGridShape,
     type GroupGenerateScope,
+    type GroupSortMode,
     type GroupPreset,
 } from "@/lib/canvas/group-grid";
 import { runStoryboardBatch } from "@/lib/canvas/storyboard-orchestration";
@@ -284,6 +286,12 @@ export function CanvasGroupToolsPanel({ groupId, nodes, connections, onNodesChan
         message.success(t("canvas.groupTools.gridConverted", { rows, cols }));
     };
 
+    // 智能排序（LibTV 对照补齐）：文件名自然序/位置阅读序/创建时间（节点加入序）一键重排。
+    const smartSort = (mode: GroupSortMode) => {
+        onNodesChange(sortGroupMembers(nodes, groupId, mode, () => createToolId("image"), t("canvas.groupTools.gridEmptyCell")));
+        message.success(t(`canvas.groupTools.sorted.${mode}`, { defaultValue: mode === "filename" ? "已按文件名序重排" : mode === "reading" ? "已按位置阅读序重排" : "已按创建时间重排" }));
+    };
+
     const compose = async () => {
         if (!composeGeometry || !imageMembers.length) {
             message.warning(t("canvas.groupTools.composeEmpty"));
@@ -402,6 +410,21 @@ export function CanvasGroupToolsPanel({ groupId, nodes, connections, onNodesChan
                         <button type="button" className={buttonClass} style={buttonStyle} onClick={() => onNodesChange(layoutGroupMembers(nodes, groupId, "vertical"))}>
                             <MoveVertical className="size-3.5" />
                             {t("canvas.groupTools.layoutVertical")}
+                        </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                        <span className="flex items-center gap-1 text-[11px]" style={{ color: theme.node.muted }}>
+                            <ArrowDownWideNarrow className="size-3.5" />
+                            {t("canvas.groupTools.smartSort", { defaultValue: "智能排序" })}
+                        </span>
+                        <button type="button" className={buttonClass} style={buttonStyle} disabled={members.length < 2} onClick={() => smartSort("filename")}>
+                            {t("canvas.groupTools.sortFilename", { defaultValue: "按文件名" })}
+                        </button>
+                        <button type="button" className={buttonClass} style={buttonStyle} disabled={members.length < 2} onClick={() => smartSort("reading")}>
+                            {t("canvas.groupTools.sortReading", { defaultValue: "按位置阅读序" })}
+                        </button>
+                        <button type="button" className={buttonClass} style={buttonStyle} disabled={members.length < 2} title={t("canvas.groupTools.sortCreatedHint", { defaultValue: "按节点加入画布的先后序（创建时间）" })} onClick={() => smartSort("created")}>
+                            {t("canvas.groupTools.sortCreated", { defaultValue: "按创建时间" })}
                         </button>
                     </div>
                     <div className="max-h-36 space-y-0.5 overflow-y-auto">

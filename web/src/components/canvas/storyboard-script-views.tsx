@@ -199,6 +199,12 @@ export function StoryboardTableView({ nodes, boardNodeId, mirror, subjects, edit
                 return cellInput(shot, shotKey, "imagePrompt", shot.imagePrompt ?? "");
             case "motionPrompt":
                 return cellInput(shot, shotKey, "motionPrompt", shot.motionPrompt ?? "");
+            case "composition":
+            case "narrative":
+            case "cameraMovement":
+            case "action":
+            case "audioNote":
+                return cellInput(shot, shotKey, columnId, shot[columnId] ?? "");
             case "state":
                 return (
                     <select className={inputClass} style={inputStyle} value={shot.state} disabled={!editable} aria-label={t("storyboard.script.table.col.state")} onChange={(event) => editField(shotKey, "state", event.target.value)}>

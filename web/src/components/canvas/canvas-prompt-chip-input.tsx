@@ -11,12 +11,17 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { copyChipSelection, dropChip, makeChipDraggable } from "@/lib/canvas/prompt-chip-dom";
 import { createPromptHistory, filterMentionCandidates, pushPromptHistory, redoPromptHistory, undoPromptHistory } from "@/lib/canvas/prompt-editor-history";
+import { filterSlashCommands, matchSlashQuery, slashCommandsForMode, type SlashCommandId } from "@/lib/canvas/slash-commands";
+import type { CanvasGenerationMode } from "@/types/canvas";
+import { SlashMenu } from "./slash-menu";
 
 type Props = {
     value: string;
     references: CanvasResourceReference[];
     onChange: (value: string) => void;
     onSubmit?: () => void;
+    /** Slash 快捷指令（生成面板专用，与 Agent 输入框 / 选 Skill 语义不同）：选中只预填，不自动生成。 */
+    slash?: { mode: CanvasGenerationMode; onApply: (id: SlashCommandId, basePrompt: string) => void };
     className?: string;
     style?: CSSProperties;
     placeholder?: string;
@@ -33,7 +38,7 @@ type Token =
 
 // Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
 // Serialization converts chips back to reference labels so the generated value matches the former textarea semantics.
-export function CanvasPromptChipInput({ value, references, onChange, onSubmit, className, style, placeholder }: Props) {
+export function CanvasPromptChipInput({ value, references, onChange, onSubmit, slash, className, style, placeholder }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
@@ -41,6 +46,8 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     // so skip rebuilding to preserve the caret and IME. Rebuild external changes even while focused.
     const lastEmittedRef = useRef(value);
     const [mention, setMention] = useState<MentionState | null>(null);
+    const [slashState, setSlashState] = useState<MentionState | null>(null);
+    const [slashIndex, setSlashIndex] = useState(0);
     const [mentionSearch, setMentionSearch] = useState("");
     const [activeIndex, setActiveIndex] = useState(0);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -65,6 +72,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
         const editor = editorRef.current;
         if (!editor) return;
         if (document.activeElement === editor && value === lastEmittedRef.current) return;
+        const wasFocused = document.activeElement === editor;
         editor.textContent = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
@@ -76,6 +84,8 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
             else editor.append(document.createTextNode(token.label));
         });
         lastEmittedRef.current = value;
+        // 外部改值（Slash 预填/AutoLink 追加芯片）重建后把光标放回末尾，不丢输入位置。
+        if (wasFocused) placeCaretAtEnd(editor);
     }, [tokens, referenceByLabel, theme, value]);
 
     const emit = (next: string, structural = false) => {
@@ -89,6 +99,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
         if (!editor) return;
         emit(serializeEditor(editor), structural);
         syncMention();
+        syncSlash();
     };
 
     // 提示词内撤销/重做：值快照栈，恢复后强制重建 DOM（绕过 echo 跳过）并把光标放回末尾。
@@ -123,6 +134,29 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
         setMention(null);
         setMentionSearch("");
         setActiveIndex(0);
+    };
+
+    const slashCommands = slash && slashState ? filterSlashCommands(slashState.query, slash.mode) : [];
+
+    const syncSlash = () => {
+        if (!slash || !slashCommandsForMode(slash.mode).length) return;
+        const query = matchSlashQuery(textBeforeCaret());
+        if (query === null) {
+            setSlashState(null);
+            return;
+        }
+        setSlashState({ query, rect: caretRect() });
+        setSlashIndex(0);
+    };
+
+    const applySlash = (id: SlashCommandId) => {
+        const editor = editorRef.current;
+        if (!editor || !slash) return;
+        removeActiveTrigger(/(?:^|[\s\n])\/([^\s/]*)$/, 1);
+        const base = serializeEditor(editor);
+        setSlashState(null);
+        emit(base, true);
+        slash.onApply(id, base);
     };
 
     const insertReference = (reference: CanvasResourceReference) => {
@@ -211,6 +245,28 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                         applyHistory("redo");
                         return;
                     }
+                    if (slashState && slashCommands.length) {
+                        if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            setSlashIndex((index) => (index + 1) % slashCommands.length);
+                            return;
+                        }
+                        if (event.key === "ArrowUp") {
+                            event.preventDefault();
+                            setSlashIndex((index) => (index - 1 + slashCommands.length) % slashCommands.length);
+                            return;
+                        }
+                        if (event.key === "Enter") {
+                            event.preventDefault();
+                            applySlash(slashCommands[Math.min(slashIndex, slashCommands.length - 1)].id);
+                            return;
+                        }
+                        if (event.key === "Escape") {
+                            event.preventDefault();
+                            setSlashState(null);
+                            return;
+                        }
+                    }
                     if (mention && candidates.length) {
                         if (event.key === "ArrowDown") {
                             event.preventDefault();
@@ -243,17 +299,24 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                         onSubmit();
                         return;
                     }
-                    requestAnimationFrame(syncMention);
+                    requestAnimationFrame(() => {
+                        syncMention();
+                        syncSlash();
+                    });
                 }}
                 onBlur={(event) => {
                     // 焦点移到菜单独立搜索框时不关菜单。
-                    if ((event.relatedTarget as HTMLElement | null)?.closest("[data-canvas-resource-mention-menu]")) return;
-                    window.setTimeout(closeMention, 120);
+                    if ((event.relatedTarget as HTMLElement | null)?.closest("[data-canvas-resource-mention-menu],[data-canvas-slash-menu]")) return;
+                    window.setTimeout(() => {
+                        closeMention();
+                        setSlashState(null);
+                    }, 120);
                 }}
             />
             {mention ? (
                 <MentionMenu rect={mention.rect} references={candidates} activeIndex={Math.min(activeIndex, Math.max(0, candidates.length - 1))} theme={theme} search={mentionSearch} onSearchChange={(value) => (setMentionSearch(value), setActiveIndex(0))} onSearchKeyDown={(key) => { if (key === "ArrowDown") setActiveIndex((index) => (candidates.length ? (index + 1) % candidates.length : 0)); else if (key === "ArrowUp") setActiveIndex((index) => (candidates.length ? (index - 1 + candidates.length) % candidates.length : 0)); else if (key === "Enter" && candidates.length) insertReference(candidates[Math.min(activeIndex, candidates.length - 1)]); else if (key === "Escape") closeMention(); }} onSelect={insertReference} />
             ) : null}
+            {slashState ? <SlashMenu commands={slashCommands} activeIndex={Math.min(slashIndex, Math.max(0, slashCommands.length - 1))} theme={theme} rect={slashState.rect} onSelect={applySlash} /> : null}
             {imagePreview ? <Image src={imagePreview} alt={i18n.t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>
     );
@@ -432,13 +495,18 @@ function serializeNodes(nodes: NodeListOf<ChildNode>) {
 }
 
 function removeActiveMention() {
+    removeActiveTrigger(/@([^\s@]*)$/, 1);
+}
+
+/** 删除光标前的触发文本（@查询 或 /查询）：prefixChars 是触发符本身占的字符数。 */
+function removeActiveTrigger(pattern: RegExp, prefixChars: number) {
     const selection = window.getSelection();
     if (!selection?.rangeCount) return;
     const range = selection.getRangeAt(0);
     const text = textBeforeCaret();
-    const match = /@([^\s@]*)$/.exec(text);
+    const match = pattern.exec(text);
     if (!match) return;
-    range.setStart(range.startContainer, Math.max(0, range.startOffset - (match[1] || "").length - 1));
+    range.setStart(range.startContainer, Math.max(0, range.startOffset - (match[1] || "").length - prefixChars));
     range.deleteContents();
 }
 

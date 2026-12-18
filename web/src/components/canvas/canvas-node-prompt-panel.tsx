@@ -33,6 +33,9 @@ import type { ReferenceAddPayload } from "@/lib/canvas/reference-sources";
 import { CanvasReferenceLimitBar } from "./canvas-reference-limit-bar";
 import { buildNodeGenerationContext } from "./canvas-node-generation";
 import { CanvasDubbingDialog } from "./canvas-dubbing-dialog";
+import { CanvasStyleTemplatesBar } from "./canvas-style-templates-bar";
+import { AutoLinkBar, useAutoLink } from "./use-autolink";
+import { applySlashCommand, type SlashCommandId } from "@/lib/canvas/slash-commands";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -63,10 +66,13 @@ type CanvasNodePromptPanelProps = {
     onAddReference?: (payload: ReferenceAddPayload) => void;
     onImageSettingsOpenChange?: (open: boolean) => void;
     onFocusNode?: (nodeId: string) => void;
+    /** AutoLink 智能引用：真建连线并返回提及标签；移除走断线（删线改写清芯片）。 */
+    onAutoLinkReference?: (nodeId: string, sourceNodeId: string) => string | null;
+    onAutoLinkRemove?: (nodeId: string, sourceNodeId: string) => void;
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
 };
 
-export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onAddReference, onImageSettingsOpenChange, onFocusNode, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onAddReference, onImageSettingsOpenChange, onFocusNode, onAutoLinkReference, onAutoLinkRemove, modeOverride }: CanvasNodePromptPanelProps) {
     const { t, i18n } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -133,6 +139,25 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         setPrompt(value);
         if (isEditingExistingContent) onConfigChange(node.id, { composerContent: value });
         else onPromptChange(node.id, value);
+    };
+
+    // AutoLink 智能引用：按名称/主体/标签匹配画布素材，真连线+尾部提及芯片，可关/可逐个移除。
+    const autoLink = useAutoLink({
+        nodeId: node.id,
+        prompt,
+        nodes,
+        linkedIds: useMemo(() => new Set(mentionReferences.map((reference) => reference.nodeId)), [mentionReferences]),
+        onLink: onAutoLinkReference ? (sourceNodeId) => onAutoLinkReference(node.id, sourceNodeId) : undefined,
+        onUnlink: onAutoLinkRemove ? (sourceNodeId) => onAutoLinkRemove(node.id, sourceNodeId) : undefined,
+        appendPrompt: updatePrompt,
+    });
+
+    // Slash 快捷指令：预填提示词/参数，不自动生成（与 Agent 输入框 / 选 Skill 语义不同）。
+    const applySlash = (id: SlashCommandId, basePrompt: string) => {
+        const result = applySlashCommand(id, basePrompt, i18n.language.toLowerCase().startsWith("en") ? "en" : "zh");
+        updatePrompt(result.prompt);
+        if (Object.keys(result.configPatch).length) onConfigChange(node.id, result.configPatch);
+        message.success(t("canvas.slash.applied", { defaultValue: "已预填指令提示词，核对后自行生成" }));
     };
 
     // 参考图计数口径与 dispatch 最终发送一致：buildNodeGenerationContext 的连线参考图
@@ -287,12 +312,14 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                     value={prompt}
                     references={mentionReferences}
                     onChange={updatePrompt}
+                    slash={{ mode, onApply: applySlash }}
                     className="thin-scrollbar w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
                     style={{ background: "transparent", color: theme.node.text, height: editorHeight }}
                     placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
                 />
             </div>
 
+            {onAutoLinkReference ? <AutoLinkBar autoLink={autoLink} theme={theme} /> : null}
             <div
                 role="separator"
                 aria-label={t("canvas.promptPanel.resizeEditor")}
@@ -405,6 +432,11 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                             </button>
                         ))}
                     </div>
+                </div>
+            ) : null}
+            {mode === "image" ? (
+                <div className="mt-1.5">
+                    <CanvasStyleTemplatesBar prompt={prompt} onApply={updatePrompt} />
                 </div>
             ) : null}
             <GenerationConfigHint config={config} className="mt-2" />
@@ -558,6 +590,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                         value={prompt}
                         references={mentionReferences}
                         onChange={updatePrompt}
+                        slash={{ mode, onApply: applySlash }}
                         className={`thin-scrollbar w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none ${overLimit ? "mt-2" : ""}`}
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text, height: expandedSize.height }}
                         placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}

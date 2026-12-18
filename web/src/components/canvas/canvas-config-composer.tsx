@@ -17,6 +17,10 @@ import { AudioAuditionButton } from "./canvas-prompt-chip-input";
 import { copyChipSelection, dropChip, makeChipDraggable } from "@/lib/canvas/prompt-chip-dom";
 import { createPromptHistory, filterMentionCandidates, pushPromptHistory, redoPromptHistory, undoPromptHistory } from "@/lib/canvas/prompt-editor-history";
 import { DirectorPicker } from "./director-picker";
+import { AutoLinkBar, useAutoLink } from "./use-autolink";
+import { SlashMenu } from "./slash-menu";
+import { applySlashCommand, filterSlashCommands, matchSlashQuery, slashCommandsForMode, type SlashCommandId } from "@/lib/canvas/slash-commands";
+import type { CanvasNodeMetadata } from "@/types/canvas";
 import type { CanvasConnection, CanvasGenerationMode, CanvasNodeData } from "@/types/canvas";
 
 type CanvasConfigComposerProps = {
@@ -48,6 +52,11 @@ type CanvasConfigComposerProps = {
     mode?: CanvasGenerationMode;
     /** 双击参考条目定位源节点。 */
     onFocusNode?: (nodeId: string) => void;
+    /** AutoLink 智能引用：真建连线并返回 @[node:id] token；移除走断线。 */
+    onAutoLinkReference?: (nodeId: string, sourceNodeId: string) => string | null;
+    onAutoLinkRemove?: (nodeId: string, sourceNodeId: string) => void;
+    /** Slash 指令预填的参数补丁（画幅等）写回配置节点。 */
+    onSlashConfigPatch?: (patch: Partial<CanvasNodeMetadata>) => void;
 };
 
 type Token =
@@ -61,12 +70,14 @@ type MentionState = {
 // @ 引用正则的唯一定义在 lib/canvas/reference-usage（生成侧与未用判定共用同一份），这里只转发保持旧入口。
 export { CONFIG_REFERENCE_PATTERN };
 
-export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, onAddReference, directorSelections, onDirectorSelectionsChange, stylePalette, styleGrading, onStylePaletteChange, onStyleGradingChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange, mode, onFocusNode }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, onAddReference, directorSelections, onDirectorSelectionsChange, stylePalette, styleGrading, onStylePaletteChange, onStyleGradingChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange, mode, onFocusNode, onAutoLinkReference, onAutoLinkRemove, onSlashConfigPatch }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
     const [mention, setMention] = useState<MentionState | null>(null);
+    const [slashState, setSlashState] = useState<MentionState | null>(null);
+    const [slashIndex, setSlashIndex] = useState(0);
     const [mentionSearch, setMentionSearch] = useState("");
     const [activeIndex, setActiveIndex] = useState(0);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -98,6 +109,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
 
     useEffect(() => {
         if (document.activeElement === editorRef.current && !forceRebuildRef.current) return;
+        const wasFocused = document.activeElement === editorRef.current;
         forceRebuildRef.current = false;
         const editor = editorRef.current;
         if (!editor) return;
@@ -110,6 +122,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
             const input = referenceById.get(token.nodeId);
             if (input) editor.append(createReferenceChip(input, inputs, theme, setImagePreview, (chip) => (draggedChipRef.current = chip)));
         });
+        if (wasFocused) placeCaretAtEnd(editor);
     }, [inputs, referenceById, theme, tokens]);
 
     const emit = (next: string, structural = false) => {
@@ -122,7 +135,46 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
         if (!editor) return;
         emit(serializeEditor(editor), structural);
         syncMention();
+        syncSlash();
     };
+
+    const slashMode = mode || "image";
+    const slashCommands = slashState ? filterSlashCommands(slashState.query, slashMode) : [];
+    const syncSlash = () => {
+        if (!slashCommandsForMode(slashMode).length) return;
+        const query = matchSlashQuery(textBeforeCaret());
+        if (query === null) {
+            setSlashState(null);
+            return;
+        }
+        setSlashState({ query });
+        setSlashIndex(0);
+    };
+    const applySlash = (id: SlashCommandId) => {
+        const editor = editorRef.current;
+        if (!editor) return;
+        removeActiveTrigger(/(?:^|[\s\n])\/([^\s/]*)$/, 1);
+        const base = serializeEditor(editor);
+        setSlashState(null);
+        const result = applySlashCommand(id, base, i18n.language.toLowerCase().startsWith("en") ? "en" : "zh");
+        forceRebuildRef.current = true;
+        emit(result.prompt, true);
+        if (Object.keys(result.configPatch).length) onSlashConfigPatch?.(result.configPatch);
+    };
+
+    // AutoLink 智能引用：与节点面板同口径，token 为 composer 的 @[node:id] 芯片。
+    const autoLink = useAutoLink({
+        nodeId,
+        prompt: value,
+        nodes,
+        linkedIds: useMemo(() => new Set(inputs.flatMap((input) => (input.type === "group" ? input.children.map((child) => child.nodeId) : [input.nodeId]))), [inputs]),
+        onLink: onAutoLinkReference ? (sourceNodeId) => onAutoLinkReference(nodeId, sourceNodeId) : undefined,
+        onUnlink: onAutoLinkRemove ? (sourceNodeId) => onAutoLinkRemove(nodeId, sourceNodeId) : undefined,
+        appendPrompt: (next) => {
+            forceRebuildRef.current = true;
+            emit(next, true);
+        },
+    });
     const applyHistory = (direction: "undo" | "redo") => {
         const editor = editorRef.current;
         if (!editor) return;
@@ -250,6 +302,28 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                             applyHistory("redo");
                             return;
                         }
+                        if (slashState && slashCommands.length) {
+                            if (event.key === "ArrowDown") {
+                                event.preventDefault();
+                                setSlashIndex((index) => (index + 1) % slashCommands.length);
+                                return;
+                            }
+                            if (event.key === "ArrowUp") {
+                                event.preventDefault();
+                                setSlashIndex((index) => (index - 1 + slashCommands.length) % slashCommands.length);
+                                return;
+                            }
+                            if (event.key === "Enter") {
+                                event.preventDefault();
+                                applySlash(slashCommands[Math.min(slashIndex, slashCommands.length - 1)].id);
+                                return;
+                            }
+                            if (event.key === "Escape") {
+                                event.preventDefault();
+                                setSlashState(null);
+                                return;
+                            }
+                        }
                         if (mention && candidates.length) {
                             if (event.key === "ArrowDown") {
                                 event.preventDefault();
@@ -277,15 +351,23 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                             requestAnimationFrame(() => syncFromEditor(true));
                             return;
                         }
-                        requestAnimationFrame(syncMention);
+                        requestAnimationFrame(() => {
+                            syncMention();
+                            syncSlash();
+                        });
                     }}
                     onBlur={(event) => {
-                        if ((event.relatedTarget as HTMLElement | null)?.closest("[data-canvas-composer-mention-menu]")) return;
-                        window.setTimeout(closeMention, 120);
+                        if ((event.relatedTarget as HTMLElement | null)?.closest("[data-canvas-composer-mention-menu],[data-canvas-slash-menu]")) return;
+                        window.setTimeout(() => {
+                            closeMention();
+                            setSlashState(null);
+                        }, 120);
                     }}
                 />
+                {slashState ? <SlashMenu commands={slashCommands} activeIndex={Math.min(slashIndex, Math.max(0, slashCommands.length - 1))} theme={theme} onSelect={applySlash} /> : null}
                 {mention ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, Math.max(0, candidates.length - 1))} theme={theme} search={mentionSearch} onSearchChange={(value) => (setMentionSearch(value), setActiveIndex(0))} onSearchKeyDown={(key) => { if (key === "ArrowDown") setActiveIndex((index) => (candidates.length ? (index + 1) % candidates.length : 0)); else if (key === "ArrowUp") setActiveIndex((index) => (candidates.length ? (index - 1 + candidates.length) % candidates.length : 0)); else if (key === "Enter" && candidates.length) insertReference(candidates[Math.min(activeIndex, candidates.length - 1)]); else if (key === "Escape") closeMention(); }} onSelect={insertReference} /> : null}
             </div>
+            {onAutoLinkReference ? <AutoLinkBar autoLink={autoLink} theme={theme} /> : null}
             <div
                 role="separator"
                 aria-label={t("canvas.promptPanel.resizeEditor")}
@@ -431,13 +513,18 @@ function serializeNodes(nodes: NodeListOf<ChildNode>) {
 }
 
 function removeActiveMention() {
+    removeActiveTrigger(/@([^\s@]*)$/, 1);
+}
+
+/** 删除光标前的触发文本（@查询 或 /查询）。 */
+function removeActiveTrigger(pattern: RegExp, prefixChars: number) {
     const selection = window.getSelection();
     if (!selection?.rangeCount) return;
     const range = selection.getRangeAt(0);
     const text = textBeforeCaret();
-    const match = /@([^\s@]*)$/.exec(text);
+    const match = pattern.exec(text);
     if (!match) return;
-    range.setStart(range.startContainer, Math.max(0, range.startOffset - (match[1] || "").length - 1));
+    range.setStart(range.startContainer, Math.max(0, range.startOffset - (match[1] || "").length - prefixChars));
     range.deleteContents();
 }
 

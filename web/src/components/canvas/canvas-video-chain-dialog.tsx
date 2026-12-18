@@ -12,6 +12,7 @@ import {
     findExistingChain,
     planContinueVideoChain,
     planFinalFilmChain,
+    resolveContinueStartSec,
     runChainSteps,
     type ChainKind,
     type ChainPlan,
@@ -39,7 +40,20 @@ const createChainId = (kind: string) => `${kind}-${Date.now()}-${chainSeq++}-${M
  * 已有同类链产物不重复派发（定位已有），已有配置无产物则复用配置续跑；
  * 进度逐步显形，失败带原文且可点击定位到失败步配置节点。
  */
-export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: { node: CanvasNodeData; pluginContext: CanvasNodeContext; open: boolean; onClose: () => void }) {
+export function CanvasVideoChainDialog({
+    node,
+    pluginContext,
+    open,
+    onClose,
+    getPlayheadSec,
+}: {
+    node: CanvasNodeData;
+    pluginContext: CanvasNodeContext;
+    open: boolean;
+    onClose: () => void;
+    /** 当前播放头秒数（视频节点注入）；不可用时返回 null，界面明示并可手填秒数。 */
+    getPlayheadSec?: () => number | null;
+}) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [kind, setKind] = useState<VideoChainKind>("finalFilm");
@@ -47,6 +61,9 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
     const [running, setRunning] = useState(false);
     const [lines, setLines] = useState<ProgressLine[]>([]);
     const [notice, setNotice] = useState("");
+    const [continueMode, setContinueMode] = useState<"tail" | "time">("tail");
+    const [startAtInput, setStartAtInput] = useState("");
+    const [extraRefIds, setExtraRefIds] = useState<ReadonlySet<string>>(new Set());
     const contextRef = useRef(pluginContext);
     contextRef.current = pluginContext;
     const cancelWaitRef = useRef(false);
@@ -58,6 +75,17 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
         [open, kind, node.id],
     );
     const existingProducts = existing ? [...existing.productByStep.entries()] : [];
+    const extraRefCandidates = useMemo(
+        () =>
+            open
+                ? pluginContext
+                      .getNodes()
+                      .filter((item) => item.id !== node.id && (item.type === CanvasNodeType.Image || item.type === CanvasNodeType.Video) && (item.metadata?.content || item.metadata?.storageKey))
+                : [],
+        // 打开时快照候选，避免运行中列表跳动。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [open, node.id],
+    );
 
     useEffect(() => {
         if (!open) return;
@@ -69,8 +97,8 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
     const kindLabel = (value: VideoChainKind) =>
         t(`canvas.videoChains.kind.${value}`, { defaultValue: value === "finalFilm" ? "生成正片" : "智能续写" });
 
-    /** 截尾帧并建帧图节点（智能续写），失败抛原文。 */
-    const captureFrameNode = async (): Promise<string> => {
+    /** 截帧并建帧图节点（智能续写：尾帧或任意时间点），失败抛原文。 */
+    const captureFrameNode = async (atSec?: number): Promise<string> => {
         const ctx = contextRef.current;
         let source = node.metadata?.content || "";
         let revoke: string | undefined;
@@ -82,7 +110,7 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
             }
         }
         try {
-            const image = await uploadImage(await captureVideoFrame(source, "last", 0));
+            const image = await uploadImage(await captureVideoFrame(source, atSec === undefined ? "last" : "current", atSec ?? 0));
             const size = fitNodeSize(image.width, image.height, 420, 420);
             const frameId = createChainId("chain-frame");
             ctx.applyOps([
@@ -90,14 +118,14 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
                     type: "add_node",
                     id: frameId,
                     nodeType: CanvasNodeType.Image,
-                    title: t("canvas.videoChains.tailFrameTitle", {
-                        name: node.title,
-                        defaultValue: "尾帧（{{name}}）",
-                    }),
+                    title:
+                        atSec === undefined
+                            ? t("canvas.videoChains.tailFrameTitle", { name: node.title, defaultValue: "尾帧（{{name}}）" })
+                            : t("canvas.videoChains.frameAtTitle", { name: node.title, seconds: Number(atSec.toFixed(2)), defaultValue: "截帧 {{seconds}}s（{{name}}）" }),
                     position: { x: Math.round(node.position.x + node.width + 96), y: Math.round(node.position.y + node.height + 96) },
                     width: size.width,
                     height: size.height,
-                    metadata: { ...imageMetadata(image), chainKind: kind, chainSourceId: node.id, chainStep: "frame" },
+                    metadata: { ...imageMetadata(image), chainKind: kind, chainSourceId: node.id, chainStep: "frame", ...(atSec !== undefined ? { chainStartAtSec: atSec } : {}) },
                 },
                 { type: "connect_nodes", fromNodeId: node.id, toNodeId: frameId },
             ]);
@@ -126,7 +154,7 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
         }
     };
 
-    const run = async () => {
+    const run = async (dispatch = true) => {
         if (running) return;
         setRunning(true);
         setLines([]);
@@ -139,12 +167,23 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
             let plan: ChainPlan;
             if (kind === "finalFilm") {
                 plan = planFinalFilmChain(node, { createId: createChainId, instruction, titles });
-            } else if (!found.configByStep.size) {
-                const frameNodeId = await captureFrameNode();
-                plan = planContinueVideoChain(node, { createId: createChainId, instruction, frameNodeId, titles });
             } else {
-                // 已有配置：用占位帧 id 组计划，步配置 id 随后替换为已有配置，不重复建链。
-                plan = planContinueVideoChain(node, { createId: createChainId, instruction, frameNodeId: "existing-frame", titles });
+                // 任意时间点起续：秒数先校验（超时长/负数带原文拒绝，不静默钳制）。
+                let startAtSec: number | undefined;
+                if (continueMode === "time") {
+                    const resolved = resolveContinueStartSec(Number(startAtInput), node.metadata?.durationMs ? node.metadata.durationMs / 1000 : null);
+                    if (!resolved.ok) throw new Error(resolved.error);
+                    startAtSec = resolved.startAtSec;
+                }
+                const extraReferenceNodeIds = [...extraRefIds];
+                if (!found.configByStep.size) {
+                    const frameNodeId = await captureFrameNode(startAtSec);
+                    plan = planContinueVideoChain(node, { createId: createChainId, instruction, frameNodeId, titles, startAtSec, extraReferenceNodeIds });
+                } else {
+                    // 已有配置：用占位帧 id 组计划，步配置 id 随后替换为已有配置，不重复建链；
+                    // 本次起续点/新参考不改动已有链，界面已有明示（existingCustomIgnored）。
+                    plan = planContinueVideoChain(node, { createId: createChainId, instruction, frameNodeId: "existing-frame", titles, startAtSec, extraReferenceNodeIds });
+                }
             }
             const reuseExisting = found.configByStep.size > 0;
             const steps = plan.steps.map((step) => {
@@ -155,6 +194,14 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
                 ctx.applyOps(plan.ops);
                 // 等新节点落进状态再派发，否则生成上下文读不到新建配置与参考连线。
                 await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+            }
+            if (!dispatch) {
+                setNotice(
+                    reuseExisting
+                        ? t("canvas.videoChains.allExisting", { defaultValue: "已有同类链产物，未重复派发；可在画布上查看已有配置与产物" })
+                        : t("canvas.videoChains.buildOnlyDone", { defaultValue: "已建链未派发：可在画布上检查配置节点与参考连线，确认后再派发（付费）或在配置节点上手动生成。" }),
+                );
+                return;
             }
             const outcome = await runChainSteps(steps, {
                 dispatch: dispatchStep,
@@ -192,7 +239,13 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
 
     return (
         <Modal title={null} open={open} onCancel={onClose} footer={null} width={560} centered destroyOnHidden>
-            <div className="space-y-4" style={{ color: theme.node.text }}>
+            <div
+                className="space-y-4"
+                data-canvas-no-zoom
+                style={{ color: theme.node.text }}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+            >
                 <div>
                     <h2 className="text-lg font-semibold">{t("canvas.videoChains.title", { defaultValue: "视频编排链" })}</h2>
                     <p className="mt-1 text-sm" style={{ color: theme.node.muted }}>
@@ -216,6 +269,82 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
                     <p className="text-xs leading-relaxed" style={{ color: theme.node.muted }}>
                         {t("canvas.videoChains.existingNotice", { count: existingProducts.length, defaultValue: "已有 {{count}} 步产物，运行时跳过不重复派发。" })}
                     </p>
+                ) : null}
+                {kind === "continueVideo" ? (
+                    <div className="space-y-2">
+                        <Segmented
+                            block
+                            value={continueMode}
+                            disabled={running}
+                            options={[
+                                { value: "tail", label: t("canvas.videoChains.continueFromTail", { defaultValue: "尾帧起续" }) },
+                                { value: "time", label: t("canvas.videoChains.continueFromTime", { defaultValue: "任意时间点起续" }) },
+                            ]}
+                            onChange={(value) => setContinueMode(value as "tail" | "time")}
+                        />
+                        {continueMode === "time" ? (
+                            <div className="flex items-center gap-2">
+                                <Input
+                                    value={startAtInput}
+                                    disabled={running}
+                                    inputMode="decimal"
+                                    placeholder={t("canvas.videoChains.startAtSec", { defaultValue: "起续时间点（秒）" })}
+                                    onChange={(event) => setStartAtInput(event.target.value)}
+                                />
+                                <Button
+                                    disabled={running}
+                                    onClick={() => {
+                                        const playhead = getPlayheadSec?.();
+                                        if (playhead === null || playhead === undefined || !Number.isFinite(playhead)) {
+                                            setNotice(t("canvas.videoChains.playheadUnavailable", { defaultValue: "播放头不可用（先在节点上播放/拖动到目标位置），也可直接输入秒数。" }));
+                                        } else {
+                                            setStartAtInput(String(Math.round(playhead * 100) / 100));
+                                            setNotice("");
+                                        }
+                                    }}
+                                >
+                                    {t("canvas.videoChains.usePlayhead", { defaultValue: "用当前播放头" })}
+                                </Button>
+                            </div>
+                        ) : null}
+                        <div className="text-xs font-medium">{t("canvas.videoChains.extraRefs", { defaultValue: "新增参考图/视频（可选，勾选画布上的节点）" })}</div>
+                        {extraRefCandidates.length ? (
+                            <div className="max-h-32 space-y-1 overflow-y-auto">
+                                {extraRefCandidates.map((candidate) => (
+                                    <label key={candidate.id} className="flex items-center gap-2 text-xs">
+                                        <input
+                                            type="checkbox"
+                                            checked={extraRefIds.has(candidate.id)}
+                                            disabled={running}
+                                            onChange={(event) =>
+                                                setExtraRefIds((prev) => {
+                                                    const next = new Set(prev);
+                                                    if (event.target.checked) next.add(candidate.id);
+                                                    else next.delete(candidate.id);
+                                                    return next;
+                                                })
+                                            }
+                                        />
+                                        <span className="min-w-0 truncate">
+                                            {candidate.type === CanvasNodeType.Video ? "[视频]" : "[图片]"} {candidate.title || candidate.id}
+                                        </span>
+                                    </label>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="text-xs" style={{ color: theme.node.muted }}>
+                                {t("canvas.videoChains.extraRefsEmpty", { defaultValue: "画布上暂无可加的图片/视频节点。" })}
+                            </p>
+                        )}
+                        <p className="text-xs leading-relaxed" style={{ color: theme.node.muted }}>
+                            {t("canvas.videoChains.extraRefsNote", { defaultValue: "加了新参考将切参考模式：截帧为参考 1、不再锁定首帧；不加则首帧锁定续拍。" })}
+                        </p>
+                        {existing && (continueMode === "time" || extraRefIds.size) ? (
+                            <p className="text-xs leading-relaxed" style={{ color: theme.node.muted }}>
+                                {t("canvas.videoChains.existingCustomIgnored", { defaultValue: "已有续写配置：本次的起续时间点/新参考不会改动已有链；要换起续点请先删除已有续写配置节点。" })}
+                            </p>
+                        ) : null}
+                    </div>
                 ) : null}
                 <Input.TextArea
                     value={instruction}
@@ -260,6 +389,9 @@ export function CanvasVideoChainDialog({ node, pluginContext, open, onClose }: {
                     ) : (
                         <Button onClick={onClose}>{t("common.cancel")}</Button>
                     )}
+                    <Button disabled={running} onClick={() => void run(false)}>
+                        {t("canvas.videoChains.buildOnly", { defaultValue: "只建链不派发（预检）" })}
+                    </Button>
                     <Button type="primary" loading={running} onClick={() => void run()}>
                         {t("canvas.videoChains.confirm", { defaultValue: "建链并派发（付费生成）" })}
                     </Button>

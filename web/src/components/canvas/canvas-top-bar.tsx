@@ -202,6 +202,7 @@ export function CanvasTopBar({
                     <Shortcut keys={["Space", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.spacePan")} />
                     <Shortcut keys={["Ctrl / Cmd", "0"]} value={t("canvas.shortcut.fitCanvas")} />
                     <Shortcut keys={["."]} value={t("canvas.shortcut.fitSelection")} />
+                    <Shortcut keys={["Shift", "Alt / Option", "F"]} value={t("canvas.shortcut.tidyCanvas")} />
                     <Shortcut keys={[t("canvas.shortcut.dropMedia")]} value={t("canvas.shortcut.upload")} />
                 </div>
             </Modal>

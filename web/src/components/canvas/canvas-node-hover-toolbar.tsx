@@ -15,7 +15,7 @@ import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/t
 import type { CanvasNodeToolbarItem } from "@/types/canvas-plugin";
 import { ImageToolSettingsModal, type ImageToolbarSettingsTool } from "./canvas-image-toolbar-settings-modal";
 import { VideoToolSettingsModal } from "./canvas-video-toolbar-settings-modal";
-import { VIDEO_QUICK_TOOLS_STORAGE_KEY, buildVideoToolbarTools, defaultVideoQuickToolIds, moveVideoQuickToolId, readVideoQuickToolsConfig, resetVideoQuickToolsConfig, setVideoQuickToolVisible, sortByVideoQuickToolOrder, type VideoQuickToolId } from "@/lib/canvas/video-toolbar-tools";
+import { VIDEO_QUICK_TOOLS_NEW_TOOL_IDS, VIDEO_QUICK_TOOLS_STORAGE_KEY, migrateVideoQuickToolsConfig, buildVideoToolbarTools, defaultVideoQuickToolIds, moveVideoQuickToolId, readVideoQuickToolsConfig, resetVideoQuickToolsConfig, setVideoQuickToolVisible, sortByVideoQuickToolOrder, type VideoQuickToolId } from "@/lib/canvas/video-toolbar-tools";
 import { probeVideoSource, type VideoAudioPresence } from "@/lib/canvas/video-split";
 import { IMAGE_QUICK_TOOLS_LEGACY_STORAGE_KEY, IMAGE_QUICK_TOOLS_NEW_TOOL_IDS, IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, moveImageQuickToolId, readImageQuickToolsConfig, resetImageQuickToolsConfig, setImageQuickToolVisible, sortByImageQuickToolOrder, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
 
@@ -52,6 +52,8 @@ type CanvasNodeHoverToolbarProps = {
     onSoundtrack: (node: CanvasNodeData) => void;
     onLayerDecompose: (node: CanvasNodeData) => void;
     onVectorize: (node: CanvasNodeData) => void;
+    onFocusEdit: (node: CanvasNodeData) => void;
+    onLensFocus: (node: CanvasNodeData) => void;
     onRetry: (node: CanvasNodeData) => void;
     onToggleFreeResize: (node: CanvasNodeData) => void;
     onDelete: (node: CanvasNodeData) => void;
@@ -111,6 +113,8 @@ export function CanvasNodeHoverToolbar({
     onSoundtrack,
     onLayerDecompose,
     onVectorize,
+    onFocusEdit,
+    onLensFocus,
     onRetry,
     onToggleFreeResize,
     onDelete,
@@ -172,7 +176,8 @@ export function CanvasNodeHoverToolbar({
         try {
             const stored = window.localStorage.getItem(VIDEO_QUICK_TOOLS_STORAGE_KEY);
             if (!stored) return;
-            const config = readVideoQuickToolsConfig(JSON.parse(stored) as unknown);
+            const config = migrateVideoQuickToolsConfig(readVideoQuickToolsConfig(JSON.parse(stored) as unknown));
+            window.localStorage.setItem(VIDEO_QUICK_TOOLS_STORAGE_KEY, JSON.stringify(config));
             setQuickVideoToolIds(config.ids);
             setShowVideoToolLabels(config.showLabels);
         } catch {
@@ -236,7 +241,7 @@ export function CanvasNodeHoverToolbar({
         }
         copyText(prompt, t("common.promptCopied"));
     };
-    const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onSuperResolve, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt, onRemoveBackground, onOutpaint, onErase, onAnnotate, onTransform, onImagePresets, onSoundtrack, onLayerDecompose, onVectorize });
+    const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onSuperResolve, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt, onRemoveBackground, onOutpaint, onErase, onAnnotate, onTransform, onImagePresets, onSoundtrack, onLayerDecompose, onVectorize, onFocusEdit, onLensFocus });
 
     function openImageToolSettings() {
         onKeep(activeNode.id);
@@ -328,7 +333,7 @@ export function CanvasNodeHoverToolbar({
     };
 
     const saveVideoToolSettings = () => {
-        const config = { ids: draftVideoToolIds, showLabels: draftShowVideoToolLabels };
+        const config = { ids: draftVideoToolIds, showLabels: draftShowVideoToolLabels, seenNewToolIds: [...VIDEO_QUICK_TOOLS_NEW_TOOL_IDS] };
         setQuickVideoToolIds(config.ids);
         setShowVideoToolLabels(config.showLabels);
         window.localStorage.setItem(VIDEO_QUICK_TOOLS_STORAGE_KEY, JSON.stringify(config));
