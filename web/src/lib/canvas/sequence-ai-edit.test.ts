@@ -182,23 +182,24 @@ describe("音效建议 prompt 与解析", () => {
     });
 });
 
-describe("字幕生成 ASR 门控", () => {
+describe("字幕生成 ASR 成片回填", () => {
     const sample = film([shot({ key: "a", no: 1, dialogue: "第一句" }), shot({ key: "b", no: 2 })]);
 
-    test("面板未注入成片转写通道：明示未实际转写 + 台词字幕已就绪，不冒充 ASR", () => {
+    test("成片转写通道已接线：不再门控，明示计费确认与回填去向，台词字幕已就绪", () => {
         const result = assessSubtitleGeneration(sample, ["image", "video", "text", "audio"]);
-        expect(result.gated).toBe(true);
+        expect(result.gated).toBe(false);
+        expect(result.requiresChannel).toBe(false);
         expect(result.reason).toContain("Speech-to-Text");
-        expect(result.reason).toContain("未实际转写");
+        expect(result.reason).toContain("确认计费");
+        expect(result.reason).toContain("回填字幕轨");
         expect(result.dialogueReady).toBe(true);
         expect(result.dialogueCues.map((cue) => cue.text)).toEqual(["第一句"]);
     });
 
-    test("无台词时 dialogueReady 为 false；声明转写能力仍明示待注入通道", () => {
+    test("无台词时 dialogueReady 为 false；声明转写能力与否都不再门控", () => {
         expect(assessSubtitleGeneration(film([shot({ key: "a", no: 1 })])).dialogueReady).toBe(false);
         const declared = assessSubtitleGeneration(sample, ["Speech-to-Text"]);
         expect(declared.gated).toBe(false);
-        expect(declared.requiresChannel).toBe(true);
-        expect(declared.reason).toContain("未实际转写");
+        expect(declared.requiresChannel).toBe(false);
     });
 });

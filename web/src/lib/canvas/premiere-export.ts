@@ -7,7 +7,7 @@ import {
     mapTransitionForExport,
     safeExportFileName,
     transitionDegradeReport,
-    EXPORT_TRANSITION_DURATION_SEC,
+    exportTransitionDurationSec,
     type ExportReportEntry,
     type JianyingClip,
     type JianyingProject,
@@ -170,10 +170,11 @@ function clipitemLines(id: string, segment: SequenceSegment, file: MediaFile, me
     ];
 }
 
-/** 转场 → FCP7 transitionitem（居中于剪辑点，时长为导出默认口径）。 */
+/** 转场 → FCP7 transitionitem（居中于剪辑点，时长走 exportTransitionDurationSec 口径）。先定时长帧数再居中，避免两端各自取整把时长撑大 1 帧。 */
 function transitionLines(effectName: string, cutSec: number, durationSec: number, fps: number): string[] {
-    const start = secToFrames(Math.max(0, cutSec - durationSec / 2), fps);
-    const end = Math.max(start + 1, secToFrames(cutSec + durationSec / 2, fps));
+    const durationFrames = Math.max(1, Math.round(durationSec * fps));
+    const start = Math.max(0, secToFrames(cutSec, fps) - Math.floor(durationFrames / 2));
+    const end = start + durationFrames;
     return [
         "      <transitionitem>",
         `        <start>${start}</start>`,
@@ -270,7 +271,7 @@ export function buildPremiereXml(project: JianyingProject, resourcePaths: string
         if (segment.clip.transitionAfter && index < layout.main.length - 1) {
             const { mapped } = mapTransitionForExport(segment.clip.transitionAfter, "premiere");
             if (mapped) {
-                const durationSec = Math.min(EXPORT_TRANSITION_DURATION_SEC, segment.durationSec, layout.main[index + 1].durationSec);
+                const durationSec = exportTransitionDurationSec(segment.clip.transitionAfter, segment.durationSec, layout.main[index + 1].durationSec);
                 videoTrack.push(transitionLines(mapped, segment.startSec + segment.durationSec, durationSec, fps).join("\n"));
             }
         }

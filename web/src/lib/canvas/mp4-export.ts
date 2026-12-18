@@ -26,7 +26,8 @@ import { ArrayBufferTarget, Muxer } from "mp4-muxer";
 import { getMediaBlob } from "@/services/file-storage";
 import type { CanvasNodeData } from "@/types/canvas";
 import type { Mp4AudioItem, Mp4Degradation, Mp4ExportPlan } from "./mp4-export-plan";
-import { previewSegmentAt, previewSubtitleAt, previewTextClipsAt, previewTransitionVisual, type SequencePreviewSegment } from "./sequence-preview-plan";
+import { previewSegmentAt, previewSubtitleAt, previewTextClipsAt, type SequencePreviewSegment } from "./sequence-preview-plan";
+import { transitionLayersAt } from "./sequence-transition";
 import { sequenceNodeMedia } from "./sequence-sync";
 import { resolveTextFont, resolveTextPreset, SEQUENCE_TEXT_ANCHOR_POINT } from "./sequence-text-presets";
 
@@ -541,19 +542,26 @@ async function drawFrameAt(ctx: CanvasRenderingContext2D, plan: Mp4ExportPlan, p
     if (transition) {
         const from = plan.segments.find((segment) => segment.id === transition.fromSegmentId);
         const to = plan.segments.find((segment) => segment.id === transition.toSegmentId);
-        const visual = previewTransitionVisual(transition.kind === "pixel-dissolve" ? "dissolve" : transition.kind, (t - transition.startSec) / transition.durationSec);
-        if (from && visual.fromOpacity > 0) {
-            ctx.globalAlpha = visual.fromOpacity;
-            await drawSegment(ctx, from, sources, t, width, height, plan.fps, signal);
-        }
-        if (to && visual.toOpacity > 0) {
-            ctx.globalAlpha = visual.toOpacity;
-            await drawSegment(ctx, to, sources, t, width, height, plan.fps, signal);
-        }
-        if (visual.overlayOpacity > 0) {
-            ctx.globalAlpha = visual.overlayOpacity;
-            ctx.fillStyle = transition.kind === "fade-white" ? "#ffffff" : "#000000";
-            ctx.fillRect(0, 0, width, height);
+        // 双层参数与预览播放器共用 transitionLayersAt（时长/曲线/源时间/滤镜同一口径，
+        // pixel-dissolve 不再降级为 dissolve，阶梯透明度+blur 与预览一致）。
+        if (from && to) {
+            const layers = transitionLayersAt(transition, from, to, t);
+            for (const [segment, layer] of [
+                [from, layers.from],
+                [to, layers.to],
+            ] as const) {
+                if (layer.opacity <= 0) continue;
+                ctx.save();
+                ctx.globalAlpha = layer.opacity;
+                ctx.filter = layer.filter ?? "none";
+                await drawSegment(ctx, segment, sources, t, width, height, plan.fps, signal, layer.sourceTimeSec);
+                ctx.restore();
+            }
+            if (layers.overlayOpacity > 0 && layers.overlayColor) {
+                ctx.globalAlpha = layers.overlayOpacity;
+                ctx.fillStyle = layers.overlayColor;
+                ctx.fillRect(0, 0, width, height);
+            }
         }
     } else {
         const segment = previewSegmentAt(planView, t);
@@ -568,8 +576,8 @@ async function drawFrameAt(ctx: CanvasRenderingContext2D, plan: Mp4ExportPlan, p
     ctx.restore();
 }
 
-/** 绘制单个段在成片坐标 t 的画面：视频 seek 取帧、图片定格、占位/隐藏黑场+标注。 */
-async function drawSegment(ctx: CanvasRenderingContext2D, segment: SequencePreviewSegment, sources: Map<string, SegmentSource>, t: number, width: number, height: number, fps: number, signal: AbortSignal) {
+/** 绘制单个段在成片坐标 t 的画面：视频 seek 取帧、图片定格、占位/隐藏黑场+标注。sourceTimeSec 给定时以转场层源时间取帧（邻段定格入点/尾帧）。 */
+async function drawSegment(ctx: CanvasRenderingContext2D, segment: SequencePreviewSegment, sources: Map<string, SegmentSource>, t: number, width: number, height: number, fps: number, signal: AbortSignal, sourceTimeOverrideSec?: number) {
     if (segment.placeholder || segment.visualHidden) {
         const label = segment.placeholder?.label || `第 ${segment.shotNo} 镜 · 视频轨已隐藏`;
         ctx.save();
@@ -591,7 +599,7 @@ async function drawSegment(ctx: CanvasRenderingContext2D, segment: SequencePrevi
     }
     const element = source.element;
     const offset = Math.min(Math.max(t - segment.startSec, 0), segment.durationSec);
-    const sourceTime = Math.min(segment.sourceStartSec + offset * segment.speed, Math.max(segment.sourceStartSec, segment.sourceEndSec - 0.001));
+    const sourceTime = sourceTimeOverrideSec ?? Math.min(segment.sourceStartSec + offset * segment.speed, Math.max(segment.sourceStartSec, segment.sourceEndSec - 0.001));
     const clamped = element.duration && Number.isFinite(element.duration) ? Math.min(sourceTime, Math.max(0, element.duration - 0.04)) : sourceTime;
     await ensureVideoFrame(element, clamped, segment.speed, fps, segment.shotNo, signal);
     drawContain(ctx, element, element.videoWidth, element.videoHeight, width, height);

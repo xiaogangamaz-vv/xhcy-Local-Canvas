@@ -111,6 +111,32 @@ export function planMockupChain(source: CanvasNodeData, options: ChainBuildOptio
     return { kind: "mockup", sourceNodeId: source.id, steps: [{ stepId: "mockup", title, configNodeId, mode: "image", prompt }], ops, boundary: CHAIN_BOUNDARY.mockup };
 }
 
+/**
+ * Mockup 面板可选参考图：画布上带内容的图片节点（含源节点本身，
+ * 源默认作设计图/贴图，也可改选为场景底图，另一张再选）。
+ */
+export function mockupReferenceCandidates(nodes: readonly CanvasNodeData[]): CanvasNodeData[] {
+    return nodes.filter((node) => node.type === CanvasNodeType.Image && (node.metadata?.content || node.metadata?.storageKey));
+}
+
+export type MockupSelection = { ok: true; design: CanvasNodeData; scene?: CanvasNodeData } | { ok: false; error: string };
+
+/**
+ * Mockup 双参考选择校验（纯函数）：设计图（贴图）必填，场景/样机底图可选；
+ * 两张不能是同一节点（同一张图既当贴图又当底图没有意义，带原文拒绝不静默降级），
+ * 选中的节点必须仍在画布上且是带内容的图片节点。
+ */
+export function resolveMockupSelection(nodes: readonly CanvasNodeData[], designNodeId: string, sceneNodeId?: string): MockupSelection {
+    const candidates = new Map(mockupReferenceCandidates(nodes).map((node) => [node.id, node]));
+    const design = candidates.get(designNodeId);
+    if (!design) return { ok: false, error: "设计图（贴图）未选择或已不在画布上，请重新选择一张带内容的图片节点" };
+    if (!sceneNodeId) return { ok: true, design };
+    if (sceneNodeId === designNodeId) return { ok: false, error: "设计图与场景底图不能是同一张图：换一张底图，或清空底图只用文字描述载体" };
+    const scene = candidates.get(sceneNodeId);
+    if (!scene) return { ok: false, error: "场景底图已不在画布上，请重新选择或清空底图" };
+    return { ok: true, design, scene };
+}
+
 /** 生成正片链：样片视频作参考 → 视频配置（reference 模式）高清重生成。 */
 export function planFinalFilmChain(source: CanvasNodeData, options: ChainBuildOptions): ChainPlan {
     const instruction = clean(options.instruction);

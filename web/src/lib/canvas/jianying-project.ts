@@ -3,6 +3,7 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/ty
 
 import { nodeMediaSize, resolveSequenceFrame } from "./sequence-frame";
 import type { FilmSequence, SequenceTextClip, SequenceTrackState, SequenceTransitionKind } from "./sequence-model";
+import { SEQUENCE_TRANSITION_SEC, transitionDurationSec } from "./sequence-transition";
 
 /**
  * 把画布上的一组节点整理成剪映导出用的顺序工程：
@@ -43,10 +44,16 @@ export type JianyingSubtitle = { clipNodeId: string; text: string; startSec?: nu
 /** 导出报告条目：降级/跳过/缺失逐条显形，code 稳定可测，message 为用户可读原文。 */
 export type ExportReportEntry = { code: string; message: string };
 /**
- * 转场导出时长（秒）：sequence-model 只记转场类型、没有时长字段，导出侧统一取 0.5 秒，
- * 各格式写出器共用这一口径并在报告里注明，不各写一份。
+ * 转场导出时长（秒）：sequence-model 只记转场类型、没有时长字段，导出侧统一取
+ * sequence-transition 的默认 0.5 秒并按相邻段长钳制，与预览/MP4 同一口径，
+ * 各格式写出器共用 exportTransitionDurationSec，不各写一份钳制。
  */
-export const EXPORT_TRANSITION_DURATION_SEC = 0.5;
+export const EXPORT_TRANSITION_DURATION_SEC = SEQUENCE_TRANSITION_SEC;
+
+/** 某处转场的导出时长（秒）：与预览窗口 transitionDurationSec 完全一致。 */
+export function exportTransitionDurationSec(kind: SequenceTransitionKind, fromDurationSec: number, toDurationSec: number): number {
+    return transitionDurationSec(kind, fromDurationSec, toDurationSec);
+}
 
 export type ExportTarget = "jianying" | "premiere" | "fcpxml" | "edl";
 /**

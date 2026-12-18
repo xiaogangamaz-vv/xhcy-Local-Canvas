@@ -57,13 +57,28 @@ describe("capability table", () => {
         expect(pixverse.filter((item) => !item.entryWired).map((item) => item.id).sort()).toEqual(["pixverse-real-estate-agent", "pixverse-vibemv-agent"]);
     });
 
-    test("kling three models discoverable but contract unverified", () => {
-        for (const id of ["kling-4.5-preview", "kling-video-4.0", "kling-video-4.0-flash"]) {
+    test("kling three models registered specs, generic assembly (no contract fields for audio/watermark)", () => {
+        // 登记口径（/api/video/models，2026-12-18）：参数面按登记规格，组装仍通用、真调用未验收。
+        const expected: Record<string, { resolutions: string[]; maxDuration: number; imageMax: number }> = {
+            "kling-4.5-preview": { resolutions: ["480P", "1080P"], maxDuration: 45, imageMax: 2 },
+            "kling-video-4.0": { resolutions: ["720P", "1080P", "4K"], maxDuration: 30, imageMax: 10 },
+            "kling-video-4.0-flash": { resolutions: ["720P"], maxDuration: 20, imageMax: 2 },
+        };
+        for (const [id, spec] of Object.entries(expected)) {
             const capability = videoModelCapability(id);
             expect(capability?.contractVerified).toBe(false);
             expect(capability?.minDuration).toBe(3);
-            expect(capability?.maxDuration).toBe(45);
+            expect(capability?.maxDuration).toBe(spec.maxDuration);
+            expect(capability?.resolutions).toEqual(spec.resolutions);
+            expect(capability?.imageInput.max).toBe(spec.imageMax);
+            expect(capability?.generateAudio).toBe(false);
+            expect(capability?.watermark).toBe(false);
+            expect(capability?.hintDefault).toContain("规格已在平台公开规格接口登记");
         }
+        // 登记档位换算不静默升档：preview 选 720 落 480P，4.0 选 4K 保持 4K，flash 恒 720P。
+        expect(resolveContractResolution(videoModelCapability("kling-4.5-preview")!, "720")).toBe("480P");
+        expect(resolveContractResolution(videoModelCapability("kling-video-4.0")!, "4K")).toBe("4K");
+        expect(resolveContractResolution(videoModelCapability("kling-video-4.0-flash")!, "1080")).toBe("720P");
         expect(videoModelCapability("grok-imagine-video")).toBeUndefined();
         expect(videoModelCapability(" PixVerse-Video ")?.id).toBe("pixverse-video");
     });

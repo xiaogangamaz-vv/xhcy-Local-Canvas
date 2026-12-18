@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { normalizeChannelBaseUrl, probeChannelConnection, validateChannelDraft, type ChannelProbeResult } from "@/lib/channel-probe";
-import { defaultBaseUrlForApiFormat, guessCapability, normalizeChannelModels, type ApiCallFormat, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { addCustomChannelModel, defaultBaseUrlForApiFormat, normalizeChannelModels, reconcileChannelModels, type ApiCallFormat, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 import { ModelScriptEditor } from "./model-script-editor";
 import { ModelSelectModal } from "./model-select-modal";
 
@@ -19,6 +19,9 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     const [touched, setTouched] = useState<{ baseUrl?: boolean; apiKey?: boolean }>({});
     const [attemptedSave, setAttemptedSave] = useState(false);
     const [probe, setProbe] = useState<ProbeState>({ status: "idle" });
+    const [customName, setCustomName] = useState("");
+    const [customCapability, setCustomCapability] = useState<ModelCapability>("image");
+    const [customError, setCustomError] = useState("");
     const baseUrlRef = useRef<InputRef>(null);
     const apiKeyRef = useRef<InputRef>(null);
     const apiFormatOptions: Array<{ label: string; value: ApiCallFormat }> = [
@@ -35,6 +38,8 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             setTouched({});
             setAttemptedSave(false);
             setProbe({ status: "idle" });
+            setCustomName("");
+            setCustomError("");
         }
     }, [open, channel]);
 
@@ -59,10 +64,28 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
         patch({ apiFormat, baseUrl });
     };
 
-    const applySelection = (names: string[]) => {
-        const map = new Map(draft.models.map((model) => [model.name, model]));
-        setModels(names.map((name) => map.get(name) || { name, capability: guessCapability(name) }));
+    const applySelection = (names: string[], fetchedNames: string[] | null, manualNames: string[]) => {
+        setModels(reconcileChannelModels(draft.models, names, fetchedNames, manualNames));
     };
+
+    const addCustom = () => {
+        const result = addCustomChannelModel(draft.models, customName, customCapability);
+        if (!result.ok) {
+            setCustomError(
+                result.error === "empty"
+                    ? t("config.customModels.addEmpty", { defaultValue: "先输入自定义模型 ID" })
+                    : result.error === "invalid"
+                      ? t("config.customModels.addInvalid", { defaultValue: "模型 ID 不能含空格或 ::" })
+                      : t("config.customModels.addDuplicate", { defaultValue: "该模型已在列表中" }),
+            );
+            return;
+        }
+        setModels(result.models);
+        setCustomName("");
+        setCustomError("");
+    };
+
+    const convertToCustom = (name: string) => setModels(draft.models.map((model) => (model.name === name ? { ...model, custom: true, missing: undefined } : model)));
 
     const setCapability = (name: string, capability: ModelCapability) => setModels(draft.models.map((model) => (model.name === name ? { ...model, capability } : model)));
     const setVision = (name: string, vision: "auto" | "yes" | "no") => setModels(draft.models.map((model) => (model.name === name ? { ...model, vision: vision === "auto" ? undefined : vision === "yes" } : model)));
@@ -171,13 +194,44 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                 </Button>
             </div>
 
+            <div className="mb-3 rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+                <div className="text-sm font-medium">{t("config.customModels.addTitle", { defaultValue: "添加自定义模型" })}</div>
+                <p className="mt-0.5 text-xs text-stone-500">
+                    {t("config.customModels.addDescription", {
+                        defaultValue: "渠道列表没有的模型可手动登记 ID 并指定能力，加入后出现在模型选择器，生成走本渠道请求路径。自定义工作流属本地形态，本页不做、也不冒充支持。",
+                    })}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <Input
+                        className="min-w-[200px] flex-1"
+                        value={customName}
+                        placeholder={t("config.customModels.addPlaceholder", { defaultValue: "自定义模型 ID，如 vendor-image-pro" })}
+                        onChange={(event) => {
+                            setCustomName(event.target.value);
+                            setCustomError("");
+                        }}
+                        onPressEnter={addCustom}
+                    />
+                    <Segmented value={customCapability} options={capabilityOptions} onChange={(value) => setCustomCapability(value as ModelCapability)} />
+                    <Button onClick={addCustom}>{t("config.customModels.addButton", { defaultValue: "添加" })}</Button>
+                </div>
+                {customError ? <span className="mt-1 block text-xs text-red-500">{customError}</span> : null}
+            </div>
+
             <div className="space-y-2 rounded-lg border border-stone-200 p-2 dark:border-stone-800">
                 {draft.models.length ? (
                     draft.models.map((model) => (
                         <div key={model.name} className="flex flex-wrap items-center gap-3 rounded-md px-2 py-1.5 hover:bg-stone-50 dark:hover:bg-stone-900/40">
                             <span className="min-w-0 flex-1 truncate text-sm" title={model.name}>
                                 {model.name}
+                                {model.missing ? <span className="ml-2 text-xs text-amber-600 dark:text-amber-400">{t("config.customModels.missingTag", { defaultValue: "渠道未返回/不可用" })}</span> : null}
+                                {model.custom ? <span className="ml-2 text-xs text-stone-500">{t("config.customModels.customTag", { defaultValue: "自定义" })}</span> : null}
                             </span>
+                            {model.missing ? (
+                                <Button size="small" onClick={() => convertToCustom(model.name)}>
+                                    {t("config.customModels.convertToCustom", { defaultValue: "转为自定义" })}
+                                </Button>
+                            ) : null}
                             <div className="flex shrink-0 items-center gap-2">
                                 <Segmented size="small" value={model.capability} options={capabilityOptions} onChange={(value) => setCapability(model.name, value as ModelCapability)} />
                                 {model.capability === "text" ? (
@@ -205,7 +259,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                 )}
             </div>
 
-            <ModelSelectModal open={selectOpen} channel={draft} selectedNames={draft.models.map((model) => model.name)} onConfirm={applySelection} onClose={() => setSelectOpen(false)} />
+            <ModelSelectModal open={selectOpen} channel={draft} selectedNames={draft.models.map((model) => model.name)} missingNames={draft.models.filter((model) => model.missing).map((model) => model.name)} onConfirm={applySelection} onClose={() => setSelectOpen(false)} />
 
             <ModelScriptEditor
                 open={Boolean(scriptTarget)}

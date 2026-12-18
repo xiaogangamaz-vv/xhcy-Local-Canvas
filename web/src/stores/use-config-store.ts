@@ -16,6 +16,10 @@ export type ChannelModel = {
     script?: string;
     /** 人工标注是否支持图片输入（视觉）：true/false 为人工结论，undefined 表示自动识别（注册表/名字启发式）。 */
     vision?: boolean;
+    /** 手动添加的自定义模型 ID：渠道模型列表未必返回，生成仍走本渠道请求路径，不因拉取未返回而标缺失。 */
+    custom?: boolean;
+    /** 最近一次渠道拉取未返回该已配置模型：保留配置并在选择器标注「渠道未返回/不可用」，不静默消失、不假装可用。 */
+    missing?: boolean;
 };
 
 export type ModelChannel = {
@@ -103,6 +107,9 @@ export type ChannelCredentialsImportResult = {
 };
 
 export const CONFIG_STORE_KEY = "xhcy-canvas:ai_config_store";
+/** 配置存储格式版本（zustand persist version）：新写入带版本号；旧数据无版本号按 merge 归一载入。 */
+export const CONFIG_STORE_VERSION = 1;
+export const configStoreBackupKey = (version: number | string) => `${CONFIG_STORE_KEY}:backup:v${version}`;
 const CHANNEL_MODEL_SEPARATOR = "::";
 const OPENAI_BASE_URL = "https://api.openai.com";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
@@ -236,9 +243,31 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
     return fallbackModel;
 }
 
+export type ModelOptionState = { value: string; custom: boolean; missing: boolean };
+
+/**
+ * 选择器选项全集（含渠道未返回的缺失模型，供界面标注「渠道未返回/不可用」并禁用，
+ * 而非静默消失）；生成/默认挑选走 selectableModelsByCapability（只含可用）。
+ */
+export function modelOptionsByCapability(config: AiConfig, capability?: ModelCapability): ModelOptionState[] {
+    return config.channels.flatMap((channel) =>
+        channel.models
+            .filter((model) => !capability || model.capability === capability)
+            .map((model) => ({ value: encodeChannelModel(channel.id, model.name), custom: Boolean(model.custom), missing: Boolean(model.missing) })),
+    );
+}
+
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
-    if (!capability) return config.models;
-    return config.channels.flatMap((channel) => channel.models.filter((model) => model.capability === capability).map((model) => encodeChannelModel(channel.id, model.name)));
+    return modelOptionsByCapability(config, capability)
+        .filter((option) => !option.missing)
+        .map((option) => option.value);
+}
+
+/** 某模型值的可用状态：missing=已配置但渠道未返回；unknown=渠道里根本没有该模型。 */
+export function modelAvailability(config: AiConfig, value: string): "available" | "missing" | "unknown" {
+    const match = findChannelModel(config, value);
+    if (!match) return "unknown";
+    return match.model.missing ? "missing" : "available";
 }
 
 /** 该值当前是否仍是渠道里可选的文本模型（设置页失效明示与 Agent 解析共用同一判定）。 */
@@ -284,7 +313,86 @@ export function resolveModelScript(config: AiConfig, value: string) {
 
 function isAiConfigReady(config: AiConfig, model: string) {
     const match = findChannelModel(config, model);
-    return Boolean(match && match.channel.baseUrl.trim() && match.channel.apiKey.trim());
+    // 渠道未返回（missing）的模型不假装可用：就绪检查拦截，界面引导改选/重新拉取/转自定义。
+    return Boolean(match && !match.model.missing && match.channel.baseUrl.trim() && match.channel.apiKey.trim());
+}
+
+export type ConfigBackupStorage = { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void };
+
+function defaultBackupStorage(): ConfigBackupStorage | null {
+    try {
+        return typeof localStorage !== "undefined" ? localStorage : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 迁移/拒绝前备份原始持久化内容：备份槽已有不同内容时拒绝覆盖（返回 false），
+ * 避免把更早的原始数据冲掉；无存储环境（测试/SSR）视为无备份可写返回 true。
+ */
+export function backupPersistedConfig(raw: string, version: number | string, storage: ConfigBackupStorage | null = defaultBackupStorage()): boolean {
+    if (!storage) return true;
+    const key = configStoreBackupKey(version);
+    try {
+        const existing = storage.getItem(key);
+        if (existing !== null && existing !== raw) return false;
+        if (existing === null) storage.setItem(key, raw);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * 持久化配置形状校验：只拒绝明确损坏的类型（历史部分字段缺失仍可归一载入，
+ * 不把旧数据误判损坏）。返回损坏原因，null=可载入。
+ */
+export function validatePersistedConfigState(persisted: unknown): string | null {
+    if (persisted === null || persisted === undefined) return null;
+    if (!isPlainObject(persisted)) return "持久化状态不是对象";
+    const { config, webdav } = persisted as { config?: unknown; webdav?: unknown };
+    if (config !== undefined && !isPlainObject(config)) return "config 不是对象";
+    if (webdav !== undefined && !isPlainObject(webdav)) return "webdav 不是对象";
+    const channels = isPlainObject(config) ? config.channels : undefined;
+    if (channels !== undefined) {
+        if (!Array.isArray(channels)) return "config.channels 不是数组";
+        for (const channel of channels) {
+            if (!isPlainObject(channel)) return "config.channels 含非对象条目";
+            if (channel.models !== undefined) {
+                if (!Array.isArray(channel.models)) return "channel.models 不是数组";
+                for (const model of channel.models) {
+                    if (typeof model === "string") continue;
+                    if (!isPlainObject(model) || typeof model.name !== "string") return "channel.models 含无 name 的条目";
+                    if (model.capability !== undefined && !["image", "video", "text", "audio"].includes(String(model.capability))) return "channel.models 含未知能力类型";
+                }
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * 版本迁移入口（zustand persist migrate）：未来版本/损坏数据先备份再拒绝（抛错，
+ * 原始存储不被覆盖，应用以默认配置运行）；旧版本备份后原样交给 merge 归一。
+ */
+export function migratePersistedConfigState(persisted: unknown, version: number, storage: ConfigBackupStorage | null = defaultBackupStorage()): unknown {
+    const raw = JSON.stringify(persisted ?? null);
+    if (version > CONFIG_STORE_VERSION) {
+        const backed = backupPersistedConfig(raw, version, storage);
+        throw new Error(`配置存储版本 v${version} 高于当前支持的 v${CONFIG_STORE_VERSION}，已拒绝载入${backed ? "并备份原始数据" : "（备份槽已有不同内容，未覆盖）"}，请升级应用后再打开`);
+    }
+    const corrupt = validatePersistedConfigState(persisted);
+    if (corrupt) {
+        const backed = backupPersistedConfig(raw, version, storage);
+        throw new Error(`配置存储损坏（${corrupt}），已拒绝载入${backed ? "并备份原始数据" : "（备份槽已有不同内容，未覆盖）"}`);
+    }
+    if (!backupPersistedConfig(raw, version, storage)) {
+        throw new Error(`配置存储备份槽 v${version} 已有不同内容，拒绝覆盖备份并中止迁移`);
+    }
+    return persisted;
 }
 
 export const useConfigStore = create<ConfigStore>()(
@@ -322,8 +430,17 @@ export const useConfigStore = create<ConfigStore>()(
         }),
         {
             name: CONFIG_STORE_KEY,
+            version: CONFIG_STORE_VERSION,
+            migrate: (persisted, version) => migratePersistedConfigState(persisted, version) as ConfigStore,
             partialize: (state) => ({ config: state.config, webdav: state.webdav }),
             merge: (persisted, current) => {
+                // 无版本号的旧数据不经 migrate：损坏形状在这里同样先备份再拒绝，
+                // 不静默归一成默认渠道把原始配置冲掉（抛错后以默认配置运行，原始存储保留）。
+                const corrupt = validatePersistedConfigState(persisted);
+                if (corrupt) {
+                    const backed = backupPersistedConfig(JSON.stringify(persisted ?? null), "legacy", defaultBackupStorage());
+                    throw new Error(`配置存储损坏（${corrupt}），已拒绝载入${backed ? "并备份原始数据" : "（备份槽已有不同内容，未覆盖）"}`);
+                }
                 const persistedState = (persisted || {}) as Partial<ConfigStore>;
                 const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
                 const persistedWebdav = (persistedState.webdav || {}) as Partial<WebdavSyncConfig>;
@@ -383,7 +500,10 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const capability = typeof item === "string" ? guessCapability(name) : item.capability || guessCapability(name);
         const script = typeof item === "string" ? undefined : item.script?.trim() || undefined;
         const vision = typeof item === "string" ? undefined : typeof item.vision === "boolean" ? item.vision : undefined;
-        result.push({ name, capability, script, vision });
+        const custom = typeof item === "string" ? undefined : item.custom === true ? true : undefined;
+        // 自定义模型不标缺失（本就不指望渠道列表返回）；其余只认显式 true，损坏值不冒充状态。
+        const missing = typeof item === "string" || custom ? undefined : item.missing === true ? true : undefined;
+        result.push({ name, capability, script, vision, custom, missing });
     }
     return result;
 }
@@ -490,7 +610,66 @@ export function modelOptionLabel(config: AiConfig, value: string) {
 }
 
 export function modelOptionsFromChannels(channels: ModelChannel[]) {
-    return uniqueModelOptions(channels.flatMap((channel) => channel.models.map((model) => encodeChannelModel(channel.id, model.name))));
+    // config.models 是「可用选项」口径：渠道未返回的缺失模型不进（选择器全集走 modelOptionsByCapability）。
+    return uniqueModelOptions(channels.flatMap((channel) => channel.models.filter((model) => !model.missing).map((model) => encodeChannelModel(channel.id, model.name))));
+}
+
+/**
+ * 渠道模型选择确认后的对账（纯函数）：selectedNames 为用户勾选保留的模型，
+ * fetchedNames 为本次拉取返回的名单（null=本次没拉取，状态保持原样），
+ * manualNames 为本次手动输入的模型（转自定义）。
+ * - 拉取返回了的：清除 missing；此前自定义的转为普通渠道模型（渠道已认领）。
+ * - 拉取未返回的已配置非自定义模型：标 missing 保留，不静默消失。
+ * - 自定义模型（旧有或本次手动）：永不标 missing，生成走渠道请求路径。
+ */
+export function reconcileChannelModels(existing: ChannelModel[], selectedNames: string[], fetchedNames: string[] | null, manualNames: string[] = []): ChannelModel[] {
+    const byName = new Map(existing.map((model) => [model.name, model]));
+    const fetched = fetchedNames ? new Set(fetchedNames.map((name) => name.trim()).filter(Boolean)) : null;
+    const manual = new Set(manualNames.map((name) => name.trim()).filter(Boolean));
+    const seen = new Set<string>();
+    const result: ChannelModel[] = [];
+    for (const raw of selectedNames) {
+        const name = raw.trim();
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        const prev = byName.get(name);
+        const base: ChannelModel = prev ? { ...prev } : { name, capability: guessCapability(name) };
+        if (manual.has(name)) {
+            base.custom = true;
+            base.missing = undefined;
+        } else if (fetched) {
+            if (fetched.has(name)) {
+                base.custom = undefined;
+                base.missing = undefined;
+            } else if (!base.custom) {
+                base.missing = true;
+            } else {
+                base.missing = undefined;
+            }
+        }
+        result.push(base);
+    }
+    return normalizeChannelModels(result);
+}
+
+export type AddCustomModelResult = { ok: true; models: ChannelModel[]; rescued: boolean } | { ok: false; error: "empty" | "invalid" | "duplicate" };
+
+/**
+ * 手动添加自定义模型 ID（指定能力类型）：加入后出现在选择器，生成走现有渠道请求路径。
+ * 已有同名可用模型拒绝重复；同名缺失模型则转自定义救回可用（rescued）。
+ * 自定义工作流（本地形态）不在此列：这里只登记模型 ID，不做本地工作流。
+ */
+export function addCustomChannelModel(models: ChannelModel[], rawName: string, capability: ModelCapability): AddCustomModelResult {
+    const name = rawName.trim();
+    if (!name) return { ok: false, error: "empty" };
+    // 模型 ID 不含空白，且不能含渠道编码分隔符 ::（会与 channelId::model 编码冲突）。
+    if (/\s/.test(name) || name.includes(CHANNEL_MODEL_SEPARATOR)) return { ok: false, error: "invalid" };
+    const existing = models.find((model) => model.name === name);
+    if (existing && !existing.missing) return { ok: false, error: "duplicate" };
+    if (existing) {
+        return { ok: true, rescued: true, models: normalizeChannelModels(models.map((model) => (model.name === name ? { ...model, capability, custom: true, missing: undefined } : model))) };
+    }
+    return { ok: true, rescued: false, models: normalizeChannelModels([...models, { name, capability, custom: true }]) };
 }
 
 export function normalizeModelOptionValue(value: string | undefined, channels: ModelChannel[]) {

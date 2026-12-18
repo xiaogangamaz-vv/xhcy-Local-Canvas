@@ -137,8 +137,8 @@ function readNumber(record: Record<string, unknown>, keys: string[]): number | u
 }
 
 /**
- * 防御解析 ASR 响应：文本取 text/result/transcript（顶层或 data 内）；
- * 片段数组取 segments/sentences/utterances/words，时间字段认
+ * 防御解析 ASR 响应：文本取 text/result/transcript（顶层或 data/result/payload
+ * 对象包裹内）；片段数组取 segments/sentences/utterances/words，时间字段认
  * start/end、start_time/end_time、begin_time/end_time、start_ms/end_ms。
  * 单位判定：字段名带 _ms 或 _time（begin_time/end_time/start_time）按毫秒；
  * start/end 裸数值 > 36000（10 小时秒数不可能）按毫秒、其余按秒。
@@ -146,14 +146,16 @@ function readNumber(record: Record<string, unknown>, keys: string[]): number | u
  */
 export function parseAsrResponse(data: unknown): { text: string; segments: AsrSegment[] } {
     const root = asRecord(data) ?? {};
-    const inner = asRecord(root.data) ?? {};
+    // 响应包裹形态未登记：data / result / payload 任一为对象时都当内层容器找
+    // 文本与片段（result 为字符串时是纯文本口径，textOf 处理）。
+    const containers = [root, asRecord(root.data), asRecord(root.result), asRecord(root.payload)].filter((item): item is Record<string, unknown> => Boolean(item));
     const textOf = (record: Record<string, unknown>) => {
         for (const key of ["text", "result", "transcript", "content"]) {
             if (typeof record[key] === "string" && (record[key] as string).trim()) return (record[key] as string).trim();
         }
         return "";
     };
-    const text = textOf(root) || textOf(inner);
+    const text = containers.map(textOf).find(Boolean) || "";
     const parseTimed = (item: unknown): AsrWord | null => {
         const record = asRecord(item);
         if (!record) return null;
@@ -173,7 +175,7 @@ export function parseAsrResponse(data: unknown): { text: string; segments: AsrSe
     };
     const parseWords = (value: unknown): AsrWord[] =>
         (Array.isArray(value) ? value : []).map(parseTimed).filter((word): word is AsrWord => Boolean(word)).sort((a, b) => a.startSec - b.startSec);
-    const segmentArrays = [root.segments, root.sentences, root.utterances, inner.segments, inner.sentences, inner.utterances];
+    const segmentArrays = containers.flatMap((container) => [container.segments, container.sentences, container.utterances]);
     const segments: AsrSegment[] = [];
     for (const candidate of segmentArrays) {
         if (!Array.isArray(candidate)) continue;
@@ -189,7 +191,7 @@ export function parseAsrResponse(data: unknown): { text: string; segments: AsrSe
     // 顶层 words：有段时按时间重叠挂回各段（词级粒度）；无段时词本身即片段（段级粒度，
     // 每词一段，粗剪仍可按词切，但粒度口径如实记为 segment——见 asrTimestampGranularity
     // 只认段内 words，避免把「词数组冒充段」说成完整词级转写）。
-    const topWords = parseWords(root.words).length ? parseWords(root.words) : parseWords(inner.words);
+    const topWords = containers.map((container) => parseWords(container.words)).find((words) => words.length) || [];
     if (segments.length && topWords.length) {
         for (const segment of segments) {
             if (segment.words?.length) continue;

@@ -1,7 +1,7 @@
 import { saveAs } from "file-saver";
 
 import { createZip } from "@/lib/zip";
-import { collectExportMedia, layoutSequence, mapTransitionForExport, safeExportFileName, transitionDegradeReport, EXPORT_TRANSITION_DURATION_SEC, type ExportReportEntry, type JianyingClip, type JianyingProject } from "./jianying-project";
+import { collectExportMedia, layoutSequence, mapTransitionForExport, safeExportFileName, transitionDegradeReport, exportTransitionDurationSec, type ExportReportEntry, type JianyingClip, type JianyingProject } from "./jianying-project";
 import { resolveSequenceFrame } from "./sequence-frame";
 
 /**
@@ -139,7 +139,7 @@ export function buildFcpxml(project: JianyingProject, resourcePaths: string[]): 
             const { mapped } = mapTransitionForExport(clip.transitionAfter, "fcpxml");
             if (mapped) {
                 const cutSec = segment.startSec + segment.durationSec;
-                const durationSec = Math.min(EXPORT_TRANSITION_DURATION_SEC, segment.durationSec, layout.main[index + 1].durationSec);
+                const durationSec = exportTransitionDurationSec(clip.transitionAfter, segment.durationSec, layout.main[index + 1].durationSec);
                 spine.push(
                     `            <transition name="${esc(mapped)}" offset="${fcpxmlTime(Math.max(0, cutSec - durationSec / 2), fps)}" duration="${fcpxmlTime(durationSec, fps)}">`,
                     `              <video-filter ref="${effectIdByName.get(mapped)}" name="${esc(mapped)}"/>`,

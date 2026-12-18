@@ -160,6 +160,8 @@ export function parseVideoResolution(value: string | undefined) {
         .toLowerCase();
     if (raw === "low") return "480";
     if (raw === "auto" || raw === "high" || raw === "medium") return "720";
+    if (raw === "4k") return "2160";
+    if (raw === "2k") return "1440";
     const number = raw.replace(/p$/i, "");
     return /^\d+$/.test(number) && Number(number) > 0 ? number : "720";
 }

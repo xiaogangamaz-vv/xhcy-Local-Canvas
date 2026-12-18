@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import type { FilmSequence } from "@/lib/canvas/sequence-model";
-import { compileSequencePreviewPlan, previewGainAt, previewSegmentAt, previewSubtitleAt, previewTextClipsAt, previewTransitionVisual, type SequencePreviewPlan, type SequencePreviewSegment } from "@/lib/canvas/sequence-preview-plan";
+import { compileSequencePreviewPlan, previewGainAt, previewSegmentAt, previewSubtitleAt, previewTextClipsAt, type SequencePreviewPlan, type SequencePreviewSegment } from "@/lib/canvas/sequence-preview-plan";
+import { transitionLayersAt } from "@/lib/canvas/sequence-transition";
 import { sequenceNodeMedia } from "@/lib/canvas/sequence-sync";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -41,9 +42,10 @@ const PLACEHOLDER_KEY = { "product-missing": "timeline4c.placeholder.productMiss
  * 启用镜的启用段。主时钟是 rAF，视频段跟随主时钟（源入点起播、playbackRate=倍速、
  * 音量按 previewGainAt 实时算、漂移超 0.4 秒纠偏）；图片/占位段计时显示；
  * 分离音轨与普通音频条目用隐藏 <audio> 同步播放。
- * 转场视觉近似：dissolve 双层缓动交叉淡化，fade-black/white 过渡层，
- * pixel-dissolve 用 CSS filter + 分级透明度近似；非 cut 转场邻段为定格帧，
- * 画面上统一标注近似（approximate 口径见 sequence-preview-plan）。
+ * 转场实时双层合成：相邻两段同时挂载为双视频层，opacity/filter/过渡层与
+ * 邻段定格源时间全部由 sequence-transition.transitionLayersAt 按播放进度驱动，
+ * 与 MP4 合成管线同一参数口径（非固定 keyframe 循环）。非 cut 转场邻段为定格帧
+ * （不吃 handle 帧，与原生剪辑软件运动转场有别），画面上统一标注近似。
  * 产物缺失段显示占位与原因；媒体加载/播放失败显形报错原文，时钟继续走，不黑屏装死。
  * 已知近似：volume>1 的增益钳到 HTMLMediaElement.volume 上限 1（未用 WebAudio 放大）。
  */
@@ -169,17 +171,20 @@ export function SequencePreviewPlayer({ film, nodes, textOverlay, renderText, on
         else element.pause();
     }, [current, currentId, currentSec, playElement, playing, syncToken]);
 
-    // 转场邻段视频只定格在入点/尾帧做淡入淡出层，不出声、不独立推进。
-    const neighborSegment = activeTransition ? plan.segments.find((segment) => segment.id === (currentSec < activeTransition.boundarySec ? activeTransition.toSegmentId : activeTransition.fromSegmentId)) : undefined;
+    // 转场邻段视频定格在入点/尾帧做第二层（源时间走 transitionLayersAt，与 MP4 同口径），不出声、不独立推进。
+    const transitionFrom = activeTransition ? plan.segments.find((segment) => segment.id === activeTransition.fromSegmentId) : undefined;
+    const transitionTo = activeTransition ? plan.segments.find((segment) => segment.id === activeTransition.toSegmentId) : undefined;
+    const neighborSegment = activeTransition ? (currentSec < activeTransition.boundarySec ? transitionTo : transitionFrom) : undefined;
     useEffect(() => {
-        if (!neighborSegment || neighborSegment.mediaKind !== "video" || neighborSegment.placeholder || !activeTransition) return;
+        if (!neighborSegment || neighborSegment.mediaKind !== "video" || neighborSegment.placeholder || !activeTransition || !transitionFrom || !transitionTo) return;
         const element = videoRefs.current.get(neighborSegment.id);
         if (!element) return;
         element.pause();
         element.muted = true;
-        const frozen = currentSec < activeTransition.boundarySec ? neighborSegment.sourceStartSec : Math.max(neighborSegment.sourceStartSec, neighborSegment.sourceEndSec - 0.05);
+        const layers = transitionLayersAt(activeTransition, transitionFrom, transitionTo, currentSec);
+        const frozen = neighborSegment.id === transitionFrom.id ? layers.from.sourceTimeSec : layers.to.sourceTimeSec;
         if (Math.abs(element.currentTime - frozen) > 0.05) element.currentTime = frozen;
-    }, [activeTransition, currentSec, neighborSegment]);
+    }, [activeTransition, currentSec, neighborSegment, transitionFrom, transitionTo]);
 
     // 音频条目（分离音轨+普通音频）跟随主时钟。
     useEffect(() => {
@@ -301,24 +306,15 @@ export function SequencePreviewPlayer({ film, nodes, textOverlay, renderText, on
                 </div>
             );
         }
-        if (!activeTransition || !neighborSegment) return renderLayer(current, 1);
-        const progress = Math.min(1, Math.max(0, (currentSec - activeTransition.startSec) / activeTransition.durationSec));
-        const visual = previewTransitionVisual(activeTransition.kind, progress);
-        if (activeTransition.kind === "fade-black" || activeTransition.kind === "fade-white") {
-            return (
-                <>
-                    {renderLayer(current, 1)}
-                    <div className="pointer-events-none absolute inset-0" style={{ opacity: visual.overlayOpacity, background: activeTransition.kind === "fade-black" ? "#000" : "#fff" }} />
-                </>
-            );
-        }
-        // dissolve / pixel-dissolve：from 层在下、to 层在上交叉淡化（缓动口径见 previewTransitionVisual）。
-        const from = plan.segments.find((segment) => segment.id === activeTransition.fromSegmentId) || current;
-        const to = plan.segments.find((segment) => segment.id === activeTransition.toSegmentId) || current;
+        if (!activeTransition || !transitionFrom || !transitionTo) return renderLayer(current, 1);
+        // 双层实时合成：from 层在下、to 层在上，opacity/filter/过渡层按播放进度
+        // 由 transitionLayersAt 驱动（fade 同样双层+过渡层，与 MP4 绘制顺序一致）。
+        const layers = transitionLayersAt(activeTransition, transitionFrom, transitionTo, currentSec);
         return (
             <>
-                {renderLayer(from, visual.fromOpacity, visual.filter)}
-                {renderLayer(to, visual.toOpacity, visual.filter)}
+                {renderLayer(transitionFrom, layers.from.opacity, layers.from.filter)}
+                {renderLayer(transitionTo, layers.to.opacity, layers.to.filter)}
+                {layers.overlayColor ? <div className="pointer-events-none absolute inset-0" style={{ opacity: layers.overlayOpacity, background: layers.overlayColor }} /> : null}
             </>
         );
     };

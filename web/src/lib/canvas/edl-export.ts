@@ -1,7 +1,7 @@
 import { saveAs } from "file-saver";
 
 import { createZip } from "@/lib/zip";
-import { collectExportMedia, layoutSequence, mapTransitionForExport, safeExportFileName, transitionDegradeReport, EXPORT_TRANSITION_DURATION_SEC, type ExportReportEntry, type JianyingClip, type JianyingProject } from "./jianying-project";
+import { collectExportMedia, layoutSequence, mapTransitionForExport, safeExportFileName, transitionDegradeReport, exportTransitionDurationSec, type ExportReportEntry, type JianyingClip, type JianyingProject } from "./jianying-project";
 
 /**
  * EDL 导出（CMX3600）：视频段事件表（源入出/记录入出时间码）、转场 C/D 标记与
@@ -98,9 +98,11 @@ export function buildEdl(project: JianyingProject, resourcePaths: string[]): Edl
         // 转场挂在前一片段的 transitionAfter 上，落到本事件的 D 标记（溶解时长为帧数）。
         const prev = index > 0 ? layout.main[index - 1].clip : undefined;
         const mapped = prev?.transitionAfter ? mapTransitionForExport(prev.transitionAfter, "edl") : { mapped: null, degraded: false };
-        const transition = mapped.mapped === "D" ? `D ${String(Math.max(1, Math.round(EXPORT_TRANSITION_DURATION_SEC * fps))).padStart(3, "0")}` : "C";
+        // 溶解帧数与预览/MP4 同口径：0.5 秒钳到相邻较短段一半，不再固定 0.5 秒。
+        const dissolveFrames = prev?.transitionAfter ? Math.max(1, Math.round(exportTransitionDurationSec(prev.transitionAfter, layout.main[index - 1].durationSec, segment.durationSec) * fps)) : 0;
+        const transition = mapped.mapped === "D" ? `D ${String(dissolveFrames).padStart(3, "0")}` : "C";
         if (mapped.mapped === "D") {
-            lines.push(`* TRANSITION: DISSOLVE ${Math.round(EXPORT_TRANSITION_DURATION_SEC * fps)} FRAMES AT CUT (handles not extended)`);
+            lines.push(`* TRANSITION: DISSOLVE ${dissolveFrames} FRAMES AT CUT (handles not extended)`);
         }
         const channel = clip.kind === "photo" || clip.muted ? "V" : "VA";
         eventLine(edlReelName(path), channel, transition, sourceIn, sourceOut, segment.startSec, segment.startSec + segment.durationSec);

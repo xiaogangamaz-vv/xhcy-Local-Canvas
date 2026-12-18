@@ -122,7 +122,7 @@ export function buildMp4ExportPlan(film: FilmSequence, options: { resolution: Mp
         }
     }
     const pixelDissolves = preview.transitions.filter((transition) => transition.kind === "pixel-dissolve" && transition.durationSec > 0).length;
-    if (pixelDissolves) degradations.push({ code: "pixel-dissolve-approx", message: `${pixelDissolves} 处像素溶解转场在成片中近似为交叉溶解（无像素块效果）` });
+    if (pixelDissolves) degradations.push({ code: "pixel-dissolve-approx", message: `${pixelDissolves} 处像素溶解转场在成片中为阶梯透明度+模糊近似（与预览同一口径，无真像素块效果；Premiere 导出为原生 Pixel Dissolve）` });
 
     const subtitles = preview.subtitlesSuppressed ? [] : preview.subtitles;
     if (preview.subtitlesSuppressed && preview.subtitles.length) degradations.push({ code: "subtitles-suppressed", message: "字幕轨已隐藏：台词字幕不烧录进成片" });

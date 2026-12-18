@@ -72,6 +72,23 @@ describe("ASR response parsing and cues", () => {
         expect(ms.segments[0].startSec).toBe(2);
     });
 
+    test("parses result/payload object wrappers and word-level timestamps", () => {
+        const wrapped = parseAsrResponse({ result: { text: "包裹文本", sentences: [{ begin_time: 0, end_time: 1000, text: "第一句" }] } });
+        expect(wrapped.text).toBe("包裹文本");
+        expect(wrapped.segments).toEqual([{ startSec: 0, endSec: 1, text: "第一句" }]);
+        const payload = parseAsrResponse({ payload: { utterances: [{ start_time: 1000, end_time: 2500, text: "第二句" }] } });
+        expect(payload.segments).toEqual([{ startSec: 1, endSec: 2.5, text: "第二句" }]);
+        const words = parseAsrResponse({
+            text: "你好世界",
+            segments: [{ start: 0, end: 2, text: "你好世界" }],
+            words: [
+                { start: 0, end: 1, word: "你好" },
+                { start: 1, end: 2, word: "世界" },
+            ],
+        });
+        expect(words.segments[0].words).toHaveLength(2);
+    });
+
     test("no timestamps returns empty segments, never fabricates a timeline", () => {
         expect(parseAsrResponse({ text: "只有文本" })).toEqual({ text: "只有文本", segments: [] });
         expect(parseAsrResponse(null)).toEqual({ text: "", segments: [] });

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Image as ImageIcon, ImageOff, Images, RefreshCw, Star, Trash2, Upload, ZoomIn } from "lucide-react";
+import { ChevronRight, Copy, Download, Image as ImageIcon, ImageOff, Images, RefreshCw, Shirt, Star, Trash2, Upload, ZoomIn } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -9,8 +9,9 @@ import { imageRetryPlan, pickImageSource } from "@/lib/image-thumbnail";
 import { getImageBlob, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage } from "@/types/canvas";
-import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
+import type { CanvasNodeContentProps, CanvasNodeContext } from "@/types/canvas-plugin";
 import { CanvasImageCompareOverlay } from "@/components/canvas/canvas-image-compare-overlay";
+import { CanvasMockupDialog } from "@/components/canvas/canvas-mockup-dialog";
 import type { CanvasNodeMetadata } from "@/types/canvas";
 
 export function ImageNodeContent(props: CanvasNodeContentProps) {
@@ -29,6 +30,7 @@ export function ImageNodeContent(props: CanvasNodeContentProps) {
             onDeleteBatchImage={props.onDeleteBatchImage}
             onViewBatchImage={props.onViewBatchImage}
             onMetadataChange={props.onMetadataChange}
+            pluginContext={props.pluginContext}
         />
     );
 }
@@ -134,6 +136,7 @@ function ImageContent({
     onDeleteBatchImage,
     onViewBatchImage,
     onMetadataChange,
+    pluginContext,
 }: {
     node: CanvasNodeData;
     batchExpanded: boolean;
@@ -146,9 +149,11 @@ function ImageContent({
     onDeleteBatchImage?: (imageId: string) => void;
     onViewBatchImage?: (imageId: string) => void;
     onMetadataChange?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
+    pluginContext?: CanvasNodeContext | null;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
+    const [mockupOpen, setMockupOpen] = useState(false);
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const images = node.metadata?.images || [];
     const batchCount = images.length;
@@ -200,6 +205,25 @@ function ImageContent({
                 </button>
             ) : null}
             <CanvasImageCompareOverlay node={node} onMetadataChange={onMetadataChange} />
+            {pluginContext && primaryContent ? (
+                <button
+                    type="button"
+                    title={t("canvas.mockup.entryTitle", { defaultValue: "Mockup 样机：设计图+场景底图双参考贴图合成（无真分割/透视引擎）" })}
+                    className="pointer-events-none absolute bottom-2.5 left-2.5 z-30 flex h-8 items-center gap-1 rounded-lg border px-2 text-[10px] font-medium opacity-0 shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02] group-hover/node:pointer-events-auto group-hover/node:opacity-100"
+                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        setMockupOpen(true);
+                    }}
+                >
+                    <Shirt className="size-3.5" />
+                    {t("canvas.mockup.entry", { defaultValue: "样机" })}
+                </button>
+            ) : null}
+            {pluginContext ? <CanvasMockupDialog node={node} pluginContext={pluginContext} open={mockupOpen} onClose={() => setMockupOpen(false)} /> : null}
             {isBatchRoot ? (
                 <button
                     type="button"

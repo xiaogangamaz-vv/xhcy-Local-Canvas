@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Button, Checkbox, InputNumber, Modal, Tooltip } from "antd";
-import { Grid2x2, ListRestart, PanelTop, Redo2, Rows3, ScanSearch, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
+import { Grid2x2, Hand, ListRestart, PanelTop, Redo2, Rows3, ScanSearch, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { readImageMeta } from "@/lib/image-utils";
 import { UPSCALE_MULTIPLIERS, type ImageSplitCell, type ImageSplitParams } from "@/lib/canvas/canvas-image-data";
 import { useImageEditorViewport } from "@/components/canvas/use-image-editor-viewport";
 import { detectGridFromPixels } from "@/lib/canvas/grid-detect";
+import { addGridLine, buildEqualGridLines, gridCellRects, gridLinePixelPosition, moveGridLine, removeGridLine } from "@/lib/canvas/grid-manual";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -36,6 +37,10 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
     const [params, setParams] = useState(defaultParams);
     const [detectMessage, setDetectMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
     const [detecting, setDetecting] = useState(false);
+    // 手动辅助模式：识别失败自动进入，用户也可主动切换；标尺加线/格子标注/线位读数只在此模式显示。
+    const [manualMode, setManualMode] = useState(false);
+    const [lineMessage, setLineMessage] = useState<string | null>(null);
+    const nudgeRef = useRef<{ key: string; at: number }>({ key: "", at: 0 });
     const [createStoryboardGroup, setCreateStoryboardGroup] = useState(false);
     const [image, setImage] = useState<{ width: number; height: number } | null>(null);
     const [active, setActive] = useState<ActiveLine>(null);
@@ -66,6 +71,8 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
         setRedoSize(0);
         setDetectMessage(null);
         setDetecting(false);
+        setManualMode(false);
+        setLineMessage(null);
         setCreateStoryboardGroup(false);
     }, [dataUrl, open]);
 
@@ -84,25 +91,36 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
         const count = clampGrid(value ?? params[key]);
         pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
         setActive(null);
-        setParams((current) => ({ ...current, [key]: count, [key === "rows" ? "horizontalLines" : "verticalLines"]: buildGridLines(count) }));
+        setParams((current) => ({ ...current, [key]: count, [key === "rows" ? "horizontalLines" : "verticalLines"]: buildEqualGridLines(count) }));
     };
-    const addLine = (axis: "horizontal" | "vertical") => {
-        pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
+    const addLine = (axis: "horizontal" | "vertical", position?: number) => {
         const key = axis === "horizontal" ? "horizontalLines" : "verticalLines";
-        const spot = findLineSpot(params[key] || []);
-        const lines = [...(params[key] || []), spot].sort((a, b) => a - b);
-        setActive({ axis, index: lines.indexOf(spot) });
-        setParams({ ...params, [key]: lines, rows: axis === "horizontal" ? lines.length + 1 : params.rows, columns: axis === "vertical" ? lines.length + 1 : params.columns });
+        const result = addGridLine(params[key] || [], position);
+        if (!result.ok) {
+            // 加线被拒必须显形（达上限/太靠近），不静默挪位或吞掉点击。
+            setLineMessage(
+                result.reason === "max-cells"
+                    ? t("canvas.split.lineMax", { defaultValue: "已达单轴 12 格上限，不能再加分隔线" })
+                    : t("canvas.split.lineTooClose", { defaultValue: "分隔线太靠近已有线或边缘，未添加" }),
+            );
+            return;
+        }
+        setLineMessage(null);
+        pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
+        setActive({ axis, index: result.index });
+        setParams({ ...params, [key]: result.lines, rows: axis === "horizontal" ? result.lines.length + 1 : params.rows, columns: axis === "vertical" ? result.lines.length + 1 : params.columns });
     };
-    const deleteLine = () => {
-        if (!active) return;
+    const deleteLineAt = (axis: "horizontal" | "vertical", index: number) => {
         pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
         setParams((current) => {
-            const key = active.axis === "horizontal" ? "horizontalLines" : "verticalLines";
-            const lines = (current[key] || []).filter((_, index) => index !== active.index);
-            return { ...current, [key]: lines, rows: active.axis === "horizontal" ? lines.length + 1 : current.rows, columns: active.axis === "vertical" ? lines.length + 1 : current.columns };
+            const key = axis === "horizontal" ? "horizontalLines" : "verticalLines";
+            const lines = removeGridLine(current[key] || [], index);
+            return { ...current, [key]: lines, rows: axis === "horizontal" ? lines.length + 1 : current.rows, columns: axis === "vertical" ? lines.length + 1 : current.columns };
         });
         setActive(null);
+    };
+    const deleteLine = () => {
+        if (active) deleteLineAt(active.axis, active.index);
     };
     const startDrag = (axis: "horizontal" | "vertical", index: number, event: ReactPointerEvent) => {
         event.preventDefault();
@@ -114,24 +132,23 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
         dragAbortRef.current?.abort();
         const controller = new AbortController();
         dragAbortRef.current = controller;
-        const move = (moveEvent: PointerEvent) => setLine(axis, index, axis === "horizontal" ? (moveEvent.clientY - box.top) / box.height : (moveEvent.clientX - box.left) / box.width);
+        const move = (moveEvent: PointerEvent) =>
+            setLine(axis, index, axis === "horizontal" ? (moveEvent.clientY - box.top) / box.height : (moveEvent.clientX - box.left) / box.width, !moveEvent.shiftKey);
         const stop = () => controller.abort();
         window.addEventListener("pointermove", move, { signal: controller.signal });
         window.addEventListener("pointerup", stop, { signal: controller.signal });
         window.addEventListener("pointercancel", stop, { signal: controller.signal });
     };
-    const setLine = (axis: "horizontal" | "vertical", index: number, value: number) => {
+    const setLine = (axis: "horizontal" | "vertical", index: number, value: number, snap = true) => {
         setParams((current) => {
             const key = axis === "horizontal" ? "horizontalLines" : "verticalLines";
-            const lines = [...(current[key] || [])];
-            lines[index] = clampLine(value, lines[index - 1] ?? 0, lines[index + 1] ?? 1);
-            return { ...current, [key]: lines };
+            return { ...current, [key]: moveGridLine(current[key] || [], index, value, { snap }) };
         });
     };
     const resetLines = () => {
         pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
         setActive(null);
-        setParams((current) => ({ ...current, horizontalLines: buildGridLines(current.rows), verticalLines: buildGridLines(current.columns) }));
+        setParams((current) => ({ ...current, horizontalLines: buildEqualGridLines(current.rows), verticalLines: buildEqualGridLines(current.columns) }));
     };
     const applyGrid = (nextRows: number, nextColumns: number, nextHorizontalLines: number[], nextVerticalLines: number[]) => {
         pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
@@ -141,7 +158,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
     };
     const applyPreset = (preset: { rows: number; columns: number }) => {
         setDetectMessage(null);
-        applyGrid(preset.rows, preset.columns, buildGridLines(preset.rows), buildGridLines(preset.columns));
+        applyGrid(preset.rows, preset.columns, buildEqualGridLines(preset.rows), buildEqualGridLines(preset.columns));
     };
     const detectGrid = async () => {
         setDetecting(true);
@@ -161,7 +178,8 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
             const pixels = context.getImageData(0, 0, width, height);
             const result = detectGridFromPixels(pixels.data, width, height);
             if (!result.ok) {
-                // 识别失败必须显形并保留当前行列，禁止静默套默认值冒充识别成功。
+                // 识别失败必须显形并保留当前行列，禁止静默套默认值冒充识别成功；自动进入手动辅助。
+                setManualMode(true);
                 setDetectMessage({ kind: "error", text: t("canvas.split.detectFailed", { reason: t(`canvas.split.detectReason.${result.reason}`) }) });
                 return;
             }
@@ -173,6 +191,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
                     : t("canvas.split.detectSuccess", { rows: result.rows, columns: result.columns }),
             });
         } catch (detectError) {
+            setManualMode(true);
             setDetectMessage({
                 kind: "error",
                 text: t("canvas.split.detectError", { error: detectError instanceof Error ? detectError.message : String(detectError) }),
@@ -209,6 +228,30 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
             const isUndo = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key === "z";
             const isRedo = (event.metaKey || event.ctrlKey) && !event.altKey && ((event.shiftKey && key === "z") || (!event.shiftKey && key === "y"));
             const isDelete = event.key === "Delete" || event.key === "Backspace";
+            // 手动模式方向键微调选中线：横线上下、竖线左右，Shift 加速 10 倍。
+            const nudgeAxis = active?.axis;
+            const nudgeDelta =
+                nudgeAxis === "horizontal" && (event.key === "ArrowUp" || event.key === "ArrowDown")
+                    ? (event.key === "ArrowUp" ? -1 : 1) * (event.shiftKey ? 0.01 : 0.001)
+                    : nudgeAxis === "vertical" && (event.key === "ArrowLeft" || event.key === "ArrowRight")
+                      ? (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 0.01 : 0.001)
+                      : 0;
+            if (manualMode && active && nudgeDelta !== 0) {
+                event.preventDefault();
+                event.stopPropagation();
+                event.stopImmediatePropagation();
+                const key = active.axis === "horizontal" ? "horizontalLines" : "verticalLines";
+                const current = (params[key] || [])[active.index];
+                if (current === undefined) return;
+                // 连续微调合并为一条历史（800ms 内同线不重复入栈）。
+                const nudgeKey = `${active.axis}-${active.index}`;
+                if (nudgeRef.current.key !== nudgeKey || Date.now() - nudgeRef.current.at > 800) {
+                    pushHistory(historyRef, redoRef, params, setHistorySize, setRedoSize);
+                }
+                nudgeRef.current = { key: nudgeKey, at: Date.now() };
+                setLine(active.axis, active.index, current + nudgeDelta, false);
+                return;
+            }
             if (!isUndo && !isRedo && !isDelete) return;
             event.preventDefault();
             event.stopPropagation();
@@ -219,7 +262,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
         };
         window.addEventListener("keydown", handleKeyDown, true);
         return () => window.removeEventListener("keydown", handleKeyDown, true);
-    }, [active, open, params, redoSplit, undoSplit]);
+    }, [active, manualMode, open, params, redoSplit, undoSplit]);
     const confirmParams = { ...params, horizontalLines, verticalLines, rows, columns };
     const validCell = selectedCell && selectedCell.row < rows && selectedCell.column < columns ? selectedCell : null;
 
@@ -243,7 +286,7 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
                                     <div className="absolute left-0 top-0 [backface-visibility:hidden]" style={viewport.mediaStyle}>
                                         <img src={dataUrl} alt="" className="block h-full w-full object-contain" draggable={false} />
                                     </div>
-                                    <SplitGrid horizontalLines={horizontalLines} verticalLines={verticalLines} active={active} selectedCell={validCell} onPointerDown={startDrag} onSelectCell={setSelectedCell} />
+                                    <SplitGrid horizontalLines={horizontalLines} verticalLines={verticalLines} active={active} selectedCell={validCell} manual={manualMode} imageSize={image} onPointerDown={startDrag} onSelectCell={setSelectedCell} onAddLine={addLine} onDeleteLine={deleteLineAt} />
                                 </div>
                             </div>
                         </div>
@@ -291,6 +334,31 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
                             <Button className="w-full" icon={<ScanSearch className="size-4" />} loading={detecting} onClick={() => void detectGrid()}>
                                 {t("canvas.split.autoDetect")}
                             </Button>
+                            <Button className="w-full" type={manualMode ? "primary" : "default"} icon={<Hand className="size-4" />} aria-pressed={manualMode} onClick={() => setManualMode((value) => !value)}>
+                                {t("canvas.split.manualMode", { defaultValue: "手动调整分隔线" })}
+                            </Button>
+                            {manualMode ? (
+                                <div className="text-xs leading-5 opacity-70">
+                                    {t("canvas.split.manualHint", {
+                                        defaultValue: "拖动分隔线微调（自动吸附等分位，按住 Shift 取消吸附）；点击顶部/左侧标尺在该位置加线；双击分隔线删除；选中线后方向键微调（Shift 加速）。格子标注为实时像素尺寸。",
+                                    })}
+                                </div>
+                            ) : null}
+                            {lineMessage ? (
+                                <div role="alert" className="text-xs font-medium leading-5" style={{ color: theme.error.strong }}>
+                                    {lineMessage}
+                                </div>
+                            ) : null}
+                            {manualMode && active ? (
+                                <div className="text-xs tabular-nums opacity-70">
+                                    {t(active.axis === "horizontal" ? "canvas.split.activeLineHorizontal" : "canvas.split.activeLineVertical", {
+                                        defaultValue: active.axis === "horizontal" ? "横线 {{index}}：{{percent}}%（y={{pixel}}px）" : "竖线 {{index}}：{{percent}}%（x={{pixel}}px）",
+                                        index: active.index + 1,
+                                        percent: Math.round(((active.axis === "horizontal" ? horizontalLines : verticalLines)[active.index] ?? 0) * 1000) / 10,
+                                        pixel: image ? gridLinePixelPosition((active.axis === "horizontal" ? horizontalLines : verticalLines)[active.index] ?? 0, active.axis === "horizontal" ? image.height : image.width) : "-",
+                                    })}
+                                </div>
+                            ) : null}
                             {detectMessage ? (
                                 <div
                                     role={detectMessage.kind === "error" ? "alert" : "status"}
@@ -372,73 +440,113 @@ function SplitGrid({
     verticalLines,
     active,
     selectedCell,
+    manual,
+    imageSize,
     onPointerDown,
     onSelectCell,
+    onAddLine,
+    onDeleteLine,
 }: {
     horizontalLines: number[];
     verticalLines: number[];
     active: ActiveLine;
     selectedCell: ImageSplitCell | null;
+    /** 手动辅助模式：显示标尺（点击加线）与每格实时像素尺寸标注。 */
+    manual: boolean;
+    imageSize: { width: number; height: number } | null;
     onPointerDown: (axis: "horizontal" | "vertical", index: number, event: ReactPointerEvent) => void;
     onSelectCell: (cell: ImageSplitCell) => void;
+    onAddLine: (axis: "horizontal" | "vertical", position: number) => void;
+    onDeleteLine: (axis: "horizontal" | "vertical", index: number) => void;
 }) {
-    const rowCuts = [0, ...horizontalLines, 1];
-    const columnCuts = [0, ...verticalLines, 1];
+    const { t } = useTranslation();
+    const cells = gridCellRects(horizontalLines, verticalLines, imageSize ?? undefined);
+    const rulerTicks = Array.from({ length: 9 }, (_, index) => (index + 1) / 10);
     return (
         <div className="pointer-events-none absolute inset-0">
-            {rowCuts.slice(0, -1).map((top, row) =>
-                columnCuts.slice(0, -1).map((left, column) => (
-                    <button
-                        key={`cell-${row}-${column}`}
-                        type="button"
-                        aria-label={`${row + 1}-${column + 1}`}
-                        className="pointer-events-auto absolute cursor-pointer"
-                        style={{
-                            left: `${left * 100}%`,
-                            top: `${top * 100}%`,
-                            width: `${(columnCuts[column + 1] - left) * 100}%`,
-                            height: `${(rowCuts[row + 1] - top) * 100}%`,
-                            boxShadow: selectedCell?.row === row && selectedCell?.column === column ? "inset 0 0 0 3px #f59e0b" : undefined,
-                            background: selectedCell?.row === row && selectedCell?.column === column ? "rgba(245,158,11,.14)" : undefined,
+            {cells.map((cell) => (
+                <button
+                    key={`cell-${cell.row}-${cell.column}`}
+                    type="button"
+                    aria-label={`${cell.row + 1}-${cell.column + 1}`}
+                    className="pointer-events-auto absolute cursor-pointer"
+                    style={{
+                        left: `${cell.left * 100}%`,
+                        top: `${cell.top * 100}%`,
+                        width: `${cell.width * 100}%`,
+                        height: `${cell.height * 100}%`,
+                        boxShadow: selectedCell?.row === cell.row && selectedCell?.column === cell.column ? "inset 0 0 0 3px #f59e0b" : undefined,
+                        background: selectedCell?.row === cell.row && selectedCell?.column === cell.column ? "rgba(245,158,11,.14)" : undefined,
+                    }}
+                    onClick={() => onSelectCell({ row: cell.row, column: cell.column })}
+                >
+                    {manual ? (
+                        <span className="pointer-events-none absolute left-0.5 top-0.5 max-w-full truncate rounded bg-black/55 px-1 text-[10px] leading-4 tabular-nums text-white">
+                            {cell.row + 1}-{cell.column + 1}
+                            {cell.pixel ? ` · ${cell.pixel.width}×${cell.pixel.height}` : ""}
+                        </span>
+                    ) : null}
+                </button>
+            ))}
+            {manual ? (
+                <>
+                    {/* 顶部标尺：点击在该 x 位置加竖线；左侧标尺：点击在该 y 位置加横线。 */}
+                    <div
+                        role="button"
+                        aria-label={t("canvas.split.rulerAddVertical", { defaultValue: "点击标尺在该位置添加竖线" })}
+                        title={t("canvas.split.rulerAddVertical", { defaultValue: "点击标尺在该位置添加竖线" })}
+                        className="pointer-events-auto absolute inset-x-0 top-0 z-10 h-4 cursor-crosshair bg-black/35"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            const box = event.currentTarget.getBoundingClientRect();
+                            onAddLine("vertical", (event.clientX - box.left) / box.width);
                         }}
-                        onClick={() => onSelectCell({ row, column })}
-                    />
-                )),
-            )}
+                    >
+                        {rulerTicks.map((tick) => (
+                            <span key={tick} className="absolute top-0 h-1.5 w-px bg-white/70" style={{ left: `${tick * 100}%` }} />
+                        ))}
+                    </div>
+                    <div
+                        role="button"
+                        aria-label={t("canvas.split.rulerAddHorizontal", { defaultValue: "点击标尺在该位置添加横线" })}
+                        title={t("canvas.split.rulerAddHorizontal", { defaultValue: "点击标尺在该位置添加横线" })}
+                        className="pointer-events-auto absolute inset-y-0 left-0 z-10 w-4 cursor-crosshair bg-black/35"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            const box = event.currentTarget.getBoundingClientRect();
+                            onAddLine("horizontal", (event.clientY - box.top) / box.height);
+                        }}
+                    >
+                        {rulerTicks.map((tick) => (
+                            <span key={tick} className="absolute left-0 h-px w-1.5 bg-white/70" style={{ top: `${tick * 100}%` }} />
+                        ))}
+                    </div>
+                </>
+            ) : null}
             {verticalLines.map((line, index) => (
-                <div key={`column-${index}`} className="pointer-events-auto absolute inset-y-0 -ml-2 w-4 cursor-ew-resize" style={{ left: `${line * 100}%` }} onPointerDown={(event) => onPointerDown("vertical", index, event)}>
+                <div
+                    key={`column-${index}`}
+                    className="pointer-events-auto absolute inset-y-0 -ml-2 w-4 cursor-ew-resize"
+                    style={{ left: `${line * 100}%` }}
+                    onPointerDown={(event) => onPointerDown("vertical", index, event)}
+                    onDoubleClick={() => onDeleteLine("vertical", index)}
+                >
                     <div className={`absolute left-1/2 top-0 h-full border-l shadow-[0_0_0_1px_rgba(0,0,0,.35)] ${active?.axis === "vertical" && active.index === index ? "border-amber-300" : "border-white/90"}`} />
                 </div>
             ))}
             {horizontalLines.map((line, index) => (
-                <div key={`row-${index}`} className="pointer-events-auto absolute inset-x-0 -mt-2 h-4 cursor-ns-resize" style={{ top: `${line * 100}%` }} onPointerDown={(event) => onPointerDown("horizontal", index, event)}>
+                <div
+                    key={`row-${index}`}
+                    className="pointer-events-auto absolute inset-x-0 -mt-2 h-4 cursor-ns-resize"
+                    style={{ top: `${line * 100}%` }}
+                    onPointerDown={(event) => onPointerDown("horizontal", index, event)}
+                    onDoubleClick={() => onDeleteLine("horizontal", index)}
+                >
                     <div className={`absolute left-0 top-1/2 w-full border-t shadow-[0_0_0_1px_rgba(0,0,0,.35)] ${active?.axis === "horizontal" && active.index === index ? "border-amber-300" : "border-white/90"}`} />
                 </div>
             ))}
         </div>
     );
-}
-
-function buildGridLines(count: number) {
-    return Array.from({ length: Math.max(1, count) - 1 }, (_, index) => (index + 1) / count);
-}
-
-function findLineSpot(lines: number[]) {
-    const cuts = [0, ...lines, 1].sort((a, b) => a - b);
-    let spot = 0.5;
-    let max = 0;
-    for (let index = 0; index < cuts.length - 1; index += 1) {
-        const gap = cuts[index + 1] - cuts[index];
-        if (gap > max) {
-            max = gap;
-            spot = cuts[index] + gap / 2;
-        }
-    }
-    return spot;
-}
-
-function clampLine(value: number, min: number, max: number) {
-    return Math.min(max - 0.01, Math.max(min + 0.01, value));
 }
 
 function clampGrid(value: string | number) {

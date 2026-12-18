@@ -250,7 +250,7 @@ async function buildOpenAIVideoContent(references: ReferenceImage[], options: Vi
 /**
  * 组装 OpenAI 格式视频创建请求体。平台渠道 + 已核实契约的模型（PixVerse 11，见
  * video-model-contract）按契约组装：契约拒绝的字段（顶层 prompt/size/ratio/seed 等）不发，
- * 输入组合不满足契约时发送前抛错（未提交、未计费）；其余模型（含 Kling 未登记契约）走通用组装。
+ * 输入组合不满足契约时发送前抛错（未提交、未计费）；其余模型（含 Kling：规格已登记、组装字段契约未给）走通用组装，时长按登记规格钳制。
  */
 async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<Record<string, unknown>> {
     const sentModel = modelOptionName(model);
@@ -293,7 +293,10 @@ async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: str
         model: sentModel,
         prompt,
         resolution: resolveVideoResolutionForCreate(config, model),
-        duration: Number(normalizeVideoSeconds(config.videoSeconds)) || 6,
+        // 登记规格模型（Kling）时长按登记范围钳制（preview 至 45 秒、flash 至 20 秒），不走通用 4–30。
+        duration: capability
+            ? Math.max(capability.minDuration, Math.min(capability.maxDuration, Math.floor(Number(config.videoSeconds)) || 6))
+            : Number(normalizeVideoSeconds(config.videoSeconds)) || 6,
     };
     const size = normalizeVideoSize(config.size, config.vquality);
     if (size) body.size = size;
@@ -587,6 +590,7 @@ function normalizeVideoSize(value: string, resolution?: string) {
 function normalizeVideoResolution(value: string) {
     if (value === "low") return "480p";
     if (value === "auto" || value === "high" || value === "medium") return "720p";
+    if (/^[24]k$/i.test(value.trim())) return value.trim().toUpperCase();
     const resolution = value.replace(/p$/i, "") || "720";
     return `${resolution}p`;
 }

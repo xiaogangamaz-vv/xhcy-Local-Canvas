@@ -13,6 +13,7 @@ import {
     type AsrSegment,
     type SubtitleCueLike,
 } from "@/lib/canvas/audio-unlock";
+import { useTextAssistCall } from "@/hooks/use-text-assist-call";
 import { buildRoughCutPlan } from "@/lib/canvas/rough-cut";
 import { buildSrtText } from "@/lib/canvas/subtitle-export";
 import { cloneVoice, designVoice, transcribeAudio, type VoiceCreationResult } from "@/services/api/audio-unlock";
@@ -32,7 +33,11 @@ type Props = {
     initialFileName?: string;
     /** 音色库（有则克隆/设计成功落库；无则只展示 voice_id 供复制）。 */
     library?: VoiceLibraryApi;
-    /** 文本模型通道（语义切分二次处理）；未注入时语义切分按钮禁用明示。 */
+    /**
+     * 文本模型通道（语义切分二次处理）：宿主显式注入优先；未注入时弹窗按
+     * useTextAssistCall 统一口径自注入（resolveTextAssistModel 解析渠道就绪的
+     * 文本模型），无可用模型时明示 + 设置入口，不再永远禁用。
+     */
     callTextModel?: (prompt: string) => Promise<string>;
 };
 
@@ -48,6 +53,8 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
     const { message } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const config = useConfigStore((state) => state.config);
+    const textAssist = useTextAssistCall();
+    const effectiveCallTextModel = callTextModel ?? textAssist.callTextModel;
     const [tab, setTab] = useState<AudioUnlockTab>(initialTab);
     const [billingConfirmed, setBillingConfirmed] = useState(false);
     const [busy, setBusy] = useState<string | null>(null);
@@ -155,9 +162,10 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
 
     const semanticSplit = () =>
         run("semantic", async () => {
-            if (!callTextModel) throw new Error(t("canvas.audioUnlock.semanticNoModel", { defaultValue: "语义切分需要文本模型通道，当前宿主未注入，未发送。" }));
+            if (!effectiveCallTextModel) throw new Error(t("canvas.audioUnlock.semanticNoTextModel", { defaultValue: "没有可用的文本模型：先在渠道设置里配好带 API Key 的文本模型，再做语义切分。未发送。" }));
+            if (!billingConfirmed) throw new Error(t("canvas.audioUnlock.semanticBillingRequired", { defaultValue: "语义切分会调用文本模型（产生文本调用费用），先勾选计费确认再提交。未发送。" }));
             if (!cues.length) throw new Error(t("canvas.audioUnlock.semanticNoCues", { defaultValue: "还没有带时间戳的字幕条目，先完成 ASR 转写再做语义切分。" }));
-            const answer = await callTextModel(buildSemanticSplitPrompt(cues));
+            const answer = await effectiveCallTextModel(buildSemanticSplitPrompt(cues));
             setCues(parseSemanticSplitResponse(answer, cues));
             message.success(t("canvas.audioUnlock.semanticDone", { defaultValue: "语义切分完成：时间轴沿用 ASR 原始时间戳，仅按语义重新分组。" }));
         });
@@ -319,7 +327,18 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
                                         <Button type="primary" loading={busy === "asr"} disabled={!billingConfirmed || Boolean(busy)} onClick={() => void submitAsr()}>
                                             {t("canvas.audioUnlock.asrSubmit", { defaultValue: "提交转写" })}
                                         </Button>
-                                        <Button loading={busy === "semantic"} disabled={!callTextModel || !cues.length || Boolean(busy)} title={callTextModel ? undefined : t("canvas.audioUnlock.semanticNoModel", { defaultValue: "语义切分需要文本模型通道，当前宿主未注入，未发送。" })} onClick={() => void semanticSplit()}>
+                                        <Button
+                                            loading={busy === "semantic"}
+                                            disabled={!effectiveCallTextModel || !billingConfirmed || !cues.length || Boolean(busy)}
+                                            title={
+                                                !effectiveCallTextModel
+                                                    ? t("canvas.audioUnlock.semanticNoTextModel", { defaultValue: "没有可用的文本模型：先在渠道设置里配好带 API Key 的文本模型，再做语义切分。未发送。" })
+                                                    : !billingConfirmed
+                                                      ? t("canvas.audioUnlock.semanticBillingRequired", { defaultValue: "语义切分会调用文本模型（产生文本调用费用），先勾选计费确认再提交。未发送。" })
+                                                      : undefined
+                                            }
+                                            onClick={() => void semanticSplit()}
+                                        >
                                             {t("canvas.audioUnlock.semanticSplit", { defaultValue: "语义切分（文本模型）" })}
                                         </Button>
                                         <Button disabled={!cues.length} onClick={downloadSrt}>
@@ -329,6 +348,20 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
                                             {t("canvas.roughCutB.downloadAsrJson")}
                                         </Button>
                                     </div>
+                                    {effectiveCallTextModel ? (
+                                        note(
+                                            callTextModel
+                                                ? t("canvas.audioUnlock.semanticModelReady", { defaultValue: "语义切分将调用文本模型（产生文本调用费用，须先勾选计费确认）。" })
+                                                : t("canvas.audioUnlock.semanticModelReadyNamed", { model: textAssist.modelLabel, defaultValue: "语义切分将调用文本模型 {{model}}（产生文本调用费用，须先勾选计费确认）。" }),
+                                        )
+                                    ) : (
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {note(t("canvas.audioUnlock.semanticNoTextModel", { defaultValue: "没有可用的文本模型：先在渠道设置里配好带 API Key 的文本模型，再做语义切分。未发送。" }))}
+                                            <Button size="small" onClick={textAssist.openSettings}>
+                                                {t("canvas.audioUnlock.openModelSettings", { defaultValue: "去设置文本模型" })}
+                                            </Button>
+                                        </div>
+                                    )}
                                     {asrNoTimestamps && asrText ? note(t("canvas.audioUnlock.asrNoTimestamps", { defaultValue: "本次转写未返回时间戳：只有纯文本，不能生成 SRT（不编造时间轴）。" })) : null}
                                     {asrText ? <Input.TextArea value={asrText} rows={4} readOnly /> : null}
                                     {cues.length ? (

@@ -9,11 +9,29 @@ import { useAgentStore } from "@/stores/use-agent-store";
 import type { ModelChannel } from "@/stores/use-config-store";
 
 // Channel model selector: fetch upstream models or add them manually, then include checked models in the channel list.
-export function ModelSelectModal({ open, channel, selectedNames, onConfirm, onClose }: { open: boolean; channel: ModelChannel | null; selectedNames: string[]; onConfirm: (names: string[]) => void; onClose: () => void }) {
+// onConfirm 回传本次拉取名单（null=没拉取）与手动名单，渠道编辑器据此对账：
+// 已配置但拉取未返回的标「渠道未返回/不可用」保留，手动的转自定义模型。
+export function ModelSelectModal({
+    open,
+    channel,
+    selectedNames,
+    missingNames = [],
+    onConfirm,
+    onClose,
+}: {
+    open: boolean;
+    channel: ModelChannel | null;
+    selectedNames: string[];
+    missingNames?: string[];
+    onConfirm: (names: string[], fetchedNames: string[] | null, manualNames: string[]) => void;
+    onClose: () => void;
+}) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const [existing, setExisting] = useState<string[]>([]);
     const [fetched, setFetched] = useState<string[]>([]);
+    const [fetchedOnce, setFetchedOnce] = useState(false);
+    const [manualNames, setManualNames] = useState<string[]>([]);
     const [selected, setSelected] = useState<Set<string>>(new Set());
     const [activeTab, setActiveTab] = useState("new");
     const [search, setSearch] = useState("");
@@ -24,11 +42,16 @@ export function ModelSelectModal({ open, channel, selectedNames, onConfirm, onCl
         if (!open) return;
         setExisting(selectedNames);
         setFetched([]);
+        setFetchedOnce(false);
+        setManualNames([]);
         setSelected(new Set(selectedNames));
         setActiveTab(selectedNames.length ? "existing" : "new");
         setSearch("");
         setManual("");
     }, [open, selectedNames]);
+
+    // 本次拉取未返回的已配置模型（手动转自定义的不算缺失）；未拉取时沿用打开时的缺失标注。
+    const missingAfterFetch = fetchedOnce ? existing.filter((name) => !fetched.includes(name) && !manualNames.includes(name)) : missingNames;
 
     const currentList = activeTab === "new" ? fetched : existing;
     const visibleList = useMemo(() => {
@@ -56,6 +79,7 @@ export function ModelSelectModal({ open, channel, selectedNames, onConfirm, onCl
         const name = manual.trim();
         if (!name) return;
         if (!fetched.includes(name) && !existing.includes(name)) setFetched((current) => [name, ...current]);
+        setManualNames((current) => (current.includes(name) ? current : [...current, name]));
         setSelected((current) => new Set(current).add(name));
         setManual("");
         setActiveTab("new");
@@ -81,6 +105,7 @@ export function ModelSelectModal({ open, channel, selectedNames, onConfirm, onCl
                 models = await fetchAgentModelList(endpoint, agentToken, channel.baseUrl, channel.apiKey);
             }
             setFetched(models);
+            setFetchedOnce(true);
             setActiveTab("new");
             message.success(t("config.modelSelect.fetched", { count: models.length }));
         } catch (error) {
@@ -92,7 +117,7 @@ export function ModelSelectModal({ open, channel, selectedNames, onConfirm, onCl
 
     const confirm = () => {
         const ordered = [...existing, ...fetched].filter((name, index, list) => list.indexOf(name) === index).filter((name) => selected.has(name));
-        onConfirm(ordered);
+        onConfirm(ordered, fetchedOnce ? fetched : null, manualNames);
         onClose();
     };
 
@@ -126,6 +151,15 @@ export function ModelSelectModal({ open, channel, selectedNames, onConfirm, onCl
                 </Button>
             </div>
             <div className="mt-2 text-xs text-stone-500">{t("config.modelSelect.description")}</div>
+            {missingAfterFetch.length ? (
+                <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                    {t("config.customModels.missingNotice", {
+                        count: missingAfterFetch.length,
+                        names: missingAfterFetch.join("、"),
+                        defaultValue: "{{count}} 个已配置模型渠道未返回（{{names}}）：保留勾选将标「渠道未返回/不可用」留在列表里，不会静默消失；取消勾选则移除，手动输入同名可转为自定义模型继续用。",
+                    })}
+                </div>
+            ) : null}
 
             <Tabs
                 className="mt-3"
@@ -155,6 +189,8 @@ export function ModelSelectModal({ open, channel, selectedNames, onConfirm, onCl
                         <Checkbox key={name} checked={selected.has(name)} onChange={(event) => toggle(name, event.target.checked)}>
                             <span className="truncate" title={name}>
                                 {name}
+                                {missingAfterFetch.includes(name) ? <span className="ml-2 text-xs text-amber-600 dark:text-amber-400">{t("config.customModels.missingTag", { defaultValue: "渠道未返回/不可用" })}</span> : null}
+                                {manualNames.includes(name) ? <span className="ml-2 text-xs text-stone-500">{t("config.customModels.customTag", { defaultValue: "自定义" })}</span> : null}
                             </span>
                         </Checkbox>
                     ))}

@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { CHAIN_KINDS, findExistingChain, planContinueVideoChain, planFinalFilmChain, planMockupChain, resolveContinueStartSec, runChainSteps, type ChainProgressEvent, type ChainStepPlan } from "./orchestration-chains";
+import { CHAIN_KINDS, findExistingChain, mockupReferenceCandidates, planContinueVideoChain, planFinalFilmChain, planMockupChain, resolveContinueStartSec, resolveMockupSelection, runChainSteps, type ChainProgressEvent, type ChainStepPlan } from "./orchestration-chains";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 const video = (id = "v1"): CanvasNodeData => ({ id, type: CanvasNodeType.Video, title: "样片", position: { x: 0, y: 0 }, width: 420, height: 300, metadata: { content: "blob:v", storageKey: "k1" } });
@@ -43,6 +43,26 @@ describe("编排链计划", () => {
         const add = plan.ops.find((op) => op.type === "add_node");
         expect(add?.type === "add_node" && add.metadata?.chainKind).toBe("mockup");
         expect(add?.type === "add_node" && add.metadata?.generationType).toBe("edit");
+    });
+
+    test("Mockup 双参考选择：候选只含带内容图片节点，同图双选/缺设计图带原文拒绝", () => {
+        const empty: CanvasNodeData = { id: "empty", type: CanvasNodeType.Image, title: "空图", position: { x: 0, y: 0 }, width: 100, height: 100, metadata: {} };
+        const nodes = [image("design"), image("scene"), video("v"), empty];
+        expect(mockupReferenceCandidates(nodes).map((node) => node.id)).toEqual(["design", "scene"]);
+
+        const both = resolveMockupSelection(nodes, "design", "scene");
+        expect(both.ok && both.design.id).toBe("design");
+        expect(both.ok && both.scene?.id).toBe("scene");
+        const single = resolveMockupSelection(nodes, "design");
+        expect(single.ok && single.scene).toBeUndefined();
+
+        const same = resolveMockupSelection(nodes, "design", "design");
+        expect(same.ok).toBe(false);
+        if (!same.ok) expect(same.error).toContain("不能是同一张图");
+        const gone = resolveMockupSelection(nodes, "missing-node", "scene");
+        expect(gone.ok).toBe(false);
+        const sceneGone = resolveMockupSelection(nodes, "design", "empty");
+        expect(sceneGone.ok).toBe(false);
     });
 
     test("生成正片：样片作视频参考、reference 模式、边界明示非逐帧复刻", () => {

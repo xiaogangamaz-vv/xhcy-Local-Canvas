@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { modelAvailability, modelOptionLabel, modelOptionName, modelOptionsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 
 type ModelPickerProps = {
     config: AiConfig;
@@ -22,9 +22,17 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     const { t } = useTranslation();
     const pickerId = useId();
     const [open, setOpen] = useState(false);
-    const options = useMemo(() => Array.from(new Set([...(config.channelMode === "local" && !capability ? [value] : []), ...selectableModelsByCapability(config, capability)].filter((model): model is string => Boolean(model)))), [capability, config, value]);
+    // 选项全集含渠道未返回的缺失模型（标注+禁用，不静默消失）；无能力过滤时当前值也保留可见。
+    const options = useMemo(() => {
+        const listed = modelOptionsByCapability(config, capability);
+        const seen = new Set(listed.map((option) => option.value));
+        const extra = config.channelMode === "local" && !capability && value && !seen.has(value) ? [{ value, custom: false, missing: modelAvailability(config, value) === "missing" }] : [];
+        return [...extra, ...listed];
+    }, [capability, config, value]);
     const current = value || "";
     const pickerPlaceholder = placeholder || t("settingsPanels.model.select");
+    const currentMissing = Boolean(current) && modelAvailability(config, current) === "missing";
+    const currentLabel = current ? `${modelOptionLabel(config, current)}${currentMissing ? ` · ${t("config.customModels.missingTag", { defaultValue: "渠道未返回/不可用" })}` : ""}` : pickerPlaceholder;
 
     useEffect(() => {
         const closeOtherPicker = (event: Event) => {
@@ -54,10 +62,10 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 )}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
-                title={current ? modelOptionLabel(config, current) : pickerPlaceholder}
+                title={currentLabel}
             >
                 <ModelIcon model={current} />
-                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{current ? modelOptionLabel(config, current) : pickerPlaceholder}</span>
+                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{currentLabel}</span>
             </SelectTrigger>
             <SelectContent
                 data-canvas-no-zoom
@@ -70,9 +78,9 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 {options.length ? (
-                    options.map((model) => (
-                        <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)}>
-                            <ModelLabel config={config} model={model} />
+                    options.map((option) => (
+                        <SelectItem key={option.value} value={option.value} disabled={option.missing} textValue={modelOptionLabel(config, option.value)}>
+                            <ModelLabel config={config} model={option.value} custom={option.custom} missing={option.missing} />
                         </SelectItem>
                     ))
                 ) : (
@@ -80,6 +88,9 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                         {emptyModelLabel(config, capability)}
                     </SelectItem>
                 )}
+                {options.some((option) => option.missing) ? (
+                    <div className="px-2 py-1.5 text-xs opacity-70">{t("config.customModels.missingHint", { defaultValue: "标「渠道未返回/不可用」的模型是已配置但最近一次渠道拉取未返回：重新拉取、改选其他模型，或在渠道设置里把它转为自定义模型。" })}</div>
+                ) : null}
             </SelectContent>
         </Select>
     );
@@ -91,11 +102,14 @@ function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
     return config.models.length ? i18n.t("settingsPanels.model.noMatch", { capability: label }) : i18n.t("settingsPanels.model.addFirst");
 }
 
-function ModelLabel({ config, model }: { config: AiConfig; model: string }) {
+function ModelLabel({ config, model, custom, missing }: { config: AiConfig; model: string; custom?: boolean; missing?: boolean }) {
+    const { t } = useTranslation();
     return (
         <span className="flex min-w-0 items-center gap-2">
             <ModelIcon model={model} />
             <span className="truncate">{modelOptionLabel(config, model)}</span>
+            {missing ? <span className="shrink-0 text-xs opacity-70">{t("config.customModels.missingTag", { defaultValue: "渠道未返回/不可用" })}</span> : null}
+            {custom && !missing ? <span className="shrink-0 text-xs opacity-70">{t("config.customModels.customTag", { defaultValue: "自定义" })}</span> : null}
         </span>
     );
 }

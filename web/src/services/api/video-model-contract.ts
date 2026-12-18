@@ -7,10 +7,12 @@
  *   与下表逐项对齐；catalog_only 只表示平台 Studio 无卡片，规格公开给 API/节点使用。
  * - lookup 接口实测 200：GET /v1/video/pixverse/tts-speakers（33 个说话人）、
  *   GET /v1/video/pixverse/restyle-list（8 个预设风格）。
- * - Kling 三模型（kling-4.5-preview / kling-video-4.0 / kling-video-4.0-flash）只在令牌目录可发现，
- *   /api/video/models 与 /api/public-models 均无规格登记：下表只登记导演技能 model-guide 的官方口径
- *   作参数面提示（3–45 秒、画幅、480p/1080p、首尾帧、音频生成），contractVerified=false，
- *   请求仍走通用组装，不凭技能文案发明字段名。
+ * - Kling 三模型（kling-4.5-preview / kling-video-4.0 / kling-video-4.0-flash）规格已在
+ *   /api/video/models 登记（2026-12-18 集成泳道按登记口径更新）：preview 3–45 秒、480P/1080P、
+ *   text/first_last_frame、参考图≤2；4.0 3–30 秒、720P/1080P/4K、含 reference、参考图≤10；
+ *   flash 3–20 秒、720P、text/reference（参考图上限登记未给，暂沿用 2）。参数面按登记规格出
+ *   时长/分辨率档，音频/水印开关仍无契约字段不下发；组装字段契约未随规格给出，contractVerified
+ *   保持 false、请求仍走通用组装，真调用验收未做，不凭登记文案发明字段名。
  *
  * 纪律：契约明确的才接线；契约拒绝的字段（prompt/ratio/size/seed 等）一律不发；
  * 输入组合不满足契约时发送前抛错（带模型名与缺什么），不发出去撞 400、不静默丢弃用户输入
@@ -23,7 +25,7 @@ export type VideoModelFamily = "pixverse" | "kling";
 export type VideoModelCapability = {
     id: string;
     family: VideoModelFamily;
-    /** 契约是否已由公开规格接口登记核实（Kling 为 false，仅 ID 可发现 + 技能口径提示）。 */
+    /** 组装契约是否已核实并按契约组装（Kling 规格已登记、参数面按登记规格，但组装字段契约未给，为 false 走通用组装）。 */
     contractVerified: boolean;
     /** 画布入口是否已接线（false = 明示门控，发送前拦截说明缺什么）。 */
     entryWired: boolean;
@@ -183,14 +185,19 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     },
 };
 
-const KLING_HINT = "Kling 模型在平台目录可发现，但公开规格接口未登记契约：下方时长/画幅按官方口径提示（3–45 秒、21:9/16:9/4:3/1:1/3:4/9:16、480p 样片/1080p 正片、首帧或首尾帧），请求走通用组装；音频/水印开关无契约字段，不下发。真调用验收前不承诺参数全对齐。";
-for (const id of ["kling-4.5-preview", "kling-video-4.0", "kling-video-4.0-flash"]) {
+const KLING_HINT = "Kling 三模型规格已在平台公开规格接口登记，参数面按登记规格：kling-4.5-preview 3–45 秒、480P/1080P、文生/首尾帧、参考图≤2；kling-video-4.0 3–30 秒、720P/1080P/4K、含参考图模式、参考图≤10；kling-video-4.0-flash 3–20 秒、720P、文生/参考图。音频/水印开关仍无契约字段，不下发；请求走通用组装，真调用验收未做，不承诺参数全对齐。";
+const KLING_SPECS: Record<string, { resolutions: string[]; maxDuration: number; imageMax: number }> = {
+    "kling-4.5-preview": { resolutions: ["480P", "1080P"], maxDuration: 45, imageMax: 2 },
+    "kling-video-4.0": { resolutions: ["720P", "1080P", "4K"], maxDuration: 30, imageMax: 10 },
+    "kling-video-4.0-flash": { resolutions: ["720P"], maxDuration: 20, imageMax: 2 },
+};
+for (const [id, spec] of Object.entries(KLING_SPECS)) {
     VIDEO_MODEL_CAPABILITIES[id] = {
         id, family: "kling", contractVerified: false, entryWired: true,
-        resolutions: [], minDuration: 3, maxDuration: 45,
+        resolutions: spec.resolutions, minDuration: 3, maxDuration: spec.maxDuration,
         ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
         promptMax: 0, prompt: "required",
-        imageInput: { min: 0, max: 2 }, videoInput: { min: 0, max: 0 }, audioInput: { min: 0, max: 0 },
+        imageInput: { min: 0, max: spec.imageMax }, videoInput: { min: 0, max: 0 }, audioInput: { min: 0, max: 0 },
         sourceVideoMaxMb: 0, sourceVideoMaxLongEdgePx: 0,
         seed: false, generateAudio: false, watermark: false,
         modelVersions: [],
@@ -331,7 +338,7 @@ function checkPromptLength(capability: VideoModelCapability, prompt: string): Vi
 
 /**
  * 按契约组装平台视频创建请求体。只对 contractVerified 的 PixVerse 模型调用；
- * Kling（未登记）与未登记模型由服务层走通用组装，不进这里。
+ * Kling（规格已登记、组装字段契约未给）与未登记模型由服务层走通用组装，不进这里。
  */
 export function buildContractVideoBody(input: VideoContractInput): VideoContractResult {
     const capability = videoModelCapability(input.model);

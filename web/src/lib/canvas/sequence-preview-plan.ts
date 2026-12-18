@@ -28,9 +28,14 @@
  */
 
 import type { FilmSequence, SequenceShotClip, SequenceSubtitleCue, SequenceTextClip, SequenceTransitionKind } from "./sequence-model";
+import { isTransitionApproximate, SEQUENCE_TRANSITION_SEC, transitionVisualAt, transitionWindow, type SequenceTransitionVisual } from "./sequence-transition";
 
-/** 转场默认时长（秒）：窗口以段边界为中心，再钳制到相邻较短段的一半。 */
-export const SEQUENCE_PREVIEW_TRANSITION_SEC = 0.5;
+/** 转场默认时长（秒）：与 MP4/导出共用 sequence-transition 唯一口径，此处仅保留旧名。 */
+export const SEQUENCE_PREVIEW_TRANSITION_SEC = SEQUENCE_TRANSITION_SEC;
+
+export type { SequenceTransitionVisual };
+/** 转场视觉参数旧名：实现已收敛到 sequence-transition.transitionVisualAt。 */
+export const previewTransitionVisual = transitionVisualAt;
 
 export type SequencePreviewPlaceholderReason = "product-missing" | "no-product" | "no-media";
 
@@ -221,15 +226,11 @@ export function compileSequencePreviewPlan(film: FilmSequence): SequencePreviewP
         const to = segments[index + 1];
         if (from.shotKey === to.shotKey) continue;
         const kind = shotByKey.get(from.shotKey)?.transitionAfter || "dissolve";
-        const durationSec = kind === "cut" ? 0 : round3(Math.min(SEQUENCE_PREVIEW_TRANSITION_SEC, from.durationSec / 2, to.durationSec / 2));
-        const boundarySec = from.endSec;
+        // 窗口/时长走 sequence-transition 唯一口径，与 MP4 合成及各格式导出对账。
+        const window = transitionWindow(kind, from.endSec, from.durationSec, to.durationSec);
         const transition: SequencePreviewTransition = {
-            kind,
-            durationSec,
-            approximate: kind !== "cut" && durationSec > 0,
-            startSec: round3(boundarySec - durationSec / 2),
-            boundarySec,
-            endSec: round3(boundarySec + durationSec / 2),
+            ...window,
+            approximate: isTransitionApproximate(kind) && window.durationSec > 0,
             fromSegmentId: from.id,
             toSegmentId: to.id,
         };
@@ -338,38 +339,3 @@ export function previewTextClipsAt(plan: SequencePreviewPlan, timeSec: number): 
     return plan.textClips.filter((clip) => timeSec >= clip.previewStartSec && timeSec < clip.previewEndSec);
 }
 
-export type SequenceTransitionVisual = {
-    /** 缓动后的进度 0..1（smoothstep，起止柔和）。 */
-    eased: number;
-    /** from 层不透明度。 */
-    fromOpacity: number;
-    /** to 层不透明度。 */
-    toOpacity: number;
-    /** fade-black/white 过渡层不透明度（其余为 0）。 */
-    overlayOpacity: number;
-    /** pixel-dissolve 的 CSS filter（其余 undefined）。 */
-    filter?: string;
-};
-
-/**
- * 转场视觉参数（纯函数，播放器与单测共用一份口径）：
- * - dissolve：smoothstep 缓动交叉淡化（此前线性，起止生硬）；
- * - fade-black/white：过渡层三角波，边界处全覆盖换段；
- * - pixel-dissolve：4 级阶梯透明度 + 中段最强 blur 的 CSS 近似（标注 approximate）；
- * - cut：直接切换。
- * progress 钳制 0..1。
- */
-export function previewTransitionVisual(kind: SequenceTransitionKind, progress: number): SequenceTransitionVisual {
-    const p = clamp(Number.isFinite(progress) ? progress : 0, 0, 1);
-    const eased = round3(p * p * (3 - 2 * p));
-    if (kind === "cut") return { eased: p >= 0.5 ? 1 : 0, fromOpacity: p >= 0.5 ? 0 : 1, toOpacity: p >= 0.5 ? 1 : 0, overlayOpacity: 0 };
-    if (kind === "fade-black" || kind === "fade-white") {
-        return { eased, fromOpacity: p < 0.5 ? 1 : 0, toOpacity: p < 0.5 ? 0 : 1, overlayOpacity: round3(p < 0.5 ? eased * 2 : (1 - eased) * 2) };
-    }
-    if (kind === "pixel-dissolve") {
-        const stepped = Math.round(eased * 4) / 4;
-        const blurPx = round3((1 - Math.abs(p - 0.5) * 2) * 6);
-        return { eased, fromOpacity: round3(1 - stepped), toOpacity: stepped, overlayOpacity: 0, filter: `blur(${blurPx}px) contrast(1.15)` };
-    }
-    return { eased, fromOpacity: round3(1 - eased), toOpacity: eased, overlayOpacity: 0 };
-}

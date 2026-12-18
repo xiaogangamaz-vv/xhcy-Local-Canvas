@@ -28,6 +28,7 @@ import {
     type SequenceTransitionKind,
 } from "@/lib/canvas/sequence-model";
 import { clampPxPerSec, evaluateSplit, SequenceClipEditor, TIMELINE_PX_PER_SEC_DEFAULT, TIMELINE_PX_PER_SEC_MAX, TIMELINE_PX_PER_SEC_MIN } from "./sequence-clip-editor";
+import { isTransitionApproximate, transitionDurationSec, transitionPreviewProgress, transitionVisualAt } from "@/lib/canvas/sequence-transition";
 import { SequenceAiPanel } from "./sequence-ai-panel";
 import { SequencePreviewPlayer } from "./sequence-preview-player";
 import { SequenceTextEditor } from "./sequence-text-editor";
@@ -239,7 +240,6 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
 
     return (
         <div className="absolute inset-x-0 bottom-0 z-[55] flex flex-col" style={{ height: panelHeight, background: theme.toolbar.panel, borderTop: `1px solid ${theme.toolbar.border}` }} {...stop}>
-            <style>{`@keyframes xhcy-transition-dissolve { 0%, 18% { opacity: 0; } 50%, 82% { opacity: 1; } 100% { opacity: 0; } } @keyframes xhcy-transition-fade { 0%, 18% { opacity: 0; } 42%, 58% { opacity: 1; } 82%, 100% { opacity: 0; } } @keyframes xhcy-transition-pixel { 0%, 18% { opacity: 0; filter: blur(0); } 50% { opacity: .85; filter: blur(3px) contrast(1.6); } 82%, 100% { opacity: 1; filter: blur(0); } }`}</style>
             <div className="flex items-center justify-between px-3 py-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium" style={{ color: theme.node.text }}>
                     <ListVideo className="size-3.5 shrink-0" />
@@ -343,7 +343,7 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                     ) : section === "text" ? (
                         <SequenceTextEditor clips={edits?.textClips ?? []} totalDurationSec={film.totalDurationSec} onChange={(clips) => onEditsChange(withSequenceTextClips(edits, clips))} />
                     ) : (
-                        <SequenceAiPanel film={film} edits={edits} onEditsChange={onEditsChange} callTextModel={callTextModel} />
+                        <SequenceAiPanel film={film} nodes={nodes} edits={edits} onEditsChange={onEditsChange} callTextModel={callTextModel} />
                     )}
                 </div>
             ) : null}
@@ -774,35 +774,54 @@ function TrackHead({
     );
 }
 
-/** 转场贴预览：前后镜缩略图叠放，dissolve 循环交叉淡入，cut 硬切闪现——只预览不渲染成片。 */
+/**
+ * 转场贴预览：前后镜双层叠放，rAF 按真实转场时长（transitionDurationSec，
+ * 与预览播放器/MP4/导出同一口径）推进进度，opacity/filter/过渡层由
+ * transitionVisualAt 驱动；定格-转场-定格循环。替代此前固定 2.4 秒 CSS
+ * keyframe 循环（时长/曲线与真实转场无关）。非 cut 为近似（邻段定格帧），
+ * 角标显示真实时长，title 明示近似。
+ */
 function TransitionPreview({ from, to, kind }: { from: SequenceShotClip; to: SequenceShotClip; kind: SequenceTransitionKind }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
-    const urlOf = (shot: SequenceShotClip) => (shot.thumbnail?.kind === "image" ? previewUrlFor(shot.thumbnail.storageKey) || shot.thumbnail.contentUrl : undefined);
-    const fromUrl = urlOf(from);
-    const toUrl = urlOf(to);
+    const durationSec = transitionDurationSec(kind, from.durationSec, to.durationSec);
+    const [progress, setProgress] = useState(0);
+    useEffect(() => {
+        let raf = 0;
+        const startedAt = performance.now();
+        const tick = (now: number) => {
+            setProgress(transitionPreviewProgress((now - startedAt) / 1000, durationSec));
+            raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(raf);
+    }, [durationSec, kind, from.key, to.key]);
+    const visual = transitionVisualAt(kind, progress);
+    const layerOf = (shot: SequenceShotClip) =>
+        shot.thumbnail?.kind === "image"
+            ? { kind: "image" as const, url: previewUrlFor(shot.thumbnail.storageKey) || shot.thumbnail.contentUrl }
+            : shot.thumbnail?.kind === "video"
+              ? { kind: "video" as const, url: shot.thumbnail.contentUrl }
+              : undefined;
+    const renderLayer = (shot: SequenceShotClip, opacity: number, filter?: string) => {
+        const layer = layerOf(shot);
+        if (!layer?.url) return <Clapperboard className="absolute inset-0 m-auto size-4" style={{ color: theme.node.faint, opacity }} />;
+        return layer.kind === "video" ? (
+            <video src={layer.url} className="absolute inset-0 size-full object-cover" style={{ opacity, filter }} muted playsInline preload="metadata" />
+        ) : (
+            <img src={layer.url} alt="" className="absolute inset-0 size-full object-cover" style={{ opacity, filter }} draggable={false} />
+        );
+    };
+    const title = isTransitionApproximate(kind)
+        ? `${t("storyboard.timeline.transitionPreview")} · ${durationSec}s · ${t("timeline4c.transitionApproxKind", { kind, defaultValue: "转场预览近似（{{kind}}，邻段为定格帧）" })}`
+        : `${t("storyboard.timeline.transitionPreview")} · ${durationSec}s`;
     return (
-        <span className="relative block h-9 w-16 shrink-0 overflow-hidden rounded-md border" style={{ borderColor: theme.toolbar.border, background: theme.node.fill }} title={t("storyboard.timeline.transitionPreview")} aria-label={t("storyboard.timeline.transitionPreview")}>
-            {fromUrl ? <img src={fromUrl} alt="" className="absolute inset-0 size-full object-cover" draggable={false} /> : <Clapperboard className="absolute inset-0 m-auto size-4" style={{ color: theme.node.faint }} />}
-            {toUrl ? (
-                <img
-                    src={toUrl}
-                    alt=""
-                    className="absolute inset-0 size-full object-cover"
-                    draggable={false}
-                    style={
-                        kind === "dissolve"
-                            ? { animation: "xhcy-transition-dissolve 2.4s ease-in-out infinite" }
-                            : kind === "pixel-dissolve"
-                              ? { animation: "xhcy-transition-pixel 2.4s ease-in-out infinite" }
-                              : { animation: "xhcy-transition-dissolve 2.4s steps(1, end) infinite" }
-                    }
-                />
-            ) : null}
-            {kind === "fade-black" || kind === "fade-white" ? (
-                <span className="pointer-events-none absolute inset-0" style={{ background: kind === "fade-black" ? "#000" : "#fff", animation: "xhcy-transition-fade 2.4s ease-in-out infinite" }} />
-            ) : null}
+        <span className="relative block h-9 w-16 shrink-0 overflow-hidden rounded-md border" style={{ borderColor: theme.toolbar.border, background: theme.node.fill }} title={title} aria-label={title}>
+            {renderLayer(from, visual.fromOpacity, visual.filter)}
+            {renderLayer(to, visual.toOpacity, visual.filter)}
+            {visual.overlayColor ? <span className="pointer-events-none absolute inset-0" style={{ background: visual.overlayColor, opacity: visual.overlayOpacity }} /> : null}
+            <span className="absolute bottom-0 right-0 rounded-tl bg-black/55 px-1 text-[9px] leading-3 tabular-nums text-white">{durationSec}s</span>
         </span>
     );
 }

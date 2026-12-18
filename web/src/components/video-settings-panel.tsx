@@ -58,23 +58,25 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const { t } = useTranslation();
     const capability = videoModelCapability(modelOptionName(config.model || ""));
     const contractModel = capability?.contractVerified ? capability : undefined;
+    // 规格已登记但组装走通用的模型（Kling）：分辨率/画幅参数面按登记规格，模式选择与组装保持通用。
+    const specModel = contractModel ?? (capability && capability.resolutions.length ? capability : undefined);
     const secondsMin = capability ? capability.minDuration : VIDEO_SECONDS_MIN;
     const secondsMax = capability ? capability.maxDuration : VIDEO_SECONDS_MAX;
     const rawSeconds = Math.floor(Number(config.videoSeconds)) || 6;
     const seconds = capability ? Math.max(secondsMin, Math.min(secondsMax, rawSeconds)) : Number(clampVideoSeconds(config.videoSeconds || "6"));
     const videoMode = normalizeVideoModeValue(config.videoMode);
     const minimaxVideo = isMinimaxVideoModel(modelOptionName(config.model || ""));
-    const shownResolutionOptions = contractModel
-        ? contractModel.resolutions.map((value) => ({ value, label: value }))
+    const shownResolutionOptions = specModel
+        ? specModel.resolutions.map((value) => ({ value, label: value }))
         : minimaxVideo
           ? minimaxVideoResolutionOptions
           : resolutionOptions;
-    const resolution = contractModel
-        ? resolveContractResolution(contractModel, config.vquality) ?? contractModel.resolutions[0]
+    const resolution = specModel
+        ? resolveContractResolution(specModel, config.vquality) ?? specModel.resolutions[0]
         : minimaxVideo
           ? resolveMinimaxVideoResolution(config.vquality) ?? "768P"
           : parseVideoResolution(config.vquality);
-    const fixedResolution = Boolean(contractModel && contractModel.resolutions.length === 1);
+    const fixedResolution = Boolean(specModel && specModel.resolutions.length === 1);
     const selectedRatio = inferVideoRatio(config.size || "auto");
     const dimensions = readVideoDimensions(config.size || "auto", resolution, selectedRatio);
     const applySize = (nextResolution: string, ratio: string) => {
@@ -82,15 +84,15 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         onConfigChange("size", computeVideoSize(nextResolution, ratio));
     };
     const selectResolution = (nextResolution: string) => {
-        if (contractModel) {
-            // 契约模型不下发像素 size，只存档位原值（如 720P / 4K）。
+        if (specModel) {
+            // 登记规格模型不下发像素 size，只存档位原值（如 720P / 4K）。
             onConfigChange("vquality", nextResolution);
             return;
         }
         if (selectedRatio === "auto") onConfigChange("vquality", nextResolution);
         else applySize(nextResolution, selectedRatio);
     };
-    const showRatio = !contractModel || contractModel.ratios.length > 0;
+    const showRatio = !specModel || specModel.ratios.length > 0;
     const showMode = !contractModel;
     const audioSupported = !capability || capability.generateAudio;
     const watermarkSupported = !capability || capability.watermark;
@@ -112,7 +114,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 {item.label}
                             </OptionPill>
                         ))}
-                        {contractModel || minimaxVideo ? null : <ResolutionInput value={resolution} theme={theme} onChange={selectResolution} />}
+                        {specModel || minimaxVideo ? null : <ResolutionInput value={resolution} theme={theme} onChange={selectResolution} />}
                     </div>
                     {fixedResolution ? (
                         <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
@@ -120,7 +122,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </p>
                     ) : null}
                 </SettingGroup>
-                {contractModel ? null : (
+                {specModel ? null : (
                     <SettingGroup title={t("settingsPanels.video.size")} color={theme.node.muted}>
                         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
                             <DimensionInput prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("width", value, dimensions, onConfigChange)} />
@@ -131,9 +133,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 )}
                 {showRatio ? (
                     <SettingGroup title={t("settingsPanels.video.ratio")} color={theme.node.muted}>
-                        {contractModel ? (
+                        {specModel ? (
                             <div className="grid grid-cols-4 gap-2.5">
-                                {contractModel.ratios.map((ratio) => (
+                                {specModel.ratios.map((ratio) => (
                                     <OptionPill key={ratio} selected={selectedRatio === ratio} theme={theme} onClick={() => onConfigChange("size", ratio)}>
                                         {ratio}
                                     </OptionPill>
