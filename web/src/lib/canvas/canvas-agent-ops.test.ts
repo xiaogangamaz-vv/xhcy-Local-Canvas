@@ -224,3 +224,78 @@ describe("script tools ops (create_script / script_action / episode_check)", () 
         expect(missing.receipt?.failed.length).toBe(1);
     });
 });
+
+describe("duplicate_nodes / group_nodes / director capture dispatch", () => {
+    test("duplicate_nodes copies nodes with internal connections remapped and selects copies", () => {
+        const base = snapshot(
+            [node("a", 0, 0, 100, 100), node("b", 300, 0, 100, 100), node("outside", 900, 0, 100, 100)],
+            [
+                { id: "c1", fromNodeId: "a", toNodeId: "b" },
+                { id: "c2", fromNodeId: "b", toNodeId: "outside" },
+            ],
+        );
+        const result = applyCanvasAgentOps(base, [{ type: "duplicate_nodes", ids: ["a", "b"] }]);
+        expect(result.receipt?.failed).toEqual([]);
+        expect(result.receipt?.applied).toBe(1);
+        expect(result.nodes.length).toBe(5);
+        const copies = result.nodes.filter((item) => !["a", "b", "outside"].includes(item.id));
+        expect(copies.length).toBe(2);
+        expect(copies.every((item) => item.position.x === 36 || item.position.x === 336)).toBe(true);
+        // 内部连线 a->b 重映射到副本之间；b->outside 出边不复制。
+        const copyIds = new Set(copies.map((item) => item.id));
+        expect(result.connections.filter((conn) => copyIds.has(conn.fromNodeId) && copyIds.has(conn.toNodeId)).length).toBe(1);
+        expect(result.connections.length).toBe(3);
+        expect(result.selectedNodeIds.sort()).toEqual(copies.map((item) => item.id).sort());
+        expect(result.receipt?.structure?.[0]).toContain("已复制 2 个节点");
+    });
+
+    test("duplicate_nodes rejects locked and missing nodes visibly", () => {
+        const locked = { ...node("a", 0, 0), metadata: { locked: true } } as CanvasNodeData;
+        const result = applyCanvasAgentOps(snapshot([locked]), [
+            { type: "duplicate_nodes", ids: ["a"] },
+            { type: "duplicate_nodes", ids: ["missing"] },
+        ]);
+        expect(result.receipt?.applied).toBe(0);
+        expect(result.receipt?.failed.length).toBe(2);
+        expect(result.receipt?.failed[0]?.error).toContain("已锁定");
+        expect(result.receipt?.failed[1]?.error).toContain("节点不存在");
+        expect(result.nodes.length).toBe(1);
+    });
+
+    test("group_nodes groups members into a frame and ungroup releases them", () => {
+        const base = snapshot([node("a", 0, 0, 100, 100), node("b", 300, 0, 100, 100), node("c", 900, 0, 100, 100)]);
+        const grouped = applyCanvasAgentOps(base, [{ type: "group_nodes", action: "group", ids: ["a", "b"], title: "镜头组" }]);
+        expect(grouped.receipt?.failed).toEqual([]);
+        const group = grouped.nodes.find((item) => item.type === CanvasNodeType.Group);
+        expect(group?.title).toBe("镜头组");
+        expect(grouped.nodes.filter((item) => item.metadata?.groupId === group?.id).map((item) => item.id).sort()).toEqual(["a", "b"]);
+        expect(grouped.selectedNodeIds).toEqual([group?.id]);
+
+        const ungrouped = applyCanvasAgentOps(
+            { ...base, nodes: grouped.nodes, connections: grouped.connections },
+            [{ type: "group_nodes", action: "ungroup", ids: [group!.id] }],
+        );
+        expect(ungrouped.receipt?.failed).toEqual([]);
+        expect(ungrouped.nodes.some((item) => item.type === CanvasNodeType.Group)).toBe(false);
+        expect(ungrouped.nodes.every((item) => !item.metadata?.groupId)).toBe(true);
+        expect(ungrouped.nodes.length).toBe(3);
+    });
+
+    test("group_nodes with a single member fails visibly instead of making an empty frame", () => {
+        const result = applyCanvasAgentOps(snapshot([node("a", 0, 0)]), [{ type: "group_nodes", action: "group", ids: ["a"] }]);
+        expect(result.receipt?.applied).toBe(0);
+        expect(result.receipt?.failed[0]?.error).toContain("至少需要 2 个");
+    });
+
+    test("director_capture / director_render_pass are left to the panel layer, not counted in dispatch", () => {
+        const director = { ...node("d1", 0, 0), type: CanvasNodeType.Director3d, metadata: {} } as CanvasNodeData;
+        const result = applyCanvasAgentOps(snapshot([director]), [
+            { type: "director_capture", nodeId: "d1" },
+            { type: "director_render_pass", nodeId: "d1", pass: "depth" },
+        ]);
+        expect(result.receipt?.applied).toBe(0);
+        expect(result.receipt?.failed).toEqual([]);
+        expect(result.receipt?.directorCapture).toBeUndefined();
+        expect(result.nodes.length).toBe(1);
+    });
+});

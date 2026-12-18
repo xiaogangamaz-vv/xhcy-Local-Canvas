@@ -119,3 +119,17 @@ describe("applyDirectorSceneAction", () => {
         expect(DIRECTOR_CAPTURE_UNAVAILABLE_REASON).toContain("截图到画布");
     });
 });
+
+describe("propId validation", () => {
+    test("unknown propId is rejected with the prop catalog instead of silently rendering a placeholder", () => {
+        const scene = createDefaultDirectorScene();
+        const bad = applyDirectorSceneAction(scene, { action: "add_object", object: { kind: "prop", name: "路灯", propId: "street-lamp-9000" } });
+        expect("errors" in bad && bad.errors.join("；")).toContain("不是道具库里的道具");
+        expect("errors" in bad && bad.errors.join("；")).toContain("streetlight=路灯");
+        const good = applyDirectorSceneAction(scene, { action: "add_object", object: { kind: "prop", name: "路灯", propId: "streetlight", position: [2, 0, 0] } });
+        expect("errors" in good).toBe(false);
+        if (!("errors" in good)) {
+            expect(good.scene.objects.some((object) => object.propId === "streetlight")).toBe(true);
+        }
+    });
+});

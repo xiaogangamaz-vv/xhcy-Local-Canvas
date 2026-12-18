@@ -179,4 +179,45 @@ describe("buildNodeGenerationContext · 独立风格节点", () => {
         expect(context.prompt).toContain("#123456");
         expect(context.prompt).toContain("冷钢蓝调");
     });
+
+    test("组内风格节点被组内生成节点继承（无直连也生效），来源带档位", () => {
+        const config = node({ id: "cfg-1", type: CanvasNodeType.Config, metadata: { composerContent: "主图", prompt: "主图", groupId: "g1" } });
+        const group = node({ id: "g1", type: CanvasNodeType.Group });
+        const style = node({ id: "sty-1", type: CanvasNodeType.Style, metadata: { groupId: "g1", stylePalette: ["#abcdef"], styleGrading: "warm-sunset" } });
+        const context = buildNodeGenerationContext("cfg-1", [config, group, style], [], "主图");
+        expect(context.prompt).toContain("#abcdef");
+        expect(context.prompt).toContain("暖阳金调");
+        expect(context.styleSources?.map((source) => source.tier)).toEqual(["group"]);
+    });
+});
+
+describe("文本/剧本连入视频结构化注入", () => {
+    const script = node({
+        id: "script-1",
+        type: CanvasNodeType.Text,
+        title: "第1集剧本",
+        metadata: { content: "镜号 1：茶馆外景\n台词：阿星：这茶不错\n旁白：清晨的雾还没散\n动作：推门而入" },
+    });
+    const videoConfig = node({ id: "cfg-v", type: CanvasNodeType.Config, metadata: { composerContent: "按剧本生成", prompt: "按剧本生成", generationMode: "video" } });
+    const link: CanvasConnection[] = [{ id: "c1", fromNodeId: "script-1", toNodeId: "cfg-v" }];
+
+    test("剧本分段规范化注入并明示不是媒体附件，清单带结构化标记", () => {
+        const context = buildNodeGenerationContext("cfg-v", [videoConfig, script], link, "按剧本生成");
+        expect(context.prompt).toContain("【镜号1】茶馆外景");
+        expect(context.prompt).toContain("【台词】阿星：这茶不错");
+        expect(context.prompt).toContain("【旁白】清晨的雾还没散");
+        expect(context.prompt).toContain("不是媒体附件");
+        expect(context.textInjections).toEqual([{ nodeId: "script-1", title: "第1集剧本", structured: true, chars: script.metadata!.content!.length }]);
+    });
+
+    test("无结构标记文本原样注入只加块头；非视频目标不走结构化（旧口径）", () => {
+        const plain = node({ id: "t1", type: CanvasNodeType.Text, title: "备注", metadata: { content: "保持画面干净，不要水印" } });
+        const context = buildNodeGenerationContext("cfg-v", [videoConfig, plain], [{ id: "c2", fromNodeId: "t1", toNodeId: "cfg-v" }], "生成");
+        expect(context.prompt).toContain("保持画面干净，不要水印");
+        expect(context.textInjections?.[0].structured).toBe(false);
+        const imageConfig = node({ id: "cfg-i", type: CanvasNodeType.Config, metadata: { composerContent: "生成", prompt: "生成", generationMode: "image" } });
+        const imageContext = buildNodeGenerationContext("cfg-i", [imageConfig, script], [{ id: "c3", fromNodeId: "script-1", toNodeId: "cfg-i" }], "生成");
+        expect(imageContext.prompt).not.toContain("不是媒体附件");
+        expect(imageContext.textInjections).toBeUndefined();
+    });
 });

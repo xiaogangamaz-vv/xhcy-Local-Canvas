@@ -8,8 +8,9 @@ import { useTranslation } from "react-i18next";
 import { requestEdit } from "@/services/api/image";
 import { scrubPresentedErrorText } from "@/services/api/request";
 import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
-import { ensureImagePreview, uploadImage } from "@/services/image-storage";
-import { getMediaBlob, uploadMediaFile } from "@/services/file-storage";
+import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { getMediaBlob, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import type { ReferenceAddPayload } from "@/lib/canvas/reference-sources";
 import { loadVideoPlayback } from "@/services/video-playback-storage";
 import { playbackPositionForCapture, videoPlaybackFingerprint } from "@/lib/canvas/video-playback";
 import { nanoid } from "nanoid";
@@ -31,6 +32,8 @@ import { ActiveConnectionPath, ConnectionPath, ConnectionPortRing } from "@/comp
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { CanvasBlankContextMenu, CanvasConnectionContextMenu, CanvasNodeContextMenu, CanvasNodeSearchBox, CanvasPortConnectMenu } from "@/components/canvas/canvas-context-menu";
+import { CanvasGroupRunProgress, type GroupRunProgressState } from "@/components/canvas/canvas-group-run-progress";
+import { CanvasVideoEditChainDialog } from "@/components/canvas/canvas-video-edit-chain-dialog";
 import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "@/components/canvas/canvas-node-crop-dialog";
 import { CanvasImageViewerDialog, type CanvasViewerItem } from "@/components/canvas/canvas-image-viewer-dialog";
@@ -39,8 +42,8 @@ import { CanvasVideoSplitDialog, type VideoSplitMode, type VideoSplitResult } fr
 import { historyEntryToNodeDraft } from "@/lib/canvas/create-menu-search";
 import { buildEmptyCanvasTemplate, type EmptyCanvasTemplateId } from "@/lib/canvas/empty-canvas-templates";
 import type { UnifiedGenerationHistoryEntry } from "@/lib/canvas/generation-history";
-import { registerPreinstalledNodes } from "@/lib/canvas/preinstalled-nodes";
-import { importTextDocument, TEXT_IMPORT_ACCEPT, TEXT_IMPORT_MAX_BYTES } from "@/lib/canvas/text-document-import";
+import { PANORAMA_NODE_TYPE, registerPreinstalledNodes } from "@/lib/canvas/preinstalled-nodes";
+import { importTextDocument, textImportRecovery, TEXT_IMPORT_ACCEPT, TEXT_IMPORT_MAX_BYTES } from "@/lib/canvas/text-document-import";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
@@ -68,7 +71,10 @@ import { ProjectHistoryPanel } from "@/components/canvas/project-history-panel";
 import { SequenceTimelinePanel } from "@/components/canvas/sequence-timeline-panel";
 import { SequenceFullscreenEditor } from "@/components/canvas/sequence-fullscreen-editor";
 import { SequenceNodeCard } from "@/components/canvas/nodes/sequence-node-card";
-import { requestImageQuestion } from "@/services/api/image";
+import { requestImageQuestion, requestLayerDecomposition } from "@/services/api/image";
+import { checkDataUrlAlpha, checkLayerDecompositionInput, decideElementEditChain } from "@/lib/canvas/image-layer-tools";
+import { vectorizeDataUrl } from "@/lib/canvas/image-vectorize";
+import { isLayerDecompositionModel, LAYER_DECOMPOSITION_MODEL_IDS } from "@/services/api/image-platform-compat";
 import { resolveModelForCapability } from "@/stores/use-config-store";
 import { DocumentWorkspacePanel } from "@/components/canvas/document-workspace-panel";
 import { assembleFilmSequence, sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
@@ -76,7 +82,8 @@ import { addProjectToTrash, createProjectSnapshot, type ProjectSnapshotEntry, ty
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { buildErasePrompt, runErase, runImageToolEdit, runOutpaint, runRemoveBackground, toImageToolReference, type ImageToolSource } from "@/lib/canvas/image-tools";
 import { expandBatchPlan, extractNodeCopyText, extractNodeTaskId, nodeJsonForCopy, primaryBatchImage, saveImageNodeAsSubject } from "@/lib/canvas/node-context-actions";
-import type { ImagePresetId } from "@/lib/canvas/image-presets";
+import { deleteStackSlot, keepOnlyPrimaryResult, setStackPrimary, stackSlots } from "@/lib/canvas/result-stack";
+import type { ImagePresetId, ImagePresetValues } from "@/lib/canvas/image-presets";
 import { useCopyText } from "@/hooks/use-copy-text";
 import type { CanvasAudioToolResult, CanvasEmptyAudioAction, CanvasEmptyImageAction, CanvasEmptyTextAction } from "@/types/canvas-plugin";
 import type { Subject, SubjectReference } from "@/lib/canvas/subject-library";
@@ -337,6 +344,9 @@ function InfiniteCanvasPage() {
     const [mouseWorld, setMouseWorld] = useState<Position>({ x: 0, y: 0 });
     const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+    const [groupRunProgress, setGroupRunProgress] = useState<GroupRunProgressState | null>(null);
+    const groupRunStopRef = useRef(false);
+    const [videoEditChainSourceId, setVideoEditChainSourceId] = useState<string | null>(null);
     // 画布壳浮层（第二批泳道A）：空白右键菜单、连线右键菜单、点端口连线菜单、节点搜索、键盘连线模式。
     const [blankMenu, setBlankMenu] = useState<{ x: number; y: number; world: Position } | null>(null);
     const [connectionMenu, setConnectionMenu] = useState<{ x: number; y: number; connectionId: string } | null>(null);
@@ -1231,14 +1241,30 @@ function InfiniteCanvasPage() {
                 onOk: async () => {
                     // handleGenerateNode 内部吞错误（落节点 status=error + 任务记录），不抛；
                     // 逐层调度必须在每项跑完后回读节点状态判定成败，否则下游会拿失败输入继续扣费。
-                    const outcome = await runGroupLayers(plan.layers, async (item) => {
-                        await handleGenerateNode(item.nodeId, item.mode, item.prompt);
-                        const node = nodesRef.current.find((entry) => entry.id === item.nodeId);
-                        if (node?.metadata?.status === "error") throw new Error(node.metadata.errorDetails || t("canvas.projectPage.generationFailed"));
-                        if (node?.metadata?.status === "loading") throw new Error(t("canvas.projectPage.generationFailed"));
-                    });
+                    // 进度浮层逐项汇总，停止整批只停派发（在途单项自然跑完），失败点名可定位。
+                    groupRunStopRef.current = false;
+                    const groupTitle = node.title || t("canvas.node.group");
+                    setGroupRunProgress({ groupTitle, total, settled: 0, succeeded: 0, failed: [], currentLayer: 0, layerCount: plan.layers.length, running: true });
+                    const outcome = await runGroupLayers(
+                        plan.layers,
+                        async (item) => {
+                            await handleGenerateNode(item.nodeId, item.mode, item.prompt);
+                            const entry = nodesRef.current.find((candidate) => candidate.id === item.nodeId);
+                            if (entry?.metadata?.status === "error") throw new Error(entry.metadata.errorDetails || t("canvas.projectPage.generationFailed"));
+                            if (entry?.metadata?.status === "loading") throw new Error(t("canvas.projectPage.generationFailed"));
+                        },
+                        {
+                            shouldStop: () => groupRunStopRef.current,
+                            onProgress: (progress) => setGroupRunProgress({ groupTitle, ...progress, running: true, stoppedByUser: groupRunStopRef.current }),
+                        },
+                    );
+                    setGroupRunProgress((current) => (current ? { ...current, running: false, stoppedByUser: outcome.stoppedByUser } : current));
                     if (outcome.stoppedAtLayer === null) {
                         message.success(t("canvas.groupActions.runDone", { count: total }));
+                        return;
+                    }
+                    if (outcome.stoppedByUser) {
+                        message.warning(t("canvas.groupRun.stoppedToast", { defaultValue: "已停止整批派发，失败/未派发项见进度浮层，可点击定位" }));
                         return;
                     }
                     const failedLayer = outcome.layers[outcome.stoppedAtLayer];
@@ -1293,6 +1319,39 @@ function InfiniteCanvasPage() {
             setConnections(after);
         },
         [applyMentionRewrite],
+    );
+
+    // 参考来源直加（收尾批泳道 A）：历史/主体库/素材载荷落为新节点并连入目标节点；
+    // 只有 storageKey 时先解析本地媒体，解析不到显形报错，不建空参考。
+    const addReferenceFromSource = useCallback(
+        async (targetNodeId: string, payload: ReferenceAddPayload) => {
+            const target = nodesRef.current.find((item) => item.id === targetNodeId);
+            if (!target) return;
+            let content = payload.content;
+            if (!content && payload.storageKey) {
+                content = payload.kind === "image" ? await resolveImageUrl(payload.storageKey) : await resolveMediaUrl(payload.storageKey);
+            }
+            if (!content) {
+                message.error(t("canvas.references.sourceResolveFailed", { title: payload.title, defaultValue: "「{{title}}」的媒体已不在本地存储，无法添加为参考" }));
+                return;
+            }
+            const type = payload.kind === "video" ? CanvasNodeType.Video : payload.kind === "audio" ? CanvasNodeType.Audio : payload.kind === "text" ? CanvasNodeType.Text : CanvasNodeType.Image;
+            const spec = NODE_DEFAULT_SIZE[type];
+            const id = nanoid();
+            const node: CanvasNodeData = {
+                id,
+                type,
+                title: payload.title,
+                position: { x: target.position.x - spec.width - 96, y: target.position.y },
+                width: spec.width,
+                height: spec.height,
+                metadata: { content, storageKey: payload.storageKey, status: NODE_STATUS_SUCCESS },
+            };
+            setNodes((prev) => [...prev, node]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: id, toNodeId: targetNodeId }]);
+            message.success(t("canvas.references.sourceAdded", { title: payload.title, defaultValue: "已添加参考「{{title}}」" }));
+        },
+        [message, t],
     );
 
     const startNodeReferenceSelection = useCallback((nodeId: string) => {
@@ -2641,6 +2700,7 @@ function InfiniteCanvasPage() {
                     const text = node.metadata?.texts?.find((item) => item.id === itemId);
                     return text?.content ? { ...node, metadata: { ...node.metadata, content: text.content, primaryTextId: text.id } } : node;
                 }
+                if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) return setStackPrimary(node, itemId);
                 const image = node.metadata?.images?.find((item) => item.id === itemId);
                 if (!image?.content) return node;
                 const edge = Math.max(node.width, node.height);
@@ -2665,6 +2725,26 @@ function InfiniteCanvasPage() {
     }, []);
 
     const duplicateBatchImage = useCallback((node: CanvasNodeData, imageId: string) => {
+        // 视频/音频堆叠槽位复制为独立节点（与图片批次复制同口径）。
+        if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) {
+            const slot = stackSlots(node).find((item) => item.id === imageId);
+            if (!slot?.content) return;
+            const id = nanoid();
+            const copy: CanvasNodeData = {
+                id,
+                type: node.type,
+                title: node.title,
+                position: { x: node.position.x + node.width * 2 + 96, y: node.position.y },
+                width: node.width,
+                height: node.height,
+                metadata: { content: slot.content, storageKey: slot.storageKey, mimeType: slot.mimeType, bytes: slot.bytes, durationMs: slot.durationMs, status: NODE_STATUS_SUCCESS, prompt: node.metadata?.prompt, model: node.metadata?.model },
+            };
+            setNodes((prev) => [...prev, copy]);
+            setSelectedNodeIds(new Set([id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(id);
+            return;
+        }
         const image = node.metadata?.images?.find((item) => item.id === imageId);
         if (!image?.content) return;
         const id = nanoid();
@@ -2734,6 +2814,12 @@ function InfiniteCanvasPage() {
     );
 
     const downloadBatchImage = useCallback((node: CanvasNodeData, imageId: string) => {
+        if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) {
+            const slot = stackSlots(node).find((item) => item.id === imageId);
+            if (!slot?.content) return;
+            saveAs(slot.content, `canvas-${node.type}-${node.id}-${slot.id}.${node.type === CanvasNodeType.Video ? "mp4" : audioExtension(slot.mimeType)}`);
+            return;
+        }
         const image = node.metadata?.images?.find((item) => item.id === imageId);
         if (!image?.content) return;
         saveAs(image.content, `canvas-image-${node.id}-${image.id}.${imageExtension(image.content)}`);
@@ -3365,15 +3451,92 @@ function InfiniteCanvasPage() {
     const removeBackgroundImageNode = useCallback(
         async (node: CanvasNodeData) => {
             let routeMode: string | undefined;
+            let alphaWarning: string | undefined;
             await runImageToolOnNode(node, t("canvas.imageTools.removeBackground"), async (config, signal) => {
                 const result = await runRemoveBackground(config, imageToolSource(node), { signal });
                 routeMode = result.route.mode;
+                // 真透明底契约接线 + alpha 检查：声明能出透明也要验结果，假透明必须明示，
+                // 付费实测前不宣称通过。检查本身失败不吞结果，带原文提示。
+                if (routeMode === "native-transparent") {
+                    try {
+                        const alpha = await checkDataUrlAlpha(result.dataUrl);
+                        if (!alpha.hasTransparency) alphaWarning = t("canvas.imageTools.alphaCheckFailed", { defaultValue: "抠图结果 alpha 检查未检出透明像素：这是实底图，不是真透明底，请换已声明透明底的模型重试" });
+                    } catch (alphaError) {
+                        alphaWarning = t("canvas.imageTools.alphaCheckError", { defaultValue: "抠图结果透明通道检查失败：{{error}}", error: alphaError instanceof Error ? alphaError.message : String(alphaError) });
+                    }
+                }
                 return result.dataUrl;
             });
             // 平台/Gemini 渠道出不了透明底：如实提示这是白底图，不冒充抠图。
             if (routeMode === "prompt-only") message.warning(t("canvas.imageTools.whiteBackgroundNotice"));
+            if (alphaWarning) message.warning(alphaWarning);
         },
         [imageToolSource, message, runImageToolOnNode, t],
+    );
+
+    // 图层分离（泳道 E）：预检契约 → 平台图层模型 → 底图+透明图层多节点落点，逐层 alpha 检查。
+    const layerDecomposeImageNode = useCallback(
+        async (node: CanvasNodeData) => {
+            if (!node.metadata?.content) return;
+            const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image"), count: "1" };
+            const layerModel = isLayerDecompositionModel(generationConfig.model) ? generationConfig.model : LAYER_DECOMPOSITION_MODEL_IDS[0];
+            if (!isAiConfigReady(generationConfig, layerModel)) {
+                openConfigDialog(true);
+                return;
+            }
+            const meta = await readImageMeta(node.metadata.content).catch(() => null);
+            if (!meta) {
+                message.error(t("canvas.imageTools.layerMetaFailed", { defaultValue: "读不到源图尺寸，无法做图层分离预检" }));
+                return;
+            }
+            const check = checkLayerDecompositionInput({ width: meta.width, height: meta.height, mimeType: node.metadata.mimeType, byteSize: getDataUrlByteSize(node.metadata.content) });
+            if (!check.ok) {
+                message.error(check.message);
+                return;
+            }
+            const placeholderId = nanoid();
+            const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+            setNodes((prev) => [...prev, { id: placeholderId, type: CanvasNodeType.Image, title: t("canvas.imageTools.layerDecompose", { defaultValue: "图层分离" }), position: { x: node.position.x + node.width + 96, y: node.position.y }, width: imageConfig.width, height: imageConfig.height, metadata: { status: NODE_STATUS_LOADING } }]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: placeholderId }]);
+            const controller = startGenerationRequest(placeholderId, node.id, placeholderId);
+            try {
+                const layers = await requestLayerDecomposition(generationConfig, node.metadata.content, { model: layerModel, signal: controller.signal });
+                const startX = node.position.x + node.width + 96;
+                const columns = Math.min(4, layers.length);
+                const childNodes: CanvasNodeData[] = [];
+                let opaqueLayers = 0;
+                for (const [index, layer] of layers.entries()) {
+                    const uploaded = await uploadImage(layer.source, { signal: controller.signal });
+                    if (!layer.isBase) {
+                        const alpha = await checkDataUrlAlpha(uploaded.url).catch(() => null);
+                        if (alpha && !alpha.hasTransparency) opaqueLayers += 1;
+                    }
+                    const size = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
+                    childNodes.push({
+                        id: index === 0 ? placeholderId : nanoid(),
+                        type: CanvasNodeType.Image,
+                        title: layer.isBase ? t("canvas.imageTools.layerBase", { defaultValue: "底图" }) : layer.name || t("canvas.imageTools.layerName", { defaultValue: "图层 {{index}}", index: layer.zIndex }),
+                        position: { x: startX + (index % columns) * (imageConfig.width + 24), y: node.position.y + Math.floor(index / columns) * (imageConfig.height + 24) },
+                        width: size.width,
+                        height: size.height,
+                        metadata: { ...imageMetadata(uploaded), prompt: layer.description || node.metadata?.prompt },
+                    });
+                }
+                setNodes((prev) => [...prev.filter((item) => item.id !== placeholderId), ...childNodes]);
+                setConnections((prev) => [...prev, ...childNodes.slice(1).map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }))]);
+                setSelectedNodeIds(new Set(childNodes.map((child) => child.id)));
+                message.success(t("canvas.imageTools.layerSuccess", { defaultValue: "图层分离完成：底图 + {{count}} 个图层", count: layers.length - 1 }));
+                if (opaqueLayers) message.warning(t("canvas.imageTools.layerAlphaWarning", { defaultValue: "{{count}} 个图层 alpha 检查未检出透明像素，可能不是真透明图层", count: opaqueLayers }));
+            } catch (error) {
+                if (isGenerationCanceled(error)) return;
+                const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
+                message.error(errorDetails);
+                setNodes((prev) => prev.map((item) => (item.id === placeholderId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+            } finally {
+                finishGenerationRequest(placeholderId, controller);
+            }
+        },
+        [effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
     );
 
     const outpaintImageNode = useCallback(
@@ -3478,6 +3641,21 @@ function InfiniteCanvasPage() {
         [],
     );
 
+    // 快速描摹矢量化（泳道 E）：浏览器端非模型算法，免费本地处理，明示非 AI 矢量。
+    const vectorizeImageNode = useCallback(
+        async (node: CanvasNodeData) => {
+            if (!node.metadata?.content) return;
+            try {
+                const result = await vectorizeDataUrl(node.metadata.content);
+                await placeLocalImageResult(node, result.dataUrl, t("canvas.imageTools.vectorizeResult", { defaultValue: "快速描摹 SVG" }));
+                message.success(t("canvas.imageTools.vectorizeSuccess", { defaultValue: "快速描摹完成（非 AI 矢量）：{{paths}} 条路径，约 {{kb}}KB", paths: result.pathCount, kb: Math.max(1, Math.round(result.byteSize / 1024)) }));
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : String(error));
+            }
+        },
+        [message, placeLocalImageResult, t],
+    );
+
     const annotateImageNode = useCallback(
         async (node: CanvasNodeData, dataUrl: string) => {
             setAnnotateNodeId(null);
@@ -3504,9 +3682,35 @@ function InfiniteCanvasPage() {
 
     // 图片预设 6 项：弹窗组装提示词、确认后走现有编辑渠道（原图作参考），与去背景同骨架。
     const runImagePresetOnNode = useCallback(
-        async (node: CanvasNodeData, presetId: ImagePresetId, prompt: string) => {
+        async (node: CanvasNodeData, presetId: ImagePresetId, prompt: string, values?: ImagePresetValues) => {
             setPresetNodeId(null);
             const title = t(`canvas.imagePresets.preset.${presetId}.name`);
+            // 元素编辑候选链（泳道 E）：先图层分离定位目标图层，命中只编辑该层；
+            // 失败/未命中回退提示词预设并明示非真分割（弹窗已提示额外计费）。
+            if (presetId === "elementEdit" && node.metadata?.content) {
+                const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image"), count: "1" };
+                const layerModel = isLayerDecompositionModel(generationConfig.model) ? generationConfig.model : LAYER_DECOMPOSITION_MODEL_IDS[0];
+                const target = typeof values?.target === "string" ? values.target : undefined;
+                let decision;
+                try {
+                    const layers = await requestLayerDecomposition(generationConfig, node.metadata.content, { model: layerModel, prompt: target ? `把「${target}」单独拆为一个透明图层，其余内容保留在底图。` : undefined });
+                    decision = decideElementEditChain({ target, layers });
+                } catch (layerError) {
+                    decision = decideElementEditChain({ target, layerError: layerError instanceof Error ? layerError.message : String(layerError) });
+                }
+                if (decision.route === "layer") {
+                    message.success(decision.notice);
+                    await runImageToolOnNode(node, title, (config, signal) =>
+                        runImageToolEdit(
+                            config,
+                            { prompt, references: [toImageToolReference({ dataUrl: decision.layer.source, name: "layer.png", type: "image/png" }, "layer.png")], configOverrides: { count: "1", size: "auto", background: "transparent" } },
+                            { signal },
+                        ),
+                    );
+                    return;
+                }
+                message.warning(decision.notice);
+            }
             await runImageToolOnNode(node, title, (config, signal) =>
                 runImageToolEdit(
                     config,
@@ -3515,7 +3719,7 @@ function InfiniteCanvasPage() {
                 ),
             );
         },
-        [imageToolSource, runImageToolOnNode, t],
+        [effectiveConfig, imageToolSource, message, runImageToolOnNode, t],
     );
 
     // 节点右键电商高频子集（创建主体/展开全部/复制文本/下载/复制 JSON/复制任务 ID）。
@@ -3544,7 +3748,7 @@ function InfiniteCanvasPage() {
             }
             const children: CanvasNodeData[] = plan.map((item) => ({
                 id: nanoid(),
-                type: item.kind === "image" ? CanvasNodeType.Image : CanvasNodeType.Text,
+                type: item.kind === "image" ? CanvasNodeType.Image : item.kind === "video" ? CanvasNodeType.Video : item.kind === "audio" ? CanvasNodeType.Audio : CanvasNodeType.Text,
                 title: item.title,
                 position: item.position,
                 width: item.width,
@@ -3558,6 +3762,51 @@ function InfiniteCanvasPage() {
             message.success(t("canvas.contextMenu.expandAllSuccess", { count: children.length }));
         },
         [message, t],
+    );
+
+    // 右键补齐（收尾批泳道 A）：评分星级 / 删除其他结果（确认后只留主结果）/ 全景查看（建全景节点连线承接原图）。
+    const rateContextNode = useCallback((node: CanvasNodeData, rating: number | undefined) => {
+        setContextMenu(null);
+        setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, rating } } : item)));
+    }, []);
+
+    const deleteOtherResults = useCallback(
+        (node: CanvasNodeData) => {
+            setContextMenu(null);
+            modal.confirm({
+                title: t("canvas.contextMenu.deleteOtherResults", { defaultValue: "删除其他结果（只留主结果）" }),
+                content: t("canvas.contextMenu.deleteOtherResultsBody", { defaultValue: "将删除该节点除主结果外的全部堆叠结果，此操作不可撤销。确定继续？" }),
+                okText: t("common.delete"),
+                okButtonProps: { danger: true },
+                cancelText: t("common.cancel"),
+                onOk: () => {
+                    setExpandedBatchNodeIds((current) => new Set([...current].filter((id) => id !== node.id)));
+                    setNodes((prev) => prev.map((item) => (item.id === node.id ? keepOnlyPrimaryResult(item) : item)));
+                },
+            });
+        },
+        [modal, t],
+    );
+
+    const panoramaViewNode = useCallback(
+        (node: CanvasNodeData) => {
+            setContextMenu(null);
+            const id = nanoid();
+            const panorama: CanvasNodeData = {
+                id,
+                type: PANORAMA_NODE_TYPE,
+                title: t("canvas.contextMenu.panoramaTitle", { name: node.title || t("assets.kinds.image"), defaultValue: "{{name}} · 全景" }),
+                position: { x: node.position.x + node.width + 96, y: node.position.y },
+                width: 480,
+                height: 300,
+                metadata: {},
+            };
+            setNodes((prev) => [...prev, panorama]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: id }]);
+            setSelectedNodeIds(new Set([id]));
+            setSelectedConnectionId(null);
+        },
+        [t],
     );
 
     const copyNodeText = useCallback(
@@ -3987,10 +4236,12 @@ function InfiniteCanvasPage() {
 
     const deleteBatchImage = useCallback((nodeId: string, imageId: string) => {
         const node = nodesRef.current.find((item) => item.id === nodeId);
-        if ((node?.metadata?.images?.length || 0) <= 2) setExpandedBatchNodeIds((current) => new Set([...current].filter((id) => id !== nodeId)));
+        const stackCount = node ? stackSlots(node).length : 0;
+        if ((node?.metadata?.images?.length || stackCount) <= 2) setExpandedBatchNodeIds((current) => new Set([...current].filter((id) => id !== nodeId)));
         setNodes((prev) =>
             prev.map((item) => {
                 if (item.id !== nodeId) return item;
+                if (item.type === CanvasNodeType.Video || item.type === CanvasNodeType.Audio) return deleteStackSlot(item, imageId);
                 const images = item.metadata?.images?.filter((image) => image.id !== imageId) || [];
                 return { ...item, metadata: { ...item.metadata, images, count: images.length, primaryImageId: item.metadata?.primaryImageId === imageId ? images[0]?.id : item.metadata?.primaryImageId } };
             }),
@@ -4103,12 +4354,16 @@ function InfiniteCanvasPage() {
                     else if (result.code === "unsupported") message.error(t("canvas.node.importUnsupported"));
                     else if (result.code === "pdfNoText") message.error(t("canvas.node.importPdfNoText"));
                     else if (result.code === "pdfEncrypted") message.error(t("canvas.node.importPdfEncrypted"));
+                    // 泳道 B：扫描版/乱码/不支持过滤器细化形态 + 可恢复路径（文案 key 由集成补，defaultValue 先行）。
+                    else if (result.code === "pdfScanned" || result.code === "pdfGarbled" || result.code === "pdfUnsupportedFilter")
+                        message.error(t(`canvas.node.import${result.code[0].toUpperCase()}${result.code.slice(1)}`, { defaultValue: textImportRecovery(result.code).hint }));
                     else message.error(`${t("canvas.node.importCorrupt")}${result.detail ? `：${result.detail}` : ""}`);
                     return;
                 }
                 const content = result.text;
                 setNodes((prev) => prev.map((node) => (node.id === targetId ? { ...node, metadata: { ...node.metadata, content, prompt: content, richText: result.rich, status: NODE_STATUS_SUCCESS } } : node)));
                 message.success(t("canvas.node.emptyTextImportSuccess", { name: file.name }));
+                result.warnings?.forEach((warning) => message.warning(warning));
             } catch (error) {
                 message.error(`${t("canvas.node.emptyTextImportFailed")}：${error instanceof Error ? error.message : String(error)}`);
             }
@@ -4268,6 +4523,7 @@ function InfiniteCanvasPage() {
                     onClose={() => setDialogNodeId(null)}
                     onDisconnectReference={disconnectNodeReference}
                     onStartReferenceSelection={startNodeReferenceSelection}
+                    onAddReference={(payload) => void addReferenceFromSource(panelNode.id, payload)}
                 />
             ) : (
                 <CanvasNodePromptPanel
@@ -4283,6 +4539,7 @@ function InfiniteCanvasPage() {
                     onStop={confirmStopGeneration}
                     onDisconnectReference={disconnectNodeReference}
                     onStartReferenceSelection={startNodeReferenceSelection}
+                    onAddReference={(payload) => void addReferenceFromSource(panelNode.id, payload)}
                     onFocusNode={focusNode}
                     modeOverride={getNodeDefinition(panelNode.type)?.useBuiltinPanel?.mode}
                     onImageSettingsOpenChange={(open) => {
@@ -4291,7 +4548,7 @@ function InfiniteCanvasPage() {
                     }}
                 />
             ),
-        [configInputsById, confirmStopGeneration, connectedNodesByNodeId, connections, disconnectNodeReference, focusNode, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
+        [addReferenceFromSource, configInputsById, confirmStopGeneration, connectedNodesByNodeId, connections, disconnectNodeReference, focusNode, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
     );
 
     // AI 剪辑文本通道：与提示词优化同口径（text 能力模型 + requestImageQuestion），空返回占位文案拦截抛错。
@@ -4678,6 +4935,8 @@ function InfiniteCanvasPage() {
                     onTransform={(node) => setTransformNodeId(node.id)}
                     onImagePresets={(node) => setPresetNodeId(node.id)}
                     onSoundtrack={(node) => (node.metadata?.content ? setSoundtrackNodeId(node.id) : message.warning(t("canvas.soundtrack.noImage")))}
+                    onLayerDecompose={(node) => void layerDecomposeImageNode(node)}
+                    onVectorize={(node) => void vectorizeImageNode(node)}
                     onViewImage={handleNodeViewImage}
                     onReversePrompt={createImageReversePromptNodes}
                     onRetry={(node) => void handleRetryNode(node)}
@@ -4761,6 +5020,42 @@ function InfiniteCanvasPage() {
                 ) : null}
                 <DocumentWorkspacePanel projectId={currentProject?.id ?? null} onSendToCanvas={applyDocumentToCanvas} open={chromeActivePanel === "docs"} onClose={chromeClosePanel} />
 
+                    {groupRunProgress ? (
+                        <CanvasGroupRunProgress
+                            state={groupRunProgress}
+                            onStop={() => {
+                                groupRunStopRef.current = true;
+                                setGroupRunProgress((current) => (current ? { ...current, stoppedByUser: true } : current));
+                            }}
+                            onLocate={(nodeId) => focusNode(nodeId)}
+                            onClose={() => setGroupRunProgress(null)}
+                        />
+                    ) : null}
+                {videoEditChainSourceId ? (
+                    <CanvasVideoEditChainDialog
+                        sourceNodeId={videoEditChainSourceId}
+                        sourceTitle={nodes.find((node) => node.id === videoEditChainSourceId)?.title || t("canvas.node.video", { defaultValue: "视频" })}
+                        open
+                        onClose={() => setVideoEditChainSourceId(null)}
+                        createStep={(stepIndex, prompt, upstreamNodeId) => {
+                            const upstream = nodesRef.current.find((node) => node.id === upstreamNodeId);
+                            const configId = nanoid();
+                            const configNode: CanvasNodeData = {
+                                id: configId,
+                                type: CanvasNodeType.Config,
+                                title: stepIndex === 1 ? t("canvas.videoEditChain.step1Title", { defaultValue: "编辑链 · 第一步" }) : t("canvas.videoEditChain.step2Title", { defaultValue: "编辑链 · 第二步" }),
+                                position: { x: (upstream?.position.x || 0) + (upstream?.width || 300) + 80, y: upstream?.position.y || 0 },
+                                width: 300,
+                                height: 220,
+                                metadata: { generationMode: "video", composerContent: prompt, prompt },
+                            };
+                            setNodes((current) => [...current, configNode]);
+                            setConnections((current) => [...current, { id: nanoid(), fromNodeId: upstreamNodeId, toNodeId: configId }]);
+                            return configId;
+                        }}
+                        runStep={(configNodeId, prompt) => handleGenerateNodeChecked(configNodeId, "video", prompt)}
+                    />
+                ) : null}
                 {contextMenu ? (
                     <CanvasNodeContextMenu
                         menu={contextMenu}
@@ -4771,6 +5066,10 @@ function InfiniteCanvasPage() {
                         onDownloadNode={downloadContextNode}
                         onCopyJson={copyNodeJson}
                         onCopyTaskId={copyNodeTaskId}
+                        onRateNode={rateContextNode}
+                        onDeleteOtherResults={deleteOtherResults}
+                        onPanoramaView={panoramaViewNode}
+                        onVideoEditChain={(node) => setVideoEditChainSourceId(node.id)}
                         canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
                         canCopyImage={Boolean(contextMenuNode && primaryImageSource(contextMenuNode))}
                         canGroup={contextMenu.type === "node" && canGroupSelection}
@@ -4970,7 +5269,7 @@ function InfiniteCanvasPage() {
                 ) : null}
 
                 {presetNode?.metadata?.content ? (
-                    <CanvasImagePresetDialog dataUrl={presetNode.metadata.content} open={Boolean(presetNode)} onClose={() => setPresetNodeId(null)} onConfirm={(presetId, prompt) => void runImagePresetOnNode(presetNode!, presetId, prompt)} />
+                    <CanvasImagePresetDialog dataUrl={presetNode.metadata.content} open={Boolean(presetNode)} onClose={() => setPresetNodeId(null)} onConfirm={(presetId, prompt, values) => void runImagePresetOnNode(presetNode!, presetId, prompt, values)} />
                 ) : null}
                 {soundtrackNodeId && nodeById.get(soundtrackNodeId) ? (
                     <CanvasImageSoundtrackDialog node={nodeById.get(soundtrackNodeId)!} open onClose={() => setSoundtrackNodeId(null)} />

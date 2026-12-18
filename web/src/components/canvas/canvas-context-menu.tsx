@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, BetweenHorizontalStart, Braces, ClipboardPaste, Copy, Download, FileText, Hash, LayoutDashboard, GalleryHorizontalEnd, GalleryHorizontal, Group, LayoutGrid, Link2, Lock, LockOpen, Plus, Redo2, Search, SquareDashedMousePointer, Star, Trash2, Undo2, Ungroup, Upload, UserPlus, Waypoints, Zap } from "lucide-react";
+import { ArrowDownToLine, Clapperboard, ArrowUpFromLine, BetweenHorizontalStart, Braces, ClipboardPaste, Copy, Download, FileText, Hash, LayoutDashboard, GalleryHorizontalEnd, GalleryHorizontal, Globe, Group, LayoutGrid, Link2, Lock, LockOpen, Plus, Redo2, Search, SquareDashedMousePointer, Star, Trash2, Undo2, Ungroup, Upload, UserPlus, Waypoints, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -9,7 +9,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, ContextMenuState } from "@/types/canvas";
 import type { VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 
-export function CanvasNodeContextMenu({ menu, node, canCaptureVideoFrame, canCopyImage, canGroup, canUngroup, nodeLocked, nodeFinalized, customActions, onRunCustomAction, onClose, onCaptureVideoFrame, onDuplicate, onTidyWorkflow, onCopyImage, onGroup, onUngroup, onToggleLock, onToggleFinalized, onCreateSubject, onExpandAll, onCopyText, onDownloadNode, onCopyJson, onCopyTaskId, onDelete }: { menu: ContextMenuState; /** 右键命中的节点（电商子集按其类型/内容显隐）；未传则子集不渲染。 */ node?: CanvasNodeData | null; canCaptureVideoFrame: boolean; canCopyImage?: boolean; canGroup?: boolean; canUngroup?: boolean; nodeLocked?: boolean; nodeFinalized?: boolean; customActions?: Array<{ id: string; name: string }>; onRunCustomAction?: (id: string) => void; onClose: () => void; onCaptureVideoFrame: (position: VideoFramePosition) => void; onDuplicate: () => void; onTidyWorkflow?: () => void; onCopyImage?: () => void; onGroup?: () => void; onUngroup?: () => void; onToggleLock?: () => void; onToggleFinalized?: () => void; onCreateSubject?: (node: CanvasNodeData) => void; onExpandAll?: (node: CanvasNodeData) => void; onCopyText?: (node: CanvasNodeData) => void; onDownloadNode?: (node: CanvasNodeData) => void; onCopyJson?: (node: CanvasNodeData) => void; onCopyTaskId?: (node: CanvasNodeData) => void; onDelete: () => void }) {
+export function CanvasNodeContextMenu({ menu, node, canCaptureVideoFrame, canCopyImage, canGroup, canUngroup, nodeLocked, nodeFinalized, customActions, onRunCustomAction, onClose, onCaptureVideoFrame, onDuplicate, onTidyWorkflow, onCopyImage, onGroup, onUngroup, onToggleLock, onToggleFinalized, onCreateSubject, onExpandAll, onCopyText, onDownloadNode, onCopyJson, onCopyTaskId, onRateNode, onDeleteOtherResults, onPanoramaView, onVideoEditChain, onDelete }: { menu: ContextMenuState; /** 右键命中的节点（电商子集按其类型/内容显隐）；未传则子集不渲染。 */ node?: CanvasNodeData | null; canCaptureVideoFrame: boolean; canCopyImage?: boolean; canGroup?: boolean; canUngroup?: boolean; nodeLocked?: boolean; nodeFinalized?: boolean; customActions?: Array<{ id: string; name: string }>; onRunCustomAction?: (id: string) => void; onClose: () => void; onCaptureVideoFrame: (position: VideoFramePosition) => void; onDuplicate: () => void; onTidyWorkflow?: () => void; onCopyImage?: () => void; onGroup?: () => void; onUngroup?: () => void; onToggleLock?: () => void; onToggleFinalized?: () => void; onCreateSubject?: (node: CanvasNodeData) => void; onExpandAll?: (node: CanvasNodeData) => void; onCopyText?: (node: CanvasNodeData) => void; onDownloadNode?: (node: CanvasNodeData) => void; onCopyJson?: (node: CanvasNodeData) => void; onCopyTaskId?: (node: CanvasNodeData) => void; onRateNode?: (node: CanvasNodeData, rating: number | undefined) => void; onDeleteOtherResults?: (node: CanvasNodeData) => void; onPanoramaView?: (node: CanvasNodeData) => void; onVideoEditChain?: (node: CanvasNodeData) => void; onDelete: () => void }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     // 电商高频子集：可用性（node-context-actions 纯逻辑）与回调双条件才渲染，杜绝点了没反应。
@@ -20,7 +20,11 @@ export function CanvasNodeContextMenu({ menu, node, canCaptureVideoFrame, canCop
     const showDownloadNode = Boolean(availability?.download && node && onDownloadNode);
     const showCopyJson = Boolean(availability?.copyJson && node && onCopyJson);
     const showCopyTaskId = Boolean(availability?.copyTaskId && node && onCopyTaskId);
-    const showEcommerceSubset = showCreateSubject || showExpandAll || showCopyText || showDownloadNode || showCopyJson || showCopyTaskId;
+    const showRate = Boolean(availability?.rate && node && onRateNode);
+    const showDeleteOthers = Boolean(availability?.deleteOthers && node && onDeleteOtherResults);
+    const showPanorama = Boolean(availability?.panorama && node && onPanoramaView);
+    const showVideoEditChain = Boolean(availability?.videoEditChain && node && onVideoEditChain);
+    const showEcommerceSubset = showCreateSubject || showExpandAll || showCopyText || showDownloadNode || showCopyJson || showCopyTaskId || showRate || showDeleteOthers || showPanorama || showVideoEditChain;
 
     useEffect(() => {
         const close = (event: PointerEvent) => {
@@ -62,6 +66,28 @@ export function CanvasNodeContextMenu({ menu, node, canCaptureVideoFrame, canCop
                     {showDownloadNode ? <MenuButton icon={<Download className="size-4" />} label={t("common.download")} onClick={() => onDownloadNode?.(node)} /> : null}
                     {showCopyJson ? <MenuButton icon={<Braces className="size-4" />} label={t("canvas.contextMenu.copyJson")} onClick={() => onCopyJson?.(node)} /> : null}
                     {showCopyTaskId ? <MenuButton icon={<Hash className="size-4" />} label={t("canvas.contextMenu.copyTaskId")} onClick={() => onCopyTaskId?.(node)} /> : null}
+                    {showPanorama ? <MenuButton icon={<Globe className="size-4" />} label={t("canvas.contextMenu.panoramaView", { defaultValue: "全景查看" })} onClick={() => onPanoramaView?.(node)} /> : null}
+                    {showVideoEditChain ? <MenuButton icon={<Clapperboard className="size-4" />} label={t("canvas.contextMenu.videoEditChain", { defaultValue: "两步视频编辑链…" })} onClick={() => onVideoEditChain?.(node)} /> : null}
+                    {showDeleteOthers ? <MenuButton icon={<Trash2 className="size-4" />} label={t("canvas.contextMenu.deleteOtherResults", { defaultValue: "删除其他结果（只留主结果）" })} onClick={() => onDeleteOtherResults?.(node)} danger /> : null}
+                    {showRate ? (
+                        <div className="flex items-center gap-1 px-3 py-2" role="group" aria-label={t("canvas.contextMenu.rating", { defaultValue: "评分" })}>
+                            <span className="mr-1 text-xs" style={{ color: theme.node.muted }}>
+                                {t("canvas.contextMenu.rating", { defaultValue: "评分" })}
+                            </span>
+                            {[1, 2, 3, 4, 5].map((value) => (
+                                <button
+                                    key={value}
+                                    type="button"
+                                    className="grid size-6 place-items-center rounded-full transition hover:opacity-70"
+                                    aria-label={t("canvas.contextMenu.ratingValue", { value, defaultValue: "{{value}} 星" })}
+                                    title={t("canvas.contextMenu.ratingValue", { value, defaultValue: "{{value}} 星" })}
+                                    onClick={() => onRateNode?.(node, availability?.rating === value ? undefined : value)}
+                                >
+                                    <Star className="size-4" fill={availability?.rating && value <= availability.rating ? "currentColor" : "none"} style={{ color: availability?.rating && value <= availability.rating ? theme.selection.stroke : theme.node.muted }} />
+                                </button>
+                            ))}
+                        </div>
+                    ) : null}
                 </>
             ) : null}
             {menu.type === "node" && customActions?.length && onRunCustomAction ? (

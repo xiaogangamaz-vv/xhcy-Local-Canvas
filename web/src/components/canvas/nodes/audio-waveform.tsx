@@ -30,6 +30,7 @@ import {
 } from "@/lib/canvas/audio-tools";
 import { getMediaBlob } from "@/services/file-storage";
 import type { CanvasNodeData } from "@/types/canvas";
+import { CanvasAudioUnlockDialog, type AudioUnlockTab } from "../canvas-audio-unlock-dialog";
 import { useVoiceLibrary } from "../voice-preset-bar";
 
 /**
@@ -69,6 +70,7 @@ export function AudioWaveformTools({ node, theme, src, onToolResult, onSourceErr
     const [splitPreview, setSplitPreview] = useState<AudioRange[] | null>(null);
     const [splitPoints, setSplitPoints] = useState<number[]>([]);
     const [voiceName, setVoiceName] = useState("");
+    const [unlock, setUnlock] = useState<{ tab: AudioUnlockTab; file: Blob | null } | null>(null);
     const [customizing, setCustomizing] = useState(false);
     const [toolbarConfig, setToolbarConfig] = useState<AudioQuickToolsConfig>(() => {
         try {
@@ -281,6 +283,19 @@ export function AudioWaveformTools({ node, theme, src, onToolResult, onSourceErr
         if (!preset) return setToolError(t("canvas.audioTools.saveVoiceUnavailable"));
         message.success(t("canvas.audioTools.saveVoiceDone", { name }));
         setVoiceName("");
+    };
+
+    // 真克隆/ASR 语义切分（收尾批泳道 C）：取本节点音频 Blob 预置进解锁弹窗，
+    // 付费提交在弹窗内计费确认后才发生；取不到 Blob 时失败显形不假装。
+    const openUnlock = async (tab: AudioUnlockTab) => {
+        setToolError(null);
+        try {
+            const blob = storageKey ? await getMediaBlob(storageKey).catch(() => null) : await fetch(src).then((res) => (res.ok ? res.blob() : Promise.reject(new Error(`HTTP ${res.status}`))));
+            if (!blob) throw new Error(t("canvas.node.mediaSourceMissing"));
+            setUnlock({ tab, file: blob });
+        } catch (error) {
+            setToolError(error instanceof Error ? error.message : String(error));
+        }
     };
 
     const download = () => {
@@ -514,11 +529,11 @@ export function AudioWaveformTools({ node, theme, src, onToolResult, onSourceErr
                                 {t(mode === "pause" ? "canvas.audioTools.splitByPause" : "canvas.audioTools.splitManual")}
                             </button>
                         ))}
-                        <button type="button" className={btnClass} disabled title={t("canvas.audioTools.splitSemanticUnavailable")}>
+                        <button type="button" className={btnClass} style={{ color: theme.node.text }} title={t("canvas.audioUnlock.splitSemanticTitle", { defaultValue: "先 ASR 转写拿时间戳，再用文本模型按语义分组（付费，弹窗内确认）" })} onClick={() => void openUnlock("asr")}>
                             {t("canvas.audioTools.splitSemantic")}
                         </button>
                     </div>
-                    <div>{t("canvas.audioTools.splitSemanticUnavailable")}</div>
+                    <div>{t("canvas.audioUnlock.splitSemanticHint", { defaultValue: "语义切分：先 ASR 转写拿时间戳，再用文本模型按语义重新分组；时间轴沿用 ASR 时间戳。" })}</div>
                     {splitMode === "pause" ? (
                         <>
                             <label className="flex items-center gap-2">
@@ -614,10 +629,14 @@ export function AudioWaveformTools({ node, theme, src, onToolResult, onSourceErr
                             {t("canvas.audioTools.saveVoiceApply")}
                         </button>
                     </div>
-                    <div>{t("canvas.audioTools.saveVoiceNote")}</div>
+                    <div>{t("canvas.audioUnlock.saveVoiceNote", { defaultValue: "存为音色只存参考样本；要真克隆发声，点「真克隆此样本」提交克隆（付费，弹窗内确认计费）。" })}</div>
+                    <button type="button" className={btnClass} style={{ color: theme.node.text }} onClick={() => void openUnlock("clone")}>
+                        {t("canvas.audioUnlock.cloneThisSample", { defaultValue: "真克隆此样本" })}
+                    </button>
                 </div>
             ) : null}
 
+            <CanvasAudioUnlockDialog open={unlock !== null} initialTab={unlock?.tab ?? "clone"} initialFile={unlock?.file ?? null} initialFileName={node.title || "audio.wav"} library={library} onClose={() => setUnlock(null)} />
             {toolError ? (
                 <div className="text-xs leading-5" style={{ color: theme.error.strong }}>
                     {toolError}

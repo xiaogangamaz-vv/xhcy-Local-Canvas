@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Music2, Plus, Puzzle, Tag, Video, X } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronLeft, ChevronRight, FileText, History, Image as ImageIcon, Music2, Plus, Puzzle, Tag, Video, X } from "lucide-react";
 import { Popover } from "antd";
 import { useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
@@ -7,6 +7,8 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { getConfigResourceInputNodes, getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { orderReferenceIds, REFERENCE_ROLES, type ReferenceRole } from "@/lib/canvas/reference-roles";
+import { swapFirstLastFrame, swapReferenceRoles, type ReferenceAddPayload } from "@/lib/canvas/reference-sources";
+import { CanvasReferenceSourcePicker } from "./canvas-reference-source-picker";
 import { evaluateReferenceUsage, type ReferenceUnusedReason, type ReferenceUsageKind } from "@/lib/canvas/reference-usage";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -46,10 +48,12 @@ const UNUSED_REASON_KEYS: Record<ReferenceUnusedReason, string> = {
     videoWriting: "canvas.references.unusedVideoWriting",
 };
 
-export function CanvasNodeReferenceBar({ nodeId, nodes, connections = [], connectedNodes, onDisconnect, onStartSelection, annotation, mode, mentionText, onFocusNode }: { nodeId: string; nodes: CanvasNodeData[]; connections?: CanvasConnection[]; connectedNodes: CanvasNodeData[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void; annotation?: CanvasReferenceAnnotation; mode?: CanvasGenerationMode; mentionText?: string; onFocusNode?: (nodeId: string) => void }) {
+export function CanvasNodeReferenceBar({ nodeId, nodes, connections = [], connectedNodes, onDisconnect, onStartSelection, onAddReference, annotation, mode, mentionText, onFocusNode }: { nodeId: string; nodes: CanvasNodeData[]; connections?: CanvasConnection[]; connectedNodes: CanvasNodeData[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void; /** 从历史/主体库/素材直加参考（宿主落节点+连线）；未接线时不渲染来源入口。 */ onAddReference?: (payload: ReferenceAddPayload) => void; annotation?: CanvasReferenceAnnotation; mode?: CanvasGenerationMode; mentionText?: string; onFocusNode?: (nodeId: string) => void }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [dragKey, setDragKey] = useState<string | null>(null);
+    const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
+    const [addMenuOpen, setAddMenuOpen] = useState(false);
     const [dropTarget, setDropTarget] = useState<{ key: string; after: boolean } | null>(null);
     const panelNode = nodes.find((node) => node.id === nodeId);
     const panelIsConfig = panelNode?.type === CanvasNodeType.Config;
@@ -125,10 +129,30 @@ export function CanvasNodeReferenceBar({ nodeId, nodes, connections = [], connec
         next.splice(insertAt, 0, moved);
         annotation.onOrderChange(next);
     };
+    const imageOrderableIds = sortedOrderable.filter((entry) => isImageReferenceNode(entry.node)).map((entry) => entry.node.id);
     const entryKey = (entry: ReferenceEntry) => `${entry.sourceNodeId}:${entry.node.id}`;
     return (
         <div className="mb-2">
-            <div className="mb-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }}>{t("canvas.references.title")}</div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium" style={{ color: theme.node.muted }}>{t("canvas.references.title")}</span>
+                {annotation && imageOrderableIds.length >= 2 ? (
+                    <button
+                        type="button"
+                        className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.node.muted }}
+                        title={t("canvas.references.swapFirstLastHint", { defaultValue: "交换前两张图片参考的顺序（首帧 ↔ 尾帧）" })}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            const next = swapFirstLastFrame(annotation.order, imageOrderableIds);
+                            if (next) annotation.onOrderChange(next);
+                        }}
+                    >
+                        <ArrowLeftRight className="size-3" />
+                        {t("canvas.references.swapFirstLast", { defaultValue: "交换首尾帧" })}
+                    </button>
+                ) : null}
+            </div>
             <div className="thin-scrollbar flex min-h-12 gap-2 overflow-x-auto pb-1">
                 {orderedReferences.map((entry, index) => {
                     const sortedIndex = isOrderable(entry) ? sortedOrderable.indexOf(entry) : -1;
@@ -159,6 +183,10 @@ export function CanvasNodeReferenceBar({ nodeId, nodes, connections = [], connec
                                               else delete next[entry.node.id];
                                               annotation.onRolesChange(next);
                                           },
+                                          swapTargets: sortedOrderable
+                                              .filter((other) => other.node.id !== entry.node.id && isImageReferenceNode(other.node))
+                                              .map((other) => ({ id: other.node.id, title: other.node.title || other.node.id })),
+                                          onSwapRole: (otherId) => annotation.onRolesChange(swapReferenceRoles(annotation.roles, entry.node.id, otherId)),
                                       }
                                     : undefined
                             }
@@ -198,10 +226,36 @@ export function CanvasNodeReferenceBar({ nodeId, nodes, connections = [], connec
                         />
                     );
                 })}
-                <button type="button" className="grid size-12 shrink-0 place-items-center rounded-xl border bg-transparent transition hover:opacity-70" style={{ borderColor: theme.toolbar.border, color: theme.node.muted }} title={t("canvas.references.select")} onClick={() => onStartSelection?.(nodeId)}>
-                    <Plus className="size-4" />
-                </button>
+                {onAddReference ? (
+                    <Popover
+                        placement="topLeft"
+                        trigger="click"
+                        open={addMenuOpen}
+                        onOpenChange={setAddMenuOpen}
+                        content={
+                            <div className="flex w-44 flex-col gap-0.5" style={{ color: theme.node.text }}>
+                                <button type="button" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition hover:bg-black/5 dark:hover:bg-white/10" onClick={() => { setAddMenuOpen(false); onStartSelection?.(nodeId); }}>
+                                    <Plus className="size-3.5" />
+                                    {t("canvas.references.select")}
+                                </button>
+                                <button type="button" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition hover:bg-black/5 dark:hover:bg-white/10" onClick={() => { setAddMenuOpen(false); setSourcePickerOpen(true); }}>
+                                    <History className="size-3.5" />
+                                    {t("canvas.references.addFromSource", { defaultValue: "从历史/主体库/素材添加" })}
+                                </button>
+                            </div>
+                        }
+                    >
+                        <button type="button" className="grid size-12 shrink-0 place-items-center rounded-xl border bg-transparent transition hover:opacity-70" style={{ borderColor: theme.toolbar.border, color: theme.node.muted }} title={t("canvas.references.select")} onMouseDown={(event) => event.stopPropagation()}>
+                            <Plus className="size-4" />
+                        </button>
+                    </Popover>
+                ) : (
+                    <button type="button" className="grid size-12 shrink-0 place-items-center rounded-xl border bg-transparent transition hover:opacity-70" style={{ borderColor: theme.toolbar.border, color: theme.node.muted }} title={t("canvas.references.select")} onClick={() => onStartSelection?.(nodeId)}>
+                        <Plus className="size-4" />
+                    </button>
+                )}
             </div>
+            {onAddReference ? <CanvasReferenceSourcePicker open={sourcePickerOpen} onClose={() => setSourcePickerOpen(false)} onPick={onAddReference} /> : null}
         </div>
     );
 }
@@ -215,6 +269,8 @@ type ReferenceItemOrder = {
 type ReferenceItemRole = {
     role?: ReferenceRole;
     onRoleChange: (role: ReferenceRole | undefined) => void;
+    swapTargets?: Array<{ id: string; title: string }>;
+    onSwapRole?: (otherId: string) => void;
 };
 
 function ReferenceItem({ node, indexLabel, unusedReason, order, roleAnnotation, dragging, dropSide, onDragStart, onDragEnd, onDragOver, onDrop, onLocate, onRemove }: { node: CanvasNodeData; indexLabel?: number; unusedReason?: ReferenceUnusedReason; order?: ReferenceItemOrder; roleAnnotation?: ReferenceItemRole; dragging?: boolean; dropSide?: "before" | "after" | null; onDragStart?: () => void; onDragEnd?: () => void; onDragOver?: (after: boolean) => void; onDrop?: () => void; onLocate?: () => void; onRemove: () => void }) {
@@ -308,6 +364,18 @@ function ReferenceItem({ node, indexLabel, unusedReason, order, roleAnnotation, 
                                     <button type="button" className="rounded-md px-2 py-1 text-left text-xs transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.muted }} onClick={() => { roleAnnotation.onRoleChange(undefined); setRoleMenuOpen(false); }}>
                                         {t("canvas.references.role.clear")}
                                     </button>
+                                ) : null}
+                                {roleAnnotation.swapTargets?.length && roleAnnotation.onSwapRole ? (
+                                    <>
+                                        <div className="my-1 border-t" style={{ borderColor: theme.toolbar.border }} />
+                                        <div className="px-2 py-0.5 text-[10px]" style={{ color: theme.node.muted }}>{t("canvas.references.role.swapWith", { defaultValue: "与以下参考交换角色" })}</div>
+                                        {roleAnnotation.swapTargets.map((target) => (
+                                            <button key={target.id} type="button" className="flex items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition hover:bg-black/5 dark:hover:bg-white/10" onClick={() => { roleAnnotation.onSwapRole?.(target.id); setRoleMenuOpen(false); }}>
+                                                <ArrowLeftRight className="size-3 shrink-0" />
+                                                <span className="min-w-0 truncate">{target.title}</span>
+                                            </button>
+                                        ))}
+                                    </>
                                 ) : null}
                             </div>
                         }

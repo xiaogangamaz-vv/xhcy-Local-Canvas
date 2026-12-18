@@ -18,6 +18,7 @@ import {
     type DirectorSceneState,
     type DirectorVec3,
 } from "./scene";
+import { DIRECTOR_PROPS, getDirectorProp } from "./props";
 
 /**
  * 导演台 Agent 工具面（第五批泳道 D）：场景摘要 + 结构化 action 应用，纯函数层。
@@ -26,13 +27,14 @@ import {
  * 三工具（script-tools）同口径：整单成败、失败逐条原文回执、锁定对象拒绝修改
  * （含解锁本身——解锁只能用户在编辑器里做，Agent 不代劳）。
  *
- * 截图不在本层：出图需要已挂载的 WebGL 视口（director3d-viewport 的 capture），
- * ops 执行面是纯快照变换、没有视口句柄，故 director_capture 明示不可用原因，
- * 不冒充已截图。集成时若给编辑器加 capture 注册表，可在此处接真实执行。
+ * 截图不在本层：出图需要已挂载的 WebGL 视口。收尾批起节点面预览视口经
+ * capture-registry 注册截图句柄，Agent 面板摘出 director_capture /
+ * director_render_pass op 真渲染落图片节点；节点不在当前画布/预览未挂载时
+ * 明示不可用并给手动替代路径（见 capture-registry），不冒充已截图。
  */
 
 export const DIRECTOR_CAPTURE_UNAVAILABLE_REASON =
-    "导演台截图当前不可用：出图需要已打开的导演台编辑器视口（WebGL 渲染面），Agent 的 ops 执行面只有场景数据、没有视口句柄，无法真实渲染截图。请让用户打开该导演台节点编辑器，点「截图到画布」；或等集成接线给编辑器注册截图句柄后再调用本工具。";
+    "导演台截图当前不可用：该导演台节点不在当前打开的画布上，或其预览视口尚未挂载完成，Agent 拿不到渲染句柄。替代路径：请用户打开该画布（导演台节点可见）后重试，或在节点面上点「截图到画布」/打开导演台编辑器截图。";
 
 export type DirectorSceneActionKind =
     | "add_object"
@@ -171,6 +173,11 @@ function objectPatchErrors(patch: Record<string, unknown>, scene: DirectorSceneS
     }
     if (patch.groupId !== undefined && patch.groupId !== null && !scene.groups.some((group) => group.id === patch.groupId)) {
         errors.push(`${label}.groupId 指向不存在的分组：${String(patch.groupId)}（先用 add_group 建分组，或传 null 移出分组）`);
+    }
+    if (patch.propId !== undefined && patch.propId !== null && !getDirectorProp(typeof patch.propId === "string" ? patch.propId : null)) {
+        errors.push(
+            `${label}.propId 不是道具库里的道具：${String(patch.propId)}（可写 propId：${DIRECTOR_PROPS.map((prop) => `${prop.id}=${prop.nameZh}`).join("、")}；传 null 清除）`,
+        );
     }
     if (patch.lightType !== undefined && patch.lightType !== null && !["point", "spot", "directional"].includes(String(patch.lightType))) {
         errors.push(`${label}.lightType 只认 point/spot/directional，收到：${String(patch.lightType)}`);

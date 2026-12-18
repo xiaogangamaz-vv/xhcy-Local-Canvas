@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
     defaultParamValues,
-    executeCustomAction,
+    executeCustomActionWithMaskFeed,
     needsRunDialog,
     pullOutOutputNode,
     useCustomActionStore,
@@ -16,6 +16,7 @@ import {
     type CustomAction,
     type CustomActionRunResult,
 } from "@/lib/canvas/custom-actions";
+import { useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasPluginHost } from "@/types/canvas-plugin";
 
@@ -30,6 +31,7 @@ export function CanvasCustomActionRunDialog({ action, host, initialSelectedIds, 
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { message } = App.useApp();
+    const effectiveConfig = useEffectiveConfig();
     const allActions = useCustomActionStore((state) => state.actions);
     const [current, setCurrent] = useState<CustomAction | null>(null);
     const [selectionSnapshot, setSelectionSnapshot] = useState<string[]>([]);
@@ -39,8 +41,8 @@ export function CanvasCustomActionRunDialog({ action, host, initialSelectedIds, 
     const [outputPage, setOutputPage] = useState(0);
     const [rerunId, setRerunId] = useState<string | undefined>(undefined);
 
-    const run = (target: CustomAction, selectedIds: string[], paramValues: Record<string, unknown>) => {
-        const outcome = executeCustomAction(host, target, { paramValues, selectedNodeIds: selectedIds });
+    const run = async (target: CustomAction, selectedIds: string[], paramValues: Record<string, unknown>) => {
+        const outcome = await executeCustomActionWithMaskFeed(host, target, { paramValues, selectedNodeIds: selectedIds, imageModel: effectiveConfig.imageModel || effectiveConfig.model });
         setResult(outcome);
         setOutputPage(0);
         if (!outcome.ok) setErrors(outcome.errors);
@@ -65,7 +67,7 @@ export function CanvasCustomActionRunDialog({ action, host, initialSelectedIds, 
         setResult(null);
         setRerunId(undefined);
         // 无参数/槽位：保持一键直达，打开即执行并直接展示结果面。
-        if (!needsRunDialog(action)) run(action, snapshot, {});
+        if (!needsRunDialog(action)) void run(action, snapshot, {});
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [action?.id]);
 
@@ -86,7 +88,7 @@ export function CanvasCustomActionRunDialog({ action, host, initialSelectedIds, 
             setErrors(problems);
             return;
         }
-        run(current, selectionSnapshot, values);
+        void run(current, selectionSnapshot, values);
     };
 
     const startRerun = () => {
@@ -100,7 +102,7 @@ export function CanvasCustomActionRunDialog({ action, host, initialSelectedIds, 
         setErrors([]);
         setResult(null);
         setRerunId(undefined);
-        if (!needsRunDialog(next)) run(next, selectionSnapshot, {});
+        if (!needsRunDialog(next)) void run(next, selectionSnapshot, {});
     };
 
     const pullOut = (nodeId: string) => {

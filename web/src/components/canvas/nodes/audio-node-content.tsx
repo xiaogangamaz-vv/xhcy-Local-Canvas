@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Clapperboard, Mic, Music2, RefreshCw, Sparkles, TriangleAlert, Upload } from "lucide-react";
+import { AudioLines, Captions, Clapperboard, Mic, Music2, RefreshCw, Sparkles, TriangleAlert, Upload, Wand2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { getMediaBlob } from "@/services/file-storage";
 import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
+import { CanvasAudioUnlockDialog, type AudioUnlockTab } from "../canvas-audio-unlock-dialog";
 import { AudioWaveformTools, type AudioEmptyAction, type AudioToolResult } from "./audio-waveform";
+import { CanvasResultStackBar, CanvasResultStackCards } from "@/components/canvas/canvas-result-stack-bar";
+import { BatchFrame } from "./image-node-content";
+import { primarySlot, stackSlots } from "@/lib/canvas/result-stack";
 
 export type { AudioEmptyAction, AudioToolResult };
 
@@ -22,12 +26,25 @@ export type AudioNodeContentProps = CanvasNodeContentProps & {
     onAudioToolResult?: (node: CanvasNodeContentProps["node"], results: AudioToolResult[]) => void;
 };
 
-export function AudioNodeContent({ node, theme, onRetry, onEmptyAudioAction, onAudioToolResult }: AudioNodeContentProps) {
+export function AudioNodeContent(props: AudioNodeContentProps) {
+    const slots = stackSlots(props.node);
+    if (slots.length <= 1) return <AudioNodeFace {...props} />;
+    return (
+        <BatchFrame batchCount={slots.length} batchExpanded={props.batchExpanded}>
+            {props.batchExpanded ? <CanvasResultStackCards node={props.node} onSetPrimary={props.onSetBatchPrimary} onDuplicate={props.onDuplicateBatchImage} onDownload={props.onDownloadBatchImage} onRetry={props.onRetryBatchImage} onDelete={props.onDeleteBatchImage} /> : null}
+            <AudioNodeFace {...props} />
+            <CanvasResultStackBar node={props.node} batchExpanded={props.batchExpanded} onToggleBatch={props.onToggleBatch} onSetPrimary={props.onSetBatchPrimary} />
+        </BatchFrame>
+    );
+}
+
+function AudioNodeFace({ node, theme, onRetry, onEmptyAudioAction, onAudioToolResult }: AudioNodeContentProps) {
     const { t } = useTranslation();
     // 源缺失/加载失败面（ComfyReel 小项 #2）：content 非空但指向死资源时不再只剩原生灰播放器。
     const [failed, setFailed] = useState<"missing" | "load" | null>(null);
     const [retrySource, setRetrySource] = useState<string>();
     const [attempt, setAttempt] = useState(0);
+    const [unlockTab, setUnlockTab] = useState<AudioUnlockTab | null>(null);
     const content = node.metadata?.content;
     const storageKey = node.metadata?.storageKey;
     const contentRef = useRef(content);
@@ -38,19 +55,37 @@ export function AudioNodeContent({ node, theme, onRetry, onEmptyAudioAction, onA
         setAttempt(0);
     }, [content]);
 
+    if (!content && stackSlots(node).length > 1) {
+        const slot = primarySlot(node);
+        return (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: theme.node.text }}>
+                {slot?.status === "error" ? (
+                    <span className="select-text whitespace-pre-wrap break-words text-xs leading-5">{slot.errorDetails || t("canvas.node.failed")}</span>
+                ) : (
+                    <>
+                        <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+                        <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span>
+                    </>
+                )}
+            </div>
+        );
+    }
     if (!content) {
-        // 空状态直达（泳道D）：上传/配音走宿主现有入口；音乐/音效/克隆/音频生视频平台
-        // 暂无对应模型，入口明示禁用+原因，不冒充、不落到 TTS。
+        // 空状态直达（泳道D + 收尾批泳道C）：上传/配音走宿主现有入口；克隆/设计/ASR
+        // 打开解锁弹窗真接线（付费提交前计费确认）；音效/音乐打开明示页（独立音效与
+        // 音乐生成无契约、给去向不冒充）；音频生视频属视频侧，维持禁用明示。
         const direct = [
             { action: "upload" as const, icon: <Upload className="size-3.5" />, label: t("canvas.audioTools.emptyUpload") },
             { action: "dubbing" as const, icon: <Mic className="size-3.5" />, label: t("canvas.audioTools.emptyDubbing") },
         ];
-        const unavailable = [
-            { icon: <Music2 className="size-3.5" />, label: t("canvas.audioTools.emptyMusic"), reason: t("canvas.audioTools.emptyMusicUnavailable") },
-            { icon: <AudioLines className="size-3.5" />, label: t("canvas.audioTools.emptySfx"), reason: t("canvas.audioTools.emptySfxUnavailable") },
-            { icon: <Sparkles className="size-3.5" />, label: t("canvas.audioTools.emptyClone"), reason: t("canvas.audioTools.emptyCloneUnavailable") },
-            { icon: <Clapperboard className="size-3.5" />, label: t("canvas.audioTools.emptyAudioToVideo"), reason: t("canvas.audioTools.emptyAudioToVideoUnavailable") },
+        const unlock = [
+            { tab: "clone" as const, icon: <Sparkles className="size-3.5" />, label: t("canvas.audioTools.emptyClone") },
+            { tab: "design" as const, icon: <Wand2 className="size-3.5" />, label: t("canvas.audioUnlock.emptyDesign", { defaultValue: "声音设计" }) },
+            { tab: "asr" as const, icon: <Captions className="size-3.5" />, label: t("canvas.audioUnlock.emptyAsr", { defaultValue: "ASR 字幕" }) },
+            { tab: "sfxMusic" as const, icon: <AudioLines className="size-3.5" />, label: t("canvas.audioTools.emptySfx") },
+            { tab: "sfxMusic" as const, icon: <Music2 className="size-3.5" />, label: t("canvas.audioTools.emptyMusic") },
         ];
+        const unavailable = [{ icon: <Clapperboard className="size-3.5" />, label: t("canvas.audioTools.emptyAudioToVideo"), reason: t("canvas.audioTools.emptyAudioToVideoUnavailable") }];
         const btnClass = "flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition hover:bg-black/5 dark:hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40";
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-3" style={{ color: theme.node.placeholder }}>
@@ -77,6 +112,25 @@ export function AudioNodeContent({ node, theme, onRetry, onEmptyAudioAction, onA
                             {item.label}
                         </button>
                     ))}
+                    {unlock.map((item) => (
+                        <button
+                            key={item.label}
+                            type="button"
+                            className={btnClass}
+                            style={{ color: theme.node.text }}
+                            title={item.label}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                setUnlockTab(item.tab);
+                            }}
+                        >
+                            {item.icon}
+                            {item.label}
+                        </button>
+                    ))}
                     {unavailable.map((item) => (
                         <button key={item.label} type="button" className={btnClass} style={{ color: theme.node.text }} disabled title={item.reason} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                             {item.icon}
@@ -84,7 +138,10 @@ export function AudioNodeContent({ node, theme, onRetry, onEmptyAudioAction, onA
                         </button>
                     ))}
                 </div>
-                <span className="text-center text-[11px] leading-4">{t("canvas.audioTools.emptyUnavailableHint")}</span>
+                <span className="text-center text-[11px] leading-4">
+                    {t("canvas.audioUnlock.emptyHint", { defaultValue: "克隆/设计/ASR 为付费调用，弹窗内确认计费后才提交；音效/音乐暂无独立音频契约，点开看去向。" })}
+                </span>
+                <CanvasAudioUnlockDialog open={unlockTab !== null} initialTab={unlockTab ?? "clone"} onClose={() => setUnlockTab(null)} />
             </div>
         );
     }

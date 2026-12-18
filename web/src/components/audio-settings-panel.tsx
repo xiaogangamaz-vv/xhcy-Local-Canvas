@@ -317,6 +317,11 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
                                 {t("settingsPanels.audio.gatedParamsHint")}
                             </div>
+                            <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
+                                {t("canvas.audioUnlock.durationLyricsGated", {
+                                    defaultValue: "时长/歌词参数随音乐生成门控：平台暂无音乐契约（歌词参数只在视频 MV 模型上），不提供假控件；稳定性/停顿标记原生语音无对应参数。",
+                                })}
+                            </div>
                         </SettingGroup>
                     </>
                 ) : null}

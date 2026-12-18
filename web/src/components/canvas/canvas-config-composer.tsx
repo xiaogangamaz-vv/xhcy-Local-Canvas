@@ -12,6 +12,7 @@ import { CONFIG_REFERENCE_PATTERN } from "@/lib/canvas/reference-usage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 import { CanvasNodeReferenceBar, type CanvasReferenceAnnotation } from "./canvas-node-reference-bar";
+import type { ReferenceAddPayload } from "@/lib/canvas/reference-sources";
 import { AudioAuditionButton } from "./canvas-prompt-chip-input";
 import { copyChipSelection, dropChip, makeChipDraggable } from "@/lib/canvas/prompt-chip-dom";
 import { createPromptHistory, filterMentionCandidates, pushPromptHistory, redoPromptHistory, undoPromptHistory } from "@/lib/canvas/prompt-editor-history";
@@ -29,6 +30,7 @@ type CanvasConfigComposerProps = {
     onClose: () => void;
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
+    onAddReference?: (payload: ReferenceAddPayload) => void;
     /** 配置节点的导演风格勾选（原始 metadata 值，组件内消毒后展示）；与 onDirectorSelectionsChange 成对传入才渲染选择器区块。 */
     directorSelections?: DirectorSelection[];
     onDirectorSelectionsChange?: (selections: DirectorSelection[]) => void;
@@ -59,7 +61,7 @@ type MentionState = {
 // @ 引用正则的唯一定义在 lib/canvas/reference-usage（生成侧与未用判定共用同一份），这里只转发保持旧入口。
 export { CONFIG_REFERENCE_PATTERN };
 
-export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, directorSelections, onDirectorSelectionsChange, stylePalette, styleGrading, onStylePaletteChange, onStyleGradingChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange, mode, onFocusNode }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, onAddReference, directorSelections, onDirectorSelectionsChange, stylePalette, styleGrading, onStylePaletteChange, onStyleGradingChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange, mode, onFocusNode }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
@@ -201,7 +203,7 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                 </div>
                 <Button size="small" type="text" className="!h-7 !w-7 !min-w-7 !p-0" icon={<X className="size-3.5" />} onClick={onClose} />
             </div>
-            <CanvasNodeReferenceBar nodeId={nodeId} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} annotation={referenceAnnotation} mode={mode} mentionText={value} onFocusNode={onFocusNode} />
+            <CanvasNodeReferenceBar nodeId={nodeId} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} onAddReference={onAddReference} annotation={referenceAnnotation} mode={mode} mentionText={value} onFocusNode={onFocusNode} />
             <div className="relative rounded-xl">
                 {!value.trim() ? <div className="pointer-events-none absolute left-3 top-2 text-sm leading-7" style={{ color: theme.node.placeholder }}>{t("canvas.composer.placeholder")}</div> : null}
                 <div

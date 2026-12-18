@@ -54,6 +54,27 @@ describe("guessCapability · 英文关键词整词匹配（#12c）", () => {
         expect(guessCapability("flux.1-kontext")).toBe("image");
         expect(guessCapability("nano-banana-2")).toBe("text");
     });
+
+    test("PixVerse 全系与 Kling 均为视频能力（id 不含 video 也不误判）", () => {
+        for (const id of [
+            "pixverse-video",
+            "pixverse-image-avatar",
+            "pixverse-lipsync",
+            "pixverse-motion-control",
+            "pixverse-multi-transition",
+            "pixverse-sound-effect",
+            "pixverse-subject-swap",
+            "pixverse-video-restyle",
+            "pixverse-video-upscale",
+            "pixverse-vibemv-agent",
+            "pixverse-real-estate-agent",
+            "kling-4.5-preview",
+            "kling-video-4.0",
+            "kling-video-4.0-flash",
+        ]) {
+            expect(guessCapability(id)).toBe("video");
+        }
+    });
 });
 
 describe("resolveAgentModelValue (#22 默认 Agent 模型)", () => {

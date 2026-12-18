@@ -27,7 +27,7 @@ export type ToolEffect = "readonly" | "reversible" | "paid";
 export type ToolCatalogEntry = { domain: ToolDomain; visibility: ToolVisibility; group: ToolGroup; effect: ToolEffect };
 
 /**
- * 工具目录：给 schemas.ts 的 53 个工具补上分域、可见性、工具组与副作用等级元数据。
+ * 工具目录：给 schemas.ts 的 56 个工具补上分域、可见性、工具组与副作用等级元数据。
  * 生成判定不在这里另立名单——isGenerationTool 直接查 cost-ledger 的 GENERATION_TOOL_NAMES，
  * 保证审批门、预算计数与外部生成门控永远用同一份生成集。
  */
@@ -79,8 +79,11 @@ export const toolCatalog: Record<ToolName, ToolCatalogEntry> = {
     canvas_episode_check: { domain: "read", visibility: "public", group: "read", effect: "readonly" },
     canvas_get_director_scene: { domain: "read", visibility: "public", group: "read", effect: "readonly" },
     canvas_director_scene_action: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
-    // 截图当前执行面不可用、只回明示原因，不改状态，故 readonly；接真实截图后改 reversible。
-    canvas_director_capture: { domain: "read", visibility: "public", group: "read", effect: "readonly" },
+    // 截图/通道渲染经节点面视口句柄真渲染落图片节点（不扣费），会改画布状态，故 reversible。
+    canvas_director_capture: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
+    canvas_director_render_pass: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
+    canvas_duplicate_nodes: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
+    canvas_group_nodes: { domain: "edit", visibility: "public", group: "layout", effect: "reversible" },
     canvas_list_custom_actions: { domain: "assets", visibility: "public", group: "read", effect: "readonly" },
     canvas_run_custom_action: { domain: "edit", visibility: "public", group: "canvas", effect: "reversible" },
     project_memory_update: { domain: "memory", visibility: "public", group: "task", effect: "reversible" },

@@ -1,5 +1,5 @@
 import {
-    executeCustomAction,
+    executeCustomActionWithMaskFeed,
     useCustomActionStore,
     type CustomAction,
     type CustomActionStep,
@@ -142,7 +142,7 @@ export async function runCustomActionForAgent(input: RunCustomActionInput, host:
     if ("error" in found) throw new Error(found.error);
     const params = input.params && typeof input.params === "object" && !Array.isArray(input.params) ? input.params : {};
     const { action, paramsApplied } = applyCustomActionParams(found.action, params);
-    const result = executeCustomAction(host, action);
+    const result = await executeCustomActionWithMaskFeed(host, action);
     if ("errors" in result) {
         return { actionId: found.action.id, name: found.action.name, applied: 0, failures: result.errors, paramsApplied, paramsReceived: Object.keys(params) };
     }

@@ -12,3 +12,10 @@ interface ImportMetaEnv {
     // Baidu Analytics site ID
     readonly VITE_ANALYTICS_BAIDU_ID?: string;
 }
+
+declare module "imagetracerjs" {
+    const tracer: {
+        imagedataToSVG: (imageData: { width: number; height: number; data: Uint8ClampedArray }, options?: Record<string, unknown> | string) => string;
+    };
+    export default tracer;
+}

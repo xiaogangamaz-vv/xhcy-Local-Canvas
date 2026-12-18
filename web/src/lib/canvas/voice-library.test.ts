@@ -73,6 +73,16 @@ describe("voice-library", () => {
         expect(findVoicePreset(presets, "missing")).toBeUndefined();
     });
 
+    test("cloned voice id round-trips and wins in voicePresetConfig (真克隆落库)", () => {
+        const preset = createVoicePreset({ name: "我的克隆", voice: "alloy", format: "mp3", speed: "1", clonedVoiceId: "my-voice-1", clonedVoiceSource: "clone" }, { id: "c1", now: NOW });
+        expect(preset.clonedVoiceId).toBe("my-voice-1");
+        expect(parseVoiceLibrary(serializeVoiceLibrary([preset]))).toEqual([preset]);
+        expect(voicePresetConfig(preset).audioVoice).toBe("my-voice-1");
+        // 旧存量无 clonedVoiceId 解析不受影响；非法来源整份拒绝。
+        expect(parseVoiceLibrary(serializeVoiceLibrary([sample()]))?.[0].clonedVoiceId).toBeUndefined();
+        expect(parseVoiceLibrary(JSON.stringify({ version: 1, presets: [{ ...sample(), clonedVoiceId: "v", clonedVoiceSource: "bogus" }] }))).toBeNull();
+    });
+
     test("voicePresetConfig maps to AiConfig audio fields", () => {
         expect(voicePresetConfig(sample())).toEqual({ model: "gpt-4o-mini-tts", audioVoice: "nova", audioFormat: "mp3", audioSpeed: "1", audioInstructions: "自然、温暖" });
     });

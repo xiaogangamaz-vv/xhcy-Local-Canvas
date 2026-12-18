@@ -229,3 +229,81 @@ describe("信封 v1→v2 升级 / 导入 / 运行记录（泳道 C）", () => {
         expect(parseCustomActionRuns("broken")).toBeNull();
     });
 });
+
+import { executeCustomActionWithMaskFeed } from "./custom-actions";
+import type { CanvasAgentOp } from "./canvas-agent-ops";
+
+describe("蒙版笔触喂入编辑链（泳道 B）", () => {
+    const strokes = [{ mode: "paint" as const, size: 30, points: [{ x: 5, y: 5 }] }];
+    const sourceNode = (): CanvasNodeData => ({ id: "src", type: CanvasNodeType.Image, title: "原图", position: { x: 0, y: 0 }, width: 200, height: 200, metadata: { content: "data:image/png;base64,AA", maskStrokes: strokes } });
+    const maskAction = (mode?: "image" | "video") =>
+        action([
+            { type: "add_node", ref: "edit", nodeType: "config", prompt: "把标注区换成红色", offsetX: 300, offsetY: 0, maskFrom: { kind: "node", nodeId: "src" } },
+            { type: "run_generation", target: { kind: "ref", ref: "edit" }, mode: mode || "image" },
+        ]);
+
+    test("resolve 产出 maskFeeds，提示词带标注说明", () => {
+        const result = resolveCustomActionOps(maskAction(), { nodes: [sourceNode()], selectedNodeIds: ["src"] });
+        expect("errors" in result).toBe(false);
+        if ("errors" in result) return;
+        expect(result.maskFeeds).toHaveLength(1);
+        expect(result.maskFeeds[0].sourceNodeId).toBe("src");
+        const run = result.ops.find((op) => op.type === "run_generation");
+        expect(run?.type === "run_generation" && run.prompt).toContain("蓝色半透明");
+    });
+
+    test("来源无笔触 / 模式非 image 逐项拦截报错", () => {
+        const noStrokes = sourceNode();
+        noStrokes.metadata = { content: "data:," };
+        const blocked1 = resolveCustomActionOps(maskAction(), { nodes: [noStrokes], selectedNodeIds: ["src"] });
+        expect("errors" in blocked1 && blocked1.errors.join("")).toContain("没有可用的蒙版笔触");
+        const blocked2 = resolveCustomActionOps(maskAction("video"), { nodes: [sourceNode()], selectedNodeIds: ["src"] });
+        expect("errors" in blocked2 && blocked2.errors.join("")).toContain("不支持蒙版");
+    });
+
+    test("假端点栅格化成功：标注图节点+双连线插在派发前，参考顺序原图在前", async () => {
+        const applied: CanvasAgentOp[] = [];
+        const host = {
+            getNodes: () => [sourceNode()],
+            getSelectedNodeIds: () => ["src"],
+            applyOps: (ops: CanvasAgentOp[]) => {
+                applied.push(...ops);
+                return { receipt: { applied: ops.length, failed: [], createdNodes: [] } };
+            },
+        };
+        const outcome = await executeCustomActionWithMaskFeed(host, maskAction(), {
+            record: false,
+            materializeMask: async () => "data:image/png;base64,OVERLAY",
+        });
+        expect(outcome.ok).toBe(true);
+        const types = applied.map((op) => op.type);
+        const runIndex = types.indexOf("run_generation");
+        const overlayAdd = applied.findIndex((op) => op.type === "add_node" && op.metadata?.content === "data:image/png;base64,OVERLAY");
+        expect(overlayAdd).toBeGreaterThan(-1);
+        expect(overlayAdd).toBeLessThan(runIndex);
+        const connects = applied.filter((op) => op.type === "connect_nodes");
+        expect(connects.map((op) => (op.type === "connect_nodes" ? op.fromNodeId : ""))).toEqual(["src", applied[overlayAdd].type === "add_node" ? applied[overlayAdd].id : ""]);
+    });
+
+    test("栅格化失败只摘该步派发并带原文，其余 ops 照常", async () => {
+        const applied: CanvasAgentOp[] = [];
+        const host = {
+            getNodes: () => [sourceNode()],
+            getSelectedNodeIds: () => ["src"],
+            applyOps: (ops: CanvasAgentOp[]) => {
+                applied.push(...ops);
+                return { receipt: { applied: ops.length, failed: [], createdNodes: [] } };
+            },
+        };
+        const outcome = await executeCustomActionWithMaskFeed(host, maskAction(), {
+            record: false,
+            materializeMask: async () => {
+                throw new Error("源图加载失败原文");
+            },
+        });
+        expect(outcome.ok).toBe(true);
+        expect(applied.some((op) => op.type === "run_generation")).toBe(false);
+        expect(applied.some((op) => op.type === "add_node")).toBe(true);
+        if (outcome.ok) expect(outcome.failures.join("")).toContain("源图加载失败原文");
+    });
+});

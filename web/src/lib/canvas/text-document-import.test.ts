@@ -121,13 +121,44 @@ describe("pdf 提取", () => {
         out.set(content, head.length + cmapCompressed.length + 18);
         expect(extractPdfText(out).text).toBe("中文");
     });
-    test("扫描版无文本层 / 乱码 / 加密 / 非 pdf 一律明示失败", () => {
+    test("失败形态细化：扫描版 / 乱码 / 加密 / 非 pdf 分别明示", () => {
         const scanned = makePdf("q 612 0 0 792 0 0 cm /Im1 Do Q"); // 只有图片绘制，无文本算子
-        expect(importTextDocument("scan.pdf", scanned)).toEqual({ ok: false, code: "pdfNoText" });
+        expect(importTextDocument("scan.pdf", scanned)).toEqual({ ok: false, code: "pdfScanned" });
         const garbled = makePdf("BT <E001E002E003E004E005E006> Tj ET"); // 私用区编码，无 ToUnicode
-        expect(importTextDocument("font.pdf", garbled)).toEqual({ ok: false, code: "pdfNoText" });
+        expect(importTextDocument("font.pdf", garbled)).toEqual({ ok: false, code: "pdfGarbled" });
         const encrypted = makePdf("BT (secret) Tj ET", "trailer<</Encrypt 5 0 R>>");
         expect(importTextDocument("lock.pdf", encrypted)).toEqual({ ok: false, code: "pdfEncrypted" });
         expect(importTextDocument("fake.pdf", encode("plain text renamed"))).toMatchObject({ ok: false, code: "corrupt" });
+    });
+
+    test("只有不支持过滤器的流报 pdfUnsupportedFilter 并带过滤器名", () => {
+        const pdf = encode("%PDF-1.4\n2 0 obj<</Length 10/Filter/DCTDecode>>stream\n0123456789\nendstream endobj\n%%EOF");
+        expect(importTextDocument("img.pdf", pdf)).toMatchObject({ ok: false, code: "pdfUnsupportedFilter", detail: "DCTDecode" });
+    });
+
+    test("部分页扫描部分页文本：导入文本部分并警告缺页（可恢复）", () => {
+        const textPage = makePdf("BT (Hello page) Tj ET");
+        const scanStream = zlibSync(strToU8("q 612 0 0 792 0 0 cm /Im1 Do Q"));
+        const head = encode(`%PDF-1.4\n9 0 obj<</Length ${scanStream.length}/Filter/FlateDecode>>stream\n`);
+        const tail = encode("\nendstream endobj\n");
+        const out = new Uint8Array(head.length + scanStream.length + tail.length + textPage.length);
+        out.set(head, 0);
+        out.set(scanStream, head.length);
+        out.set(tail, head.length + scanStream.length);
+        out.set(textPage, head.length + scanStream.length + tail.length);
+        const result = importTextDocument("mixed.pdf", out);
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+            expect(result.text).toContain("Hello page");
+            expect(result.warnings?.join("")).toContain("扫描图片");
+        }
+    });
+
+    test("每种失败形态都有可恢复路径，扫描版不冒充本地 OCR", async () => {
+        const { textImportRecovery } = await import("./text-document-import");
+        expect(textImportRecovery("pdfScanned").action).toBe("externalOcr");
+        expect(textImportRecovery("pdfScanned").hint).toContain("不做 OCR");
+        expect(textImportRecovery("pdfEncrypted").action).toBe("decrypt");
+        expect(textImportRecovery("pdfGarbled").hint).toContain("乱码");
     });
 });

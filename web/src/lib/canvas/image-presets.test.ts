@@ -5,8 +5,8 @@ import { buildImagePresetPrompt, getImagePreset, IMAGE_PRESETS, imagePresetDefau
 import { IMAGE_TOOL_MASK_MARK_COLOR } from "./image-tools";
 
 describe("IMAGE_PRESETS 定义", () => {
-    test("十三预设齐全且 id 不重复（六图片工具 + 七宫格/设定板）", () => {
-        expect(IMAGE_PRESETS.map((preset) => preset.id)).toEqual(["portrait", "mood", "relight", "complete", "replaceText", "elementEdit", "multiAngleGrid", "storyGrid", "sceneSheet", "productSheet", "storyboardGrid25", "lightingCorrection", "beforeAfter"]);
+    test("十四预设齐全且 id 不重复（六图片工具 + 七宫格/设定板 + Mockup 样机）", () => {
+        expect(IMAGE_PRESETS.map((preset) => preset.id)).toEqual(["portrait", "mood", "relight", "complete", "replaceText", "elementEdit", "multiAngleGrid", "storyGrid", "sceneSheet", "productSheet", "storyboardGrid25", "lightingCorrection", "beforeAfter", "mockup"]);
     });
 
     test("每个 select 字段都有非空 options，字段 key 在预设内不重复", () => {
@@ -138,5 +138,15 @@ describe("九宫格/设定板预设模板", () => {
         expect(missingImagePresetFields("beforeAfter", {})).toEqual(["instruction"]);
         expect(buildImagePresetPrompt("beforeAfter", { instruction: "装修成原木风" })).toContain("装修成原木风");
         expect(buildImagePresetPrompt("beforeAfter", {})).toContain("左右分屏");
+    });
+
+    test("Mockup 样机：载体选项/自定义载体进模板，设计不变口径明示", () => {
+        expect(buildImagePresetPrompt("mockup", {})).toContain("产品包装盒正面");
+        expect(buildImagePresetPrompt("mockup", { carrier: "apparel" })).toContain("T 恤");
+        const custom = buildImagePresetPrompt("mockup", { carrier: "custom", instruction: "咖啡杯杯身", extra: "木桌场景" });
+        expect(custom).toContain("咖啡杯杯身");
+        expect(custom).toContain("木桌场景");
+        expect(custom).toContain("不要重绘、不要改字");
+        expect(imagePresetDefaultValues("mockup")).toEqual({ carrier: "packaging" });
     });
 });

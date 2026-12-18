@@ -155,3 +155,25 @@ test("director_scene_action on a locked canvas node is a locked write target; re
     assert.equal(validateToolCall("canvas_get_director_scene", {}, snapshot), null);
     assert.match(String(validateToolCall("canvas_director_capture", { nodeId: "missing" }, snapshot)), /目标节点不存在/);
 });
+
+test("duplicate/group ops on locked nodes are locked write targets; new tools validate targets", () => {
+    const snapshot = {
+        projectId: "p1",
+        title: "p1",
+        nodes: [
+            { id: "a", type: "text", title: "A", position: { x: 0, y: 0 }, width: 200, height: 100, metadata: { locked: true } },
+            { id: "b", type: "text", title: "B", position: { x: 300, y: 0 }, width: 200, height: 100, metadata: {} },
+            { id: "d1", type: "director3d", title: "导演台", position: { x: 0, y: 200 }, width: 400, height: 300, metadata: {} },
+        ],
+        connections: [],
+        selectedNodeIds: [],
+        viewport: { x: 0, y: 0, k: 1 },
+    } as unknown as CanvasSnapshot;
+    assert.deepEqual(findLockedTargets([{ type: "duplicate_nodes", ids: ["a", "b"] }], snapshot).map((n) => n.id), ["a"]);
+    assert.deepEqual(findLockedTargets([{ type: "group_nodes", action: "group", ids: ["b", "a"] }], snapshot).map((n) => n.id), ["a"]);
+    assert.deepEqual(findLockedTargets([{ type: "director_render_pass", nodeId: "d1", pass: "depth" }], snapshot), []);
+    assert.match(String(validateToolCall("canvas_duplicate_nodes", { ids: ["missing"] }, snapshot)), /目标节点不存在/);
+    assert.equal(validateToolCall("canvas_group_nodes", { action: "group", ids: ["a", "b"] }, snapshot), null);
+    assert.match(String(validateToolCall("canvas_director_render_pass", { nodeId: "missing", pass: "depth" }, snapshot)), /目标节点不存在/);
+    assert.equal(validateToolCall("canvas_director_render_pass", { nodeId: "d1", pass: "line" }, snapshot), null);
+});

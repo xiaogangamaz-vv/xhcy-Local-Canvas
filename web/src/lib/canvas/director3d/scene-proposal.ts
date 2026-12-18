@@ -1,4 +1,5 @@
 import { applyDirectorSceneAction, summarizeDirectorScene, type DirectorSceneActionInput } from "./scene-agent";
+import { DIRECTOR_PROPS } from "./props";
 import { sanitizeDirectorScene, type DirectorSceneState } from "./scene";
 
 /**
@@ -61,10 +62,11 @@ export function buildSceneChatPrompt(scene: DirectorSceneState, description: str
         "你是 3D 导演台的场景搭建助手。用户用自然语言描述想要的场景，你输出一组结构化操作提案（增删改物体/机位、姿势、灯光、全景），用户逐项确认后才会真正落场景，所以只提议、不要假设已执行。",
         "坐标系：米，Y 轴向上，地面 y=0；position 是 [x,y,z]；rotationY 是绕 Y 轴弧度；角色 pose 关节角是弧度（headPitch/torsoPitch/armLeftPitch/armRightPitch/legLeftPitch/legRightPitch 俯仰，headYaw 左右转，armLeftSpread/armRightSpread 手臂外展）。",
         "物体 kind 只认：box 方块 / cylinder 圆柱 / sphere 球 / character 角色 / prop 道具 / light 灯光（lightType: point/spot/directional，lightIntensity 0–5）/ empty 空对象 / crowd 群众阵列（crowdRows/crowdCols/crowdSpacing）。",
+        `prop 道具必须带 propId（道具库目录，id=中文名）：${DIRECTOR_PROPS.map((prop) => `${prop.id}=${prop.nameZh}`).join("、")}。不要编造目录外的 propId，目录里没有的物件用 box/cylinder/sphere 拼。`,
         "规则：update/remove 只能引用下面现状里已有的 id；已锁定物体禁止修改或删除；新建物体/机位给清晰中文名；一次最多 40 条 action；只做用户描述要求的事，不要顺手大改无关物体。",
         "只输出一个 JSON 对象，不要解释、不要 Markdown 代码块，格式严格如下：",
         '{"summary":"一句话说明这批提案做了什么","actions":[{"action":"add_object","description":"给用户看的一句话","object":{"kind":"character","name":"男主","position":[0,0,0],"pose":{"armRightPitch":-1.2}}},{"action":"update_object","objectId":"已有物体id","patch":{"position":[1,0,0]}},{"action":"add_camera","camera":{"name":"特写","position":[0,1.6,2.5],"target":[0,1.4,0],"fov":40}},{"action":"set_active_camera","cameraId":"已有机位id"},{"action":"set_panorama","panorama":{"skyColor":"#1a2436"}}]}',
-        "action 只认：add_object / update_object / remove_object / add_camera / update_camera / remove_camera / set_active_camera / add_group / remove_group / set_panorama。字段口径：add_object 用 object{kind,name,position,rotationY,scale,color,visible,groupId,lightType,lightIntensity,bodyHeight,bodyBuild,pose}；update_object 用 objectId+patch（同字段集）；remove_object 用 objectId；add_camera 用 camera{name,position,target,fov}；update_camera 用 cameraId+cameraPatch；remove_camera/set_active_camera 用 cameraId；add_group 用 group{name}；remove_group 用 groupId；set_panorama 用 panorama{imageUrl,rotationY,radius,skyColor} 或 null 清除。color/skyColor 必须是 #rrggbb。",
+        "action 只认：add_object / update_object / remove_object / add_camera / update_camera / remove_camera / set_active_camera / add_group / remove_group / set_panorama / add_keyframe / remove_keyframe。字段口径：add_object 用 object{kind,name,position,rotationY,scale,color,visible,groupId,propId,lightType,lightIntensity,crowdRows,crowdCols,crowdSpacing,bodyHeight,bodyBuild,pose}；update_object 用 objectId+patch（同字段集）；remove_object 用 objectId；add_camera 用 camera{name,position,target,fov,followObjectId,lookAtObjectId}（follow/lookAt 引用已有物体 id，传 null 清除）；update_camera 用 cameraId+cameraPatch；remove_camera/set_active_camera 用 cameraId；add_group 用 group{name}；remove_group 用 groupId；set_panorama 用 panorama{imageUrl,rotationY,radius,skyColor} 或 null 清除；add_keyframe 用 keyframe{targetKind:camera/object,targetId,property:position/target/rotationY/fov,time 秒,value,easing:linear/easeIn/easeOut/easeInOut/step}（target/fov 只适用于机位）；remove_keyframe 用 trackId+keyframeTime。color/skyColor 必须是 #rrggbb。",
         ...(history.length ? ["", "此前对话（供理解上下文）：", ...history.map((message) => `${message.role === "user" ? "用户" : "助手"}：${message.text}`)] : []),
         "",
         "当前场景现状：",

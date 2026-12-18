@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Image as ImageIcon, Images, Play, RefreshCw, Upload, Video, VideoOff } from "lucide-react";
+import { Clapperboard, Image as ImageIcon, Images, Play, RefreshCw, Upload, Video, VideoOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { CanvasTheme } from "@/lib/canvas-theme";
@@ -13,8 +13,24 @@ import { CanvasNodeType } from "@/types/canvas";
 import { loadVideoPlayback, saveVideoPlayback } from "@/services/video-playback-storage";
 import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
 import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
+import { CanvasVideoChainDialog } from "../canvas-video-chain-dialog";
+import { CanvasResultStackBar, CanvasResultStackCards } from "@/components/canvas/canvas-result-stack-bar";
+import { BatchFrame } from "./image-node-content";
+import { primarySlot, stackSlots } from "@/lib/canvas/result-stack";
 
-export function VideoNodeContent({ node, theme, onRetry, pluginContext }: CanvasNodeContentProps) {
+export function VideoNodeContent(props: CanvasNodeContentProps) {
+    const slots = stackSlots(props.node);
+    if (slots.length <= 1) return <VideoNodeFace {...props} />;
+    return (
+        <BatchFrame batchCount={slots.length} batchExpanded={props.batchExpanded}>
+            {props.batchExpanded ? <CanvasResultStackCards node={props.node} onSetPrimary={props.onSetBatchPrimary} onDuplicate={props.onDuplicateBatchImage} onDownload={props.onDownloadBatchImage} onRetry={props.onRetryBatchImage} onDelete={props.onDeleteBatchImage} /> : null}
+            <VideoNodeFace {...props} />
+            <CanvasResultStackBar node={props.node} batchExpanded={props.batchExpanded} onToggleBatch={props.onToggleBatch} onSetPrimary={props.onSetBatchPrimary} />
+        </BatchFrame>
+    );
+}
+
+function VideoNodeFace({ node, theme, onRetry, pluginContext }: CanvasNodeContentProps) {
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const hoverPlayEnabled = useCanvasPreferencesStore((state) => state.videoHoverPlay);
@@ -29,6 +45,7 @@ export function VideoNodeContent({ node, theme, onRetry, pluginContext }: Canvas
     const [attempt, setAttempt] = useState(0);
     // 封面 img 加载失败只隐藏封面、退回播放占位，绝不判源缺失（封面死≠视频源死）。
     const [posterHidden, setPosterHidden] = useState(false);
+    const [chainOpen, setChainOpen] = useState(false);
     // 播放记录条目晚到时触发一次应用（原生播放器降级态元素先挂载的场景）。
     const [entryVersion, setEntryVersion] = useState(0);
     const content = node.metadata?.content;
@@ -139,7 +156,24 @@ export function VideoNodeContent({ node, theme, onRetry, pluginContext }: Canvas
         [],
     );
 
-    if (!content) return <EmptyVideoContent node={node} theme={theme} pluginContext={pluginContext} />;
+    if (!content) {
+        // 堆叠生成中/全失败：主槽位状态面（失败带原文），不落空状态直达动作。
+        const slot = primarySlot(node);
+        if (slot && stackSlots(node).length > 1)
+            return (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: theme.node.text }}>
+                    {slot.status === "error" ? (
+                        <span className="select-text whitespace-pre-wrap break-words text-xs leading-5">{slot.errorDetails || t("canvas.node.failed")}</span>
+                    ) : (
+                        <>
+                            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+                            <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span>
+                        </>
+                    )}
+                </div>
+            );
+        return <EmptyVideoContent node={node} theme={theme} pluginContext={pluginContext} />;
+    }
     const handleSourceError = () => {
         const atContent = content;
         if (!storageKey) {
@@ -247,6 +281,25 @@ export function VideoNodeContent({ node, theme, onRetry, pluginContext }: Canvas
                 <img src={posterUrl} alt={node.title} draggable={false} decoding="async" className="pointer-events-none block h-full w-full select-none object-contain" onError={() => setPosterHidden(true)} />
             ) : null}
             {!playing && !posterFailed ? <VideoPlayButton theme={theme} label={t("canvas.node.playVideo")} showIcon={!hovering} onPlay={() => setPlaying(true)} /> : null}
+            {pluginContext ? (
+                <button
+                    type="button"
+                    title={t("canvas.videoChains.entryTitle", { defaultValue: "生成正片 / 智能续写一键编排" })}
+                    className="absolute bottom-2 left-2 z-20 flex h-7 items-center gap-1 rounded-lg border px-2 text-xs shadow-sm transition hover:opacity-85"
+                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        setChainOpen(true);
+                    }}
+                >
+                    <Clapperboard className="size-3.5" />
+                    {t("canvas.videoChains.entry", { defaultValue: "编排链" })}
+                </button>
+            ) : null}
+            {pluginContext ? <CanvasVideoChainDialog node={node} pluginContext={pluginContext} open={chainOpen} onClose={() => setChainOpen(false)} /> : null}
         </div>
     );
 }

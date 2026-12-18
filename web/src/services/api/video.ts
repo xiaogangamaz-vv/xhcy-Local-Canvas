@@ -12,6 +12,7 @@ import { parseImageSeed } from "./image";
 import { isNetworkLayerFailure, isPlatformImageChannel } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
 import { readApiErrorMessage, readAxiosError } from "./request";
+import { buildContractVideoBody, videoModelCapability } from "./video-model-contract";
 import { isMinimaxVideoModel, resolveMinimaxVideoResolution } from "./video-platform-compat";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -246,12 +247,50 @@ async function buildOpenAIVideoContent(references: ReferenceImage[], options: Vi
     return items;
 }
 
-async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
+/**
+ * 组装 OpenAI 格式视频创建请求体。平台渠道 + 已核实契约的模型（PixVerse 11，见
+ * video-model-contract）按契约组装：契约拒绝的字段（顶层 prompt/size/ratio/seed 等）不发，
+ * 输入组合不满足契约时发送前抛错（未提交、未计费）；其余模型（含 Kling 未登记契约）走通用组装。
+ */
+async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<Record<string, unknown>> {
+    const sentModel = modelOptionName(model);
+    const capability = isPlatformImageChannel(config.baseUrl) ? videoModelCapability(sentModel) : undefined;
+    if (capability?.contractVerified) {
+        const [imageUrls, videoUrls, audioUrls] = await Promise.all([
+            Promise.all(references.map((image) => imageToDataUrl(image))),
+            Promise.all((options?.videos || []).map(async (video) => readFileAsDataUrl(await referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)))),
+            Promise.all((options?.audios || []).map(async (audio) => readFileAsDataUrl(await referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)))),
+        ]);
+        const result = buildContractVideoBody({
+            model: sentModel,
+            prompt,
+            imageUrls,
+            videoUrls,
+            audioUrls,
+            sourceVideos: (options?.videos || []).map((video) => ({ bytes: video.bytes, width: video.width, height: video.height })),
+            // 契约时长不走通用 4–30 钳制（PixVerse 有 1–3 秒与 16 秒上限等档位），原值交契约校验，越界发送前明示。
+            duration: Math.floor(Number(config.videoSeconds)) || 6,
+            vquality: config.vquality,
+            ratio: inferVideoRatio(config.size || "auto"),
+            videoMode: config.videoMode,
+            seed: parseImageSeed(config.seed),
+            generateAudio: boolConfig(config.videoGenerateAudio, true),
+            subMode: config.videoSubMode,
+            modelVersion: config.videoModelVersion,
+            motionMode: config.videoMotionMode,
+            ttsSpeakerId: config.videoTtsSpeakerId,
+            ttsContent: config.videoTtsContent,
+            restyleId: config.videoRestyleId,
+            originalSound: boolConfig(config.videoOriginalSound || "", false),
+        });
+        if (!result.ok) throw new Error(i18n.t(`apiErrors.${result.error.key}`, { ...result.error.params, defaultValue: result.error.default }));
+        return result.body;
+    }
     const mode = resolveVideoMode(config.videoMode, references.length);
     const ratio = inferVideoRatio(config.size || "16:9");
     const content = await buildOpenAIVideoContent(references, options, mode);
     const body: Record<string, unknown> = {
-        model: modelOptionName(model),
+        model: sentModel,
         prompt,
         resolution: resolveVideoResolutionForCreate(config, model),
         duration: Number(normalizeVideoSeconds(config.videoSeconds)) || 6,
@@ -264,6 +303,54 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     // OpenAI 格式路径（含平台）照发；Gemini 路径不发（其 seed 支持未核实）。
     const seed = parseImageSeed(config.seed);
     if (seed !== undefined) body.seed = seed;
+    return body;
+}
+
+export type PixverseTtsSpeaker = { speakerId: string; name: string; gender?: string };
+export type PixverseRestylePreset = { restyleId: number; name: string };
+
+const pixverseLookupCache = new Map<string, unknown>();
+
+/**
+ * 拉契约 lookup 表（TTS 说话人 / 转绘预设风格，GET /video/pixverse/*，只读不计费）。
+ * 直连网络层失败时回退 Agent 代理（与视频提交/轮询同一口径）；失败抛原文，参数面显形。
+ * 结果按渠道缓存，同一会话不重复拉。
+ */
+async function fetchPixverseLookup<T>(config: AiConfig, path: string, parse: (payload: unknown) => T): Promise<T> {
+    const cacheKey = `${config.baseUrl}|${path}`;
+    const cached = pixverseLookupCache.get(cacheKey);
+    if (cached !== undefined) return cached as T;
+    let payload: unknown;
+    try {
+        payload = (await axios.get(aiApiUrl(config, path), { headers: aiHeaders(config) })).data;
+    } catch (error) {
+        if (!isNetworkLayerFailure(error)) throw new Error(readAxiosError(error, apiText("videoLookupFailed", { defaultValue: "拉取平台选项表失败" })));
+        const proxied = await proxyVideoRequest({ baseUrl: config.baseUrl, apiKey: config.apiKey, method: "GET", path });
+        if (!proxied) throw new Error(readAxiosError(error, apiText("videoLookupFailed", { defaultValue: "拉取平台选项表失败" })));
+        if (proxied.status < 200 || proxied.status >= 300) throw new Error(readApiErrorMessage(proxied.data) || apiText("videoLookupFailed", { defaultValue: "拉取平台选项表失败" }));
+        payload = proxied.data;
+    }
+    const parsed = parse(payload);
+    pixverseLookupCache.set(cacheKey, parsed);
+    return parsed;
+}
+
+export function fetchPixverseTtsSpeakers(config: AiConfig): Promise<PixverseTtsSpeaker[]> {
+    return fetchPixverseLookup(config, "/video/pixverse/tts-speakers", (payload) => {
+        const speakers = (payload as { speakers?: Array<{ speaker_id?: string; name?: string; gender?: string }> })?.speakers || [];
+        return speakers.filter((item) => item.speaker_id).map((item) => ({ speakerId: String(item.speaker_id), name: item.name || String(item.speaker_id), gender: item.gender }));
+    });
+}
+
+export function fetchPixverseRestylePresets(config: AiConfig): Promise<PixverseRestylePreset[]> {
+    return fetchPixverseLookup(config, "/video/pixverse/restyle-list", (payload) => {
+        const presets = (payload as { presets?: Array<{ restyle_id?: number; name?: string }> })?.presets || [];
+        return presets.filter((item) => Number(item.restyle_id) >= 1).map((item) => ({ restyleId: Number(item.restyle_id), name: item.name || String(item.restyle_id) }));
+    });
+}
+
+async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
+    const body = await buildOpenAIVideoBody(config, model, prompt, references, options);
     try {
         const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, VIDEO_PATH), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data);
         const taskId = readVideoTaskId(created);

@@ -5,6 +5,7 @@
  */
 
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage, type CanvasNodeMetadata } from "@/types/canvas";
+import { nodeStackCount, primarySlotId, sanitizeRating, stackSlots } from "./result-stack";
 import { createSubject, loadSubjectLibrary, saveSubjectLibrary, type NewSubject, type Subject, type SubjectLibraryLoad } from "./subject-library";
 
 export type NodeContextActionAvailability = {
@@ -14,6 +15,14 @@ export type NodeContextActionAvailability = {
     download: boolean;
     copyJson: boolean;
     copyTaskId: boolean;
+    /** 评分星级：有内容的结果类节点（图片/视频/音频/文本）。 */
+    rate: boolean;
+    rating?: number;
+    /** 删除其他结果：堆叠 >1（四类统一）。 */
+    deleteOthers: boolean;
+    /** 全景查看：有内容的图片节点（建全景节点承接）。 */
+    panorama: boolean;
+    videoEditChain: boolean;
 };
 
 /** 批次主图（primaryImageId 命中优先，否则首张）；非批次返回 undefined。 */
@@ -70,7 +79,7 @@ export function hasDownloadableMedia(node: CanvasNodeData): boolean {
 export type ExpandedNodeDescriptor = {
     /** 来源批次项 id（images/texts 的条目 id），接线方据此可回查原项。 */
     sourceItemId: string;
-    kind: "image" | "text";
+    kind: "image" | "text" | "video" | "audio";
     /** 是否原批次主项。 */
     primary: boolean;
     title: string;
@@ -89,22 +98,24 @@ export type ExpandedNodeDescriptor = {
 export function expandBatchPlan(node: CanvasNodeData): ExpandedNodeDescriptor[] {
     const images = node.type === CanvasNodeType.Image ? node.metadata?.images || [] : [];
     const texts = node.type === CanvasNodeType.Text ? node.metadata?.texts || [] : [];
-    const items = images.length > 1 ? images : texts.length > 1 ? texts : [];
+    const slots = stackSlots(node);
+    const items = images.length > 1 ? images : texts.length > 1 ? texts : slots.length > 1 ? slots : [];
     if (!items.length) return [];
     const columns = Math.min(items.length, 4);
     const gap = 18;
     const startX = node.position.x + node.width + 96;
-    const baseTitle = node.title?.trim() || (images.length > 1 ? "image" : "text");
+    const kind = images.length > 1 ? "image" : texts.length > 1 ? "text" : node.type === CanvasNodeType.Video ? "video" : "audio";
+    const baseTitle = node.title?.trim() || kind;
     return items.map((item, index) => {
         const position = {
             x: startX + (index % columns) * (node.width + gap),
             y: node.position.y + Math.floor(index / columns) * (node.height + gap),
         };
-        if (images.length > 1) {
+        if (kind === "image") {
             const image = item as CanvasNodeImage;
             return {
                 sourceItemId: image.id,
-                kind: "image" as const,
+                kind,
                 primary: image.id === (node.metadata?.primaryImageId || images[0]?.id),
                 title: `${baseTitle} ${index + 1}`,
                 position,
@@ -120,6 +131,29 @@ export function expandBatchPlan(node: CanvasNodeData): ExpandedNodeDescriptor[] 
                     prompt: node.metadata?.prompt,
                     status: image.status,
                     errorDetails: image.errorDetails,
+                },
+            };
+        }
+        if (kind === "video" || kind === "audio") {
+            const slot = item as (typeof slots)[number];
+            return {
+                sourceItemId: slot.id,
+                kind,
+                primary: slot.id === primarySlotId(node),
+                title: `${baseTitle} ${index + 1}`,
+                position,
+                width: node.width,
+                height: node.height,
+                metadata: {
+                    content: slot.content,
+                    storageKey: slot.storageKey,
+                    bytes: slot.bytes,
+                    mimeType: slot.mimeType,
+                    durationMs: slot.durationMs,
+                    prompt: node.metadata?.prompt,
+                    model: node.metadata?.model,
+                    status: slot.status,
+                    errorDetails: slot.errorDetails,
                 },
             };
         }
@@ -144,6 +178,7 @@ export function expandBatchPlan(node: CanvasNodeData): ExpandedNodeDescriptor[] 
 }
 
 export function nodeContextActionAvailability(node: CanvasNodeData): NodeContextActionAvailability {
+    const hasResultContent = Boolean(node.metadata?.content) || Boolean(nodeImageContent(node)) || Boolean(node.metadata?.texts?.some((text) => text.content));
     return {
         createSubject: node.type === CanvasNodeType.Image && Boolean(nodeImageContent(node)),
         expandAll: expandBatchPlan(node).length > 0,
@@ -151,6 +186,11 @@ export function nodeContextActionAvailability(node: CanvasNodeData): NodeContext
         download: hasDownloadableMedia(node),
         copyJson: true,
         copyTaskId: Boolean(extractNodeTaskId(node)),
+        rate: hasResultContent && (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio || node.type === CanvasNodeType.Text),
+        rating: sanitizeRating(node.metadata?.rating),
+        deleteOthers: nodeStackCount(node) > 1,
+        panorama: node.type === CanvasNodeType.Image && Boolean(nodeImageContent(node)),
+        videoEditChain: node.type === CanvasNodeType.Video && Boolean(node.metadata?.content),
     };
 }
 

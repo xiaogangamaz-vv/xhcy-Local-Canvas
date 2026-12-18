@@ -115,3 +115,13 @@ describe("scene proposal parse/apply", () => {
         expect(trimSceneChatHistory(messages.slice(0, 3)).trimmed).toBe(false);
     });
 });
+
+describe("scene chat prompt coverage", () => {
+    test("prompt carries prop catalog, keyframe actions and camera follow/lookAt fields", () => {
+        const prompt = buildSceneChatPrompt(createDefaultDirectorScene(), "雨夜街头加路灯，机位推近");
+        expect(prompt).toContain("streetlight=路灯");
+        expect(prompt).toContain("add_keyframe");
+        expect(prompt).toContain("followObjectId");
+        expect(prompt).toContain("crowdRows");
+    });
+});

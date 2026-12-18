@@ -20,7 +20,8 @@ export const VOICE_LIBRARY_VERSION = 1;
 
 /**
  * 存为音色的参考样本（泳道D）：生成/上传音频命名存入时记下样本出处。
- * 平台暂无声音克隆模型，样本只是参考/试听，应用预设时不会把样本发给上游，
+ * 样本本身只是参考/试听，应用预设时不会把样本发给上游；真克隆走克隆入口
+ * 拿 clonedVoiceId 后应用预设才真发声（见 VoicePreset.clonedVoiceId）。
  * 实际生效的仍是 voice/format/speed/instructions 参数组（UI 必须如实说明）。
  * storageKey 优先（本地媒体存储），content 只存非 data: 的短 URL，避免大 base64 进音色库。
  */
@@ -46,6 +47,14 @@ export type VoicePreset = {
     instructions: string;
     /** 参考样本（存为音色时写入；纯参数预设无此字段，旧存量解析不受影响）。 */
     sample?: VoicePresetSample;
+    /**
+     * 平台真克隆/设计音色的 voice_id（收尾批泳道 C）：有此字段时应用预设把
+     * audioVoice 设为该 id，走 MiniMax 原生合成真发声；voice 字段仍保留
+     * OpenAI 形预设音色作无原生渠道时的回退。首次合成收音色费（平台口径）。
+     */
+    clonedVoiceId?: string;
+    /** clonedVoiceId 来源：clone 克隆 / design 设计。 */
+    clonedVoiceSource?: "clone" | "design";
     createdAt: string;
     updatedAt: string;
 };
@@ -58,6 +67,8 @@ export type NewVoicePreset = {
     speed: string;
     instructions?: string;
     sample?: VoicePresetSample;
+    clonedVoiceId?: string;
+    clonedVoiceSource?: "clone" | "design";
 };
 
 /** 预设落到 AiConfig 上的参数组（与 buildAudioGenerationMetadata 读取的字段同名）。 */
@@ -103,6 +114,7 @@ export function createVoicePreset(input: NewVoicePreset, options?: { id?: string
         speed: parseSpeed(input.speed) ?? "1",
         instructions: typeof input.instructions === "string" ? input.instructions : "",
         ...(sanitizeVoiceSample(input.sample) ? { sample: sanitizeVoiceSample(input.sample) } : {}),
+        ...(typeof input.clonedVoiceId === "string" && input.clonedVoiceId.trim() ? { clonedVoiceId: input.clonedVoiceId.trim(), clonedVoiceSource: input.clonedVoiceSource === "design" ? ("design" as const) : ("clone" as const) } : {}),
         createdAt: now,
         updatedAt: now,
     };
@@ -120,6 +132,8 @@ export function updateVoicePreset(presets: VoicePreset[], id: string, patch: Par
                   format: patch.format !== undefined ? (isKnownFormat(patch.format) ? patch.format : preset.format) : preset.format,
                   speed: patch.speed !== undefined ? (parseSpeed(patch.speed) ?? preset.speed) : preset.speed,
                   sample: patch.sample !== undefined ? sanitizeVoiceSample(patch.sample) : preset.sample,
+                  clonedVoiceId: patch.clonedVoiceId !== undefined ? (patch.clonedVoiceId.trim() ? patch.clonedVoiceId.trim() : undefined) : preset.clonedVoiceId,
+                  clonedVoiceSource: patch.clonedVoiceSource !== undefined ? patch.clonedVoiceSource : preset.clonedVoiceSource,
                   id: preset.id,
                   createdAt: preset.createdAt,
                   updatedAt: now ?? new Date().toISOString(),
@@ -140,7 +154,7 @@ export function findVoicePreset(presets: VoicePreset[], id: string): VoicePreset
 export function voicePresetConfig(preset: VoicePreset): VoicePresetConfig {
     return {
         model: preset.model,
-        audioVoice: preset.voice,
+        audioVoice: preset.clonedVoiceId?.trim() ? preset.clonedVoiceId.trim() : preset.voice,
         audioFormat: preset.format,
         audioSpeed: preset.speed,
         audioInstructions: preset.instructions,
@@ -166,6 +180,8 @@ function parseVoicePreset(value: unknown): VoicePreset | null {
     if (raw.sample !== undefined && (typeof raw.sample !== "object" || raw.sample === null || Array.isArray(raw.sample))) return null;
     const sample = raw.sample === undefined ? undefined : sanitizeVoiceSample(raw.sample);
     if (raw.sample !== undefined && !sample) return null;
+    if (raw.clonedVoiceId !== undefined && (typeof raw.clonedVoiceId !== "string" || !raw.clonedVoiceId.trim() || raw.clonedVoiceId.length > 256)) return null;
+    if (raw.clonedVoiceSource !== undefined && raw.clonedVoiceSource !== "clone" && raw.clonedVoiceSource !== "design") return null;
     if (typeof raw.createdAt !== "string" || typeof raw.updatedAt !== "string") return null;
     return {
         id: raw.id,
@@ -176,6 +192,7 @@ function parseVoicePreset(value: unknown): VoicePreset | null {
         speed,
         instructions: typeof raw.instructions === "string" ? raw.instructions : "",
         ...(sample ? { sample } : {}),
+        ...(typeof raw.clonedVoiceId === "string" && raw.clonedVoiceId.trim() ? { clonedVoiceId: raw.clonedVoiceId.trim(), clonedVoiceSource: raw.clonedVoiceSource === "design" ? ("design" as const) : ("clone" as const) } : {}),
         createdAt: raw.createdAt,
         updatedAt: raw.updatedAt,
     };

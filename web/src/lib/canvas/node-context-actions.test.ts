@@ -81,9 +81,9 @@ describe("hasDownloadableMedia / availability", () => {
 
     test("可用性按类型/内容条件显隐", () => {
         const image = nodeContextActionAvailability(node({ metadata: { content: "data:image/png;base64,AA", prompt: "p", taskId: "t-1" } }));
-        expect(image).toEqual({ createSubject: true, expandAll: false, copyText: true, download: true, copyJson: true, copyTaskId: true });
+        expect(image).toEqual({ createSubject: true, expandAll: false, copyText: true, download: true, copyJson: true, copyTaskId: true, rate: true, rating: undefined, deleteOthers: false, panorama: true, videoEditChain: false });
         const empty = nodeContextActionAvailability(node({}));
-        expect(empty).toEqual({ createSubject: false, expandAll: false, copyText: false, download: false, copyJson: true, copyTaskId: false });
+        expect(empty).toEqual({ createSubject: false, expandAll: false, copyText: false, download: false, copyJson: true, copyTaskId: false, rate: false, rating: undefined, deleteOthers: false, panorama: false, videoEditChain: false });
     });
 });
 
@@ -206,5 +206,28 @@ describe("subjectDraftFromImageNode / saveImageNodeAsSubject", () => {
         );
         await flush();
         expect(String((bad.error as Error)?.message)).toContain("无本地存储引用");
+    });
+});
+
+describe("右键补齐可用性（收尾批泳道 A）", () => {
+    test("评分/删其他/全景按内容与堆叠显隐，视频堆叠可展开", () => {
+        const image = node({ metadata: { content: "a.png", rating: 4, images: [{ id: "a", status: "success", content: "a.png", naturalWidth: 1, naturalHeight: 1, bytes: 1, mimeType: "image/png" }, { id: "b", status: "success", content: "b.png", naturalWidth: 1, naturalHeight: 1, bytes: 1, mimeType: "image/png" }] } });
+        const availability = nodeContextActionAvailability(image);
+        expect(availability.rate).toBe(true);
+        expect(availability.rating).toBe(4);
+        expect(availability.deleteOthers).toBe(true);
+        expect(availability.panorama).toBe(true);
+
+        const video: CanvasNodeData = { id: "v", type: CanvasNodeType.Video, title: "v", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: { content: "a.mp4", primaryVideoId: "a", videos: [{ id: "a", status: "success", content: "a.mp4" }, { id: "b", status: "error", content: "", errorDetails: "原文" }] } };
+        expect(nodeContextActionAvailability(video).deleteOthers).toBe(true);
+        expect(nodeContextActionAvailability(video).panorama).toBe(false);
+        const plan = expandBatchPlan(video);
+        expect(plan).toHaveLength(2);
+        expect(plan[0].kind).toBe("video");
+        expect(plan[1].metadata.errorDetails).toBe("原文");
+
+        const empty = node({ metadata: {} });
+        expect(nodeContextActionAvailability(empty).rate).toBe(false);
+        expect(nodeContextActionAvailability(empty).deleteOthers).toBe(false);
     });
 });

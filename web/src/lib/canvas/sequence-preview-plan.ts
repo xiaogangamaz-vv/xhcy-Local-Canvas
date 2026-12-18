@@ -73,6 +73,12 @@ export type SequencePreviewTransition = {
     kind: SequenceTransitionKind;
     /** 窗口时长（秒）；cut 为 0。 */
     durationSec: number;
+    /**
+     * 预览是否为近似渲染（泳道 B 标注一致性）：非 cut 转场的邻段在预览里是
+     * 定格帧（入点/尾帧）而非真实运动画面，pixel-dissolve 更是 CSS 近似；
+     * 播放器对所有 approximate 转场统一标注，不再只标 pixel-dissolve。
+     */
+    approximate: boolean;
     /** 窗口起点/边界/终点（预览坐标），窗口以边界为中心。 */
     startSec: number;
     boundarySec: number;
@@ -220,6 +226,7 @@ export function compileSequencePreviewPlan(film: FilmSequence): SequencePreviewP
         const transition: SequencePreviewTransition = {
             kind,
             durationSec,
+            approximate: kind !== "cut" && durationSec > 0,
             startSec: round3(boundarySec - durationSec / 2),
             boundarySec,
             endSec: round3(boundarySec + durationSec / 2),
@@ -329,4 +336,40 @@ export function previewSubtitleAt(plan: SequencePreviewPlan, timeSec: number): S
 /** 预览坐标 t 命中的文本片段（可多条叠加）。 */
 export function previewTextClipsAt(plan: SequencePreviewPlan, timeSec: number): SequencePreviewTextClip[] {
     return plan.textClips.filter((clip) => timeSec >= clip.previewStartSec && timeSec < clip.previewEndSec);
+}
+
+export type SequenceTransitionVisual = {
+    /** 缓动后的进度 0..1（smoothstep，起止柔和）。 */
+    eased: number;
+    /** from 层不透明度。 */
+    fromOpacity: number;
+    /** to 层不透明度。 */
+    toOpacity: number;
+    /** fade-black/white 过渡层不透明度（其余为 0）。 */
+    overlayOpacity: number;
+    /** pixel-dissolve 的 CSS filter（其余 undefined）。 */
+    filter?: string;
+};
+
+/**
+ * 转场视觉参数（纯函数，播放器与单测共用一份口径）：
+ * - dissolve：smoothstep 缓动交叉淡化（此前线性，起止生硬）；
+ * - fade-black/white：过渡层三角波，边界处全覆盖换段；
+ * - pixel-dissolve：4 级阶梯透明度 + 中段最强 blur 的 CSS 近似（标注 approximate）；
+ * - cut：直接切换。
+ * progress 钳制 0..1。
+ */
+export function previewTransitionVisual(kind: SequenceTransitionKind, progress: number): SequenceTransitionVisual {
+    const p = clamp(Number.isFinite(progress) ? progress : 0, 0, 1);
+    const eased = round3(p * p * (3 - 2 * p));
+    if (kind === "cut") return { eased: p >= 0.5 ? 1 : 0, fromOpacity: p >= 0.5 ? 0 : 1, toOpacity: p >= 0.5 ? 1 : 0, overlayOpacity: 0 };
+    if (kind === "fade-black" || kind === "fade-white") {
+        return { eased, fromOpacity: p < 0.5 ? 1 : 0, toOpacity: p < 0.5 ? 0 : 1, overlayOpacity: round3(p < 0.5 ? eased * 2 : (1 - eased) * 2) };
+    }
+    if (kind === "pixel-dissolve") {
+        const stepped = Math.round(eased * 4) / 4;
+        const blurPx = round3((1 - Math.abs(p - 0.5) * 2) * 6);
+        return { eased, fromOpacity: round3(1 - stepped), toOpacity: stepped, overlayOpacity: 0, filter: `blur(${blurPx}px) contrast(1.15)` };
+    }
+    return { eased, fromOpacity: round3(1 - eased), toOpacity: eased, overlayOpacity: 0 };
 }

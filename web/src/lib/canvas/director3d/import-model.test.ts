@@ -121,3 +121,33 @@ describe("depthToLineArt", () => {
         expect(blackAt(7, 4)).toBe(false);
     });
 });
+
+describe("ply splat opacity filtering", () => {
+    const splatPly = (rows: string[]) =>
+        [
+            "ply",
+            "format ascii 1.0",
+            `element vertex ${rows.length}`,
+            "property float x",
+            "property float y",
+            "property float z",
+            "property float f_dc_0",
+            "property float f_dc_1",
+            "property float f_dc_2",
+            "property float opacity",
+            "end_header",
+            ...rows,
+        ].join("\n");
+
+    test("low-opacity floaters are dropped and counted, opaque points kept", () => {
+        // opacity 是 logit：2 → sigmoid≈0.88 保留；-6 → ≈0.002 过滤。
+        const cloud = parsePlyPointCloud(bytes(splatPly(["0 0 0 0 0 0 2", "9 9 9 0 0 0 -6", "1 0 0 0 0 0 0"])).buffer as ArrayBuffer);
+        expect(cloud.count).toBe(2);
+        expect(cloud.droppedLowOpacity).toBe(1);
+        expect([...cloud.positions]).toEqual([0, 0, 0, 1, 0, 0]);
+    });
+
+    test("all points filtered out fails visibly instead of an empty cloud", () => {
+        expect(() => parsePlyPointCloud(bytes(splatPly(["0 0 0 0 0 0 -9"])).buffer as ArrayBuffer)).toThrow("全部因 opacity 过低被过滤");
+    });
+});

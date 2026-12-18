@@ -19,7 +19,7 @@ export type CanvasImagePresetDialogProps = {
     dataUrl: string;
     open: boolean;
     onClose: () => void;
-    onConfirm: (presetId: ImagePresetId, prompt: string) => void;
+    onConfirm: (presetId: ImagePresetId, prompt: string, values: ImagePresetValues) => void;
     initialPresetId?: ImagePresetId;
 };
 
@@ -110,7 +110,12 @@ export function CanvasImagePresetDialog({ dataUrl, open, onClose, onConfirm, ini
                     <Button size="large" onClick={onClose}>
                         {t("common.cancel")}
                     </Button>
-                    <Button type="primary" size="large" icon={<WandSparkles className="size-4" />} disabled={missing.length > 0} onClick={() => onConfirm(presetId, prompt)}>
+                    {presetId === "elementEdit" ? (
+                        <div className="text-xs" style={{ color: theme.node.muted }}>
+                            {t("canvas.imagePresets.elementChainHint", { defaultValue: "确认后先尝试图层分离候选链（额外一次计费调用）定位目标图层；失败或未命中将回退提示词预设，并明示非真分割。" })}
+                        </div>
+                    ) : null}
+                    <Button type="primary" size="large" icon={<WandSparkles className="size-4" />} disabled={missing.length > 0} onClick={() => onConfirm(presetId, prompt, values)}>
                         {t("canvas.imagePresets.confirm")}
                     </Button>
                 </div>

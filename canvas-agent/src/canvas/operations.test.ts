@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { buildCanvasToolRequest } from "./operations.js";
-import { canvasOpSchema, toolInputSchemas, toolNames } from "./schemas.js";
+import { GENERATION_TOOL_NAMES } from "../agent/cost-ledger.js";
+import { canvasOpSchema, toolDescriptions, toolInputSchemas, toolNames } from "./schemas.js";
 
 function opsOf(name: Parameters<typeof buildCanvasToolRequest>[0], input: Record<string, unknown>) {
     const request = buildCanvasToolRequest(name, input, null);
@@ -163,4 +164,27 @@ test("director tools translate into director_scene / director_scene_action / dir
     assert.equal(toolInputSchemas.canvas_run_custom_action.safeParse({ name: "生图", params: { 主体: "橘猫" } }).success, true);
     assert.equal(toolInputSchemas.canvas_run_custom_action.safeParse({ params: "橘猫" }).success, false);
     assert.equal(toolInputSchemas.canvas_list_custom_actions.safeParse({}).success, true);
+});
+
+test("render pass / duplicate / group tools translate into ops with shared schemas", () => {
+    assert.deepEqual(opsOf("canvas_director_render_pass", { nodeId: "d1", pass: "depth" }), [{ type: "director_render_pass", nodeId: "d1", pass: "depth" }]);
+    assert.deepEqual(opsOf("canvas_duplicate_nodes", { ids: ["a", "b"] }), [{ type: "duplicate_nodes", ids: ["a", "b"], offset: undefined }]);
+    assert.deepEqual(opsOf("canvas_group_nodes", { action: "group", ids: ["a", "b"], title: "镜头组" }), [{ type: "group_nodes", action: "group", ids: ["a", "b"], title: "镜头组" }]);
+    assert.equal(toolInputSchemas.canvas_director_render_pass.safeParse({ nodeId: "d1", pass: "wireframe" }).success, false);
+    assert.equal(toolInputSchemas.canvas_duplicate_nodes.safeParse({ ids: [] }).success, false);
+    assert.equal(toolInputSchemas.canvas_group_nodes.safeParse({ action: "merge", ids: ["a"] }).success, false);
+    assert.equal(canvasOpSchema.safeParse({ type: "director_render_pass", nodeId: "d1", pass: "line" }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "duplicate_nodes", ids: ["a"] }).success, true);
+    assert.equal(canvasOpSchema.safeParse({ type: "group_nodes", action: "ungroup", ids: ["g1"] }).success, true);
+});
+
+test("paid generation tool descriptions carry the paid guard wording", () => {
+    for (const name of GENERATION_TOOL_NAMES) {
+        assert.match(toolDescriptions[name as keyof typeof toolDescriptions], /【付费】/, name);
+    }
+    // 非付费新工具不得误标付费（截图/通道/复制/成组均本地执行不扣费）。
+    for (const name of ["canvas_director_capture", "canvas_director_render_pass", "canvas_duplicate_nodes", "canvas_group_nodes"] as const) {
+        assert.doesNotMatch(toolDescriptions[name], /【付费】/, name);
+        assert.match(toolDescriptions[name], /不扣费/, name);
+    }
 });

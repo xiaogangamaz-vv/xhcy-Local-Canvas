@@ -6,7 +6,7 @@ import { useAgentStore } from "@/stores/use-agent-store";
 import { AgentApiError, fetchAgentJson } from "./canvas-agent";
 import { readApiErrorMessage, readAxiosError as readSharedAxiosError, readStatusError, scrubPresentedErrorText } from "./request";
 import { tryAgentChatCompletions } from "./agent-media-proxy";
-import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformAspectParams, platformExtraParamFields, platformRequestRuns } from "./image-platform-compat";
+import { buildLayerDecompositionBody, buildPlatformGenerationBody, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, isPlatformImageChannel, parseLayerDecompositionPayload, platformAspectParams, platformExtraParamFields, platformRequestRuns, type LayerDecompositionLayer, type LayerDecompositionSizeTier } from "./image-platform-compat";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
@@ -271,6 +271,24 @@ function resolveRequestSize(size: string) {
     throw new Error(apiText("invalidImageSizeFormat"));
 }
 
+/**
+ * 极端比例（1:4/4:1/1:8/8:1）逐模型放行（泳道 E，矩阵见 imageRatioSupport）：
+ * 放行时不解析像素 size——平台 aspect 家族靠 configSize 原值整形 aspect_ratio，
+ * Gemini 直连靠 imageConfig.aspectRatio；不放行在发送前抛明确错误点名模型与出路，
+ * 不静默换比例。非极端尺寸走原 resolveRequestSize 口径不变。
+ */
+function resolveChannelRequestSize(size: string, requestConfig: { model: string; baseUrl: string; apiFormat: string }): string | undefined {
+    const value = size.trim();
+    const dimensions = parseImageDimensions(value);
+    const ratioText = dimensions ? `${dimensions.width}:${dimensions.height}` : value;
+    if (isExtremeImageRatio(ratioText)) {
+        const support = imageRatioSupport({ model: requestConfig.model, baseUrl: requestConfig.baseUrl, apiFormat: requestConfig.apiFormat, ratio: ratioText });
+        if (!support.supported) throw new Error(support.message);
+        return undefined;
+    }
+    return resolveRequestSize(size);
+}
+
 function resolveGeminiImageConfig(config: AiConfig) {
     const value = config.size.trim();
     const dimensions = parseImageDimensions(value);
@@ -282,7 +300,8 @@ function resolveGeminiImageConfig(config: AiConfig) {
 }
 
 function closestGeminiAspectRatio(value: string) {
-    const ratio = parseImageRatio(value);
+    // Gemini aspectRatio 枚举含 1:4/4:1/1:8/8:1 极端比例，此处不套像素框的长宽比≤3 闸门。
+    const ratio = parseRatioValue(value);
     const target = ratio.width / ratio.height;
     return GEMINI_SUPPORTED_RATIOS.reduce((best, item) => {
         const current = parseRatioValue(item);
@@ -877,7 +896,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     const script = resolveModelScript(config, config.model || config.imageModel);
     if (script) {
         const quality = normalizeQuality(config.quality);
-        const requestSize = resolveRequestSize(config.size);
+        const requestSize = isExtremeImageRatio(config.size.trim()) ? config.size.trim() : resolveRequestSize(config.size);
         const background = normalizeBackground(config.background);
         const { seed, negativePrompt } = resolveImageSeedNegative(config);
         try {
@@ -903,7 +922,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         }
     }
     const quality = normalizeQuality(config.quality);
-    const requestSize = resolveRequestSize(config.size);
+    const requestSize = resolveChannelRequestSize(config.size, requestConfig);
     const background = normalizeBackground(config.background);
     const { seed, negativePrompt } = resolveImageSeedNegative(config);
     const platform = isPlatformImageChannel(requestConfig.baseUrl);
@@ -983,7 +1002,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     const script = resolveModelScript(config, config.model || config.imageModel);
     if (script) {
         const quality = normalizeQuality(config.quality);
-        const requestSize = resolveRequestSize(config.size);
+        const requestSize = isExtremeImageRatio(config.size.trim()) ? config.size.trim() : resolveRequestSize(config.size);
         const background = normalizeBackground(config.background);
         const { seed, negativePrompt } = resolveImageSeedNegative(config);
         const refs = await Promise.all(references.map((image) => imageToDataUrl(image)));
@@ -1011,7 +1030,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     }
 
     const quality = normalizeQuality(config.quality);
-    const requestSize = resolveRequestSize(config.size);
+    const requestSize = resolveChannelRequestSize(config.size, requestConfig);
     const background = normalizeBackground(config.background);
     const { seed, negativePrompt } = resolveImageSeedNegative(config);
     const referenceDataUrls = await Promise.all(references.map((image) => imageToDataUrl(image)));
@@ -1084,6 +1103,65 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                 options,
             );
             if (proxied) return proxied;
+        }
+        throw new Error(readAxiosError(error, apiText("requestFailed")));
+    }
+}
+
+export type { LayerDecompositionLayer };
+
+/**
+ * 图层分离（泳道 E）：平台 seedream-v5-flash/pro layer-decomposition 两模型，
+ * 契约见 image-platform-compat.ts。直连保留 z_index/name/bounding_box 元数据；
+ * 网络层失败回退 Agent 代理 edit 路径（模型 id 即模式编码，size 档位经 size 字段透传），
+ * 代理只回图片数组、图层元数据丢失，顺序即返回顺序，宿主须明示。
+ * 非平台渠道/非图层模型在发送前拦截说明，不冒充可用。真调用验收未做（付费挂账）。
+ */
+export async function requestLayerDecomposition(
+    config: AiConfig,
+    sourceDataUrl: string,
+    options?: RequestOptions & { model?: string; prompt?: string; sizeTier?: LayerDecompositionSizeTier },
+): Promise<LayerDecompositionLayer[]> {
+    const model = options?.model || config.model || config.imageModel;
+    let requestConfig = { ...resolveModelRequestConfig(config, model), model };
+    // 图层模型未必已加入渠道模型列表：解析落到非平台渠道时，改找已配置的平台渠道承接。
+    if (!isPlatformImageChannel(requestConfig.baseUrl)) {
+        const platformChannel = config.channels.find((channel) => isPlatformImageChannel(channel.baseUrl));
+        if (platformChannel) requestConfig = { ...requestConfig, baseUrl: platformChannel.baseUrl, apiKey: platformChannel.apiKey, apiFormat: platformChannel.apiFormat };
+    }
+    if (!isLayerDecompositionModel(model)) {
+        throw new Error(`图层分离只支持 seedream-v5-flash/layer-decomposition / seedream-v5-pro/layer-decomposition，当前模型 ${model} 不在契约内，请先切到图层分离模型`);
+    }
+    if (!isPlatformImageChannel(requestConfig.baseUrl)) {
+        throw new Error(`图层分离模型 ${model} 只在平台渠道（ai.xhcyai.org）登记，当前渠道不是平台渠道，请切换渠道后再分离`);
+    }
+    const body = buildLayerDecompositionBody({ model, image: sourceDataUrl, prompt: options?.prompt, sizeTier: options?.sizeTier });
+    try {
+        const response = await axios.post(aiApiUrl(requestConfig, "/images/generations"), body, {
+            headers: { ...aiHeaders(requestConfig, "application/json"), ...(options?.clientOperationId ? { "Idempotency-Key": options.clientOperationId } : {}) },
+            signal: options?.signal,
+            timeout: IMAGE_REQUEST_TIMEOUT_MS,
+        });
+        return parseLayerDecompositionPayload(response.data);
+    } catch (error) {
+        if (isNetworkLayerFailure(error)) {
+            const proxied = await tryAgentImageProxy(
+                "/agent/images/edit",
+                {
+                    baseUrl: requestConfig.baseUrl,
+                    apiKey: requestConfig.apiKey,
+                    model,
+                    prompt: body.prompt,
+                    ...("size" in body && body.size ? { size: body.size } : {}),
+                    images: [sourceDataUrl],
+                    responseFormat: "url",
+                    ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
+                },
+                options,
+            );
+            if (proxied) {
+                return parseLayerDecompositionPayload({ data: proxied.map((image, index) => ({ url: image.dataUrl, z_index: index })) });
+            }
         }
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }

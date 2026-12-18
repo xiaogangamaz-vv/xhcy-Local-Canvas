@@ -58,6 +58,15 @@ export type AiConfig = {
     videoGenerateAudio: string;
     videoWatermark: string;
     videoMode: string;
+    /** 平台契约视频模型专属参数（PixVerse，口径见 services/api/video-model-contract）：可选字段，
+     * 缺省/空串 = 不发送；值来自节点 metadata 合并，全局设置不提供入口。 */
+    videoSubMode?: string;
+    videoModelVersion?: string;
+    videoMotionMode?: string;
+    videoTtsSpeakerId?: string;
+    videoTtsContent?: string;
+    videoRestyleId?: string;
+    videoOriginalSound?: string;
     systemPrompt: string;
     reasoningEffort: ReasoningEffort;
     models: string[];
@@ -174,7 +183,9 @@ type ConfigStore = {
     clearPromptContinue: () => void;
 };
 
-const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "wan", "hailuo"];
+// pixverse 全系 11 模型均为视频输出（lipsync/avatar/motion-control 等 id 不含 video 字样，
+// 不加此词会被误判为 text/image/audio 而进不了视频模型选择器）。
+const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "wan", "hailuo", "pixverse"];
 
 export function boolConfig(value: string, fallback: boolean) {
     return value ? value === "true" : fallback;

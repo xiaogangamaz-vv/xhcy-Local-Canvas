@@ -185,17 +185,18 @@ describe("音效建议 prompt 与解析", () => {
 describe("字幕生成 ASR 门控", () => {
     const sample = film([shot({ key: "a", no: 1, dialogue: "第一句" }), shot({ key: "b", no: 2 })]);
 
-    test("目录无转写能力（当前口径）：门控 + 台词字幕已就绪，不冒充 ASR", () => {
+    test("面板未注入成片转写通道：明示未实际转写 + 台词字幕已就绪，不冒充 ASR", () => {
         const result = assessSubtitleGeneration(sample, ["image", "video", "text", "audio"]);
         expect(result.gated).toBe(true);
-        expect(result.reason).toContain("无语音识别");
+        expect(result.reason).toContain("Speech-to-Text");
+        expect(result.reason).toContain("未实际转写");
         expect(result.dialogueReady).toBe(true);
         expect(result.dialogueCues.map((cue) => cue.text)).toEqual(["第一句"]);
     });
 
     test("无台词时 dialogueReady 为 false；声明转写能力仍明示待注入通道", () => {
         expect(assessSubtitleGeneration(film([shot({ key: "a", no: 1 })])).dialogueReady).toBe(false);
-        const declared = assessSubtitleGeneration(sample, ["transcription"]);
+        const declared = assessSubtitleGeneration(sample, ["Speech-to-Text"]);
         expect(declared.gated).toBe(false);
         expect(declared.requiresChannel).toBe(true);
         expect(declared.reason).toContain("未实际转写");

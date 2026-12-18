@@ -149,6 +149,18 @@ export function buildCanvasToolRequest(name: ToolName, input: Record<string, unk
         const data = input as { nodeId: string; cameraId?: string };
         return applyOps([{ type: "director_capture", nodeId: data.nodeId, cameraId: data.cameraId }]);
     }
+    if (name === "canvas_director_render_pass") {
+        const data = input as { nodeId: string; pass: string };
+        return applyOps([{ type: "director_render_pass", nodeId: data.nodeId, pass: data.pass }]);
+    }
+    if (name === "canvas_duplicate_nodes") {
+        const data = input as { ids: string[]; offset?: { x: number; y: number } };
+        return applyOps([{ type: "duplicate_nodes", ids: data.ids, offset: data.offset }]);
+    }
+    if (name === "canvas_group_nodes") {
+        const data = input as { action: string; ids: string[]; title?: string };
+        return applyOps([{ type: "group_nodes", action: data.action, ids: data.ids, title: data.title }]);
+    }
     throw new Error(`未知工具：${name}`);
 }
 

@@ -176,3 +176,39 @@ describe("compileSequencePreviewPlan 对账", () => {
         expect(previewSegmentAt(plan, 8)?.shotNo).toBe(2);
     });
 });
+
+import { previewTransitionVisual } from "./sequence-preview-plan";
+
+describe("previewTransitionVisual 转场近似口径", () => {
+    test("dissolve 缓动交叉淡化：端点与中点", () => {
+        expect(previewTransitionVisual("dissolve", 0)).toMatchObject({ fromOpacity: 1, toOpacity: 0 });
+        expect(previewTransitionVisual("dissolve", 0.5)).toMatchObject({ fromOpacity: 0.5, toOpacity: 0.5 });
+        expect(previewTransitionVisual("dissolve", 1)).toMatchObject({ fromOpacity: 0, toOpacity: 1 });
+        // smoothstep：1/4 处缓动值小于线性 0.25（起步柔和）。
+        expect(previewTransitionVisual("dissolve", 0.25).eased).toBeLessThan(0.25);
+    });
+
+    test("fade 过渡层三角波、pixel 阶梯+blur、cut 直切、进度钳制", () => {
+        expect(previewTransitionVisual("fade-black", 0.5).overlayOpacity).toBe(1);
+        expect(previewTransitionVisual("fade-white", 0).overlayOpacity).toBe(0);
+        const pixel = previewTransitionVisual("pixel-dissolve", 0.5);
+        expect(pixel.toOpacity).toBe(0.5);
+        expect(pixel.filter).toContain("blur(6px)");
+        expect(previewTransitionVisual("cut", 0.4).toOpacity).toBe(0);
+        expect(previewTransitionVisual("cut", 0.6).toOpacity).toBe(1);
+        expect(previewTransitionVisual("dissolve", 2).toOpacity).toBe(1);
+        expect(previewTransitionVisual("dissolve", Number.NaN).toOpacity).toBe(0);
+    });
+
+    test("非 cut 转场 approximate=true，cut 为 false（标注一致性）", () => {
+        const film = filmOf(
+            [storyboardNode([shot({ no: 1, id: "s1", duration: 4, videoNodeId: "v1" }), shot({ no: 2, id: "s2", duration: 4, videoNodeId: "v2" }), shot({ no: 3, id: "s3", duration: 4, videoNodeId: "v3" })]), videoNode("v1"), videoNode("v2"), videoNode("v3")],
+            edits({ transitions: { s1: "dissolve", s2: "cut" } }),
+        );
+        const plan = compileSequencePreviewPlan(film);
+        expect(plan.transitions.map((transition) => [transition.kind, transition.approximate])).toEqual([
+            ["dissolve", true],
+            ["cut", false],
+        ]);
+    });
+});

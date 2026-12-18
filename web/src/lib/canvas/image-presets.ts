@@ -17,12 +17,15 @@ import { IMAGE_TOOL_MASK_MARK_COLOR } from "./image-tools";
  *   蓝色半透明标注图（IMAGE_TOOL_MASK_MARK_COLOR，与蒙版弹窗 maskOverlayColor 同色）
  *   为第二张参考图，模型靠颜色标注推断区域；未提供标注图时降级为按文字描述定位。
  * - 补齐画面是画框内补全（被裁切的主体/缺失部分），与扩图（扩画布补边距）不同。
+ * - Mockup 样机：贴图合成预设，无真分割、无透视贴图引擎；单图入口把原图作设计图
+ *   贴到文字描述的载体上，双参考（设计图+场景图）编排见 orchestration-chains 的
+ *   planMockupChain，贴合/光影以编辑模型为准。
  *
  * 提示词模板以中文常量写在本模块（与 image-tools.ts 同性质的模型侧文案），
  * UI 文案走 i18n（canvas.imagePresets.*）。
  */
 
-export type ImagePresetId = "portrait" | "mood" | "relight" | "complete" | "replaceText" | "elementEdit" | "multiAngleGrid" | "storyGrid" | "sceneSheet" | "productSheet" | "storyboardGrid25" | "lightingCorrection" | "beforeAfter";
+export type ImagePresetId = "portrait" | "mood" | "relight" | "complete" | "replaceText" | "elementEdit" | "multiAngleGrid" | "storyGrid" | "sceneSheet" | "productSheet" | "storyboardGrid25" | "lightingCorrection" | "beforeAfter" | "mockup";
 
 export type ImagePresetField = {
     key: string;
@@ -286,7 +289,30 @@ export const IMAGE_PRESETS: readonly ImagePreset[] = [
             return `请生成一张左右分屏的推演前后对比图：左半边保持参考图的原始状态不变，右半边是同一机位、同一构图下推演后的状态——${change}；左右两边机位、透视与主体位置严格对齐，只呈现状态变化本身，中间用一条细白线分隔。${extra ? `补充要求：${extra}。` : ""}不要添加「前/后」文字标注。`;
         },
     },
-
+    {
+        // Mockup 样机：原图作设计图贴到载体表面（贴图合成预设，无真分割/透视引擎，见文件头）。
+        id: "mockup",
+        defaultValues: { carrier: "packaging" },
+        fields: [
+            { key: "carrier", kind: "select", options: ["packaging", "apparel", "phoneCase", "posterWall", "custom"] },
+            { key: "instruction", kind: "text" },
+            { key: "extra", kind: "text" },
+        ],
+        buildPrompt: (values) => {
+            const carriers: Record<string, string> = {
+                packaging: "产品包装盒正面",
+                apparel: "T 恤/服装胸前印花位置",
+                phoneCase: "手机壳背面",
+                posterWall: "室内墙面海报框内",
+                custom: "合适的产品/载体表面",
+            };
+            const carrier = carriers[select(values, "carrier", "packaging")] || carriers.packaging;
+            const instruction = text(values, "instruction");
+            const extra = text(values, "extra");
+            const target = instruction || carrier;
+            return `样机合成（Mockup）：请把参考图中的设计贴合到${target}，按载体表面的透视、曲面与褶皱自然变形贴合，呈现真实产品样机效果；光影、阴影与环境反光与场景一致。设计图本身的图案、文字与配色保持不变，不要重绘、不要改字、不要增删元素。${extra ? `补充要求：${extra}。` : ""}输出完整样机图片。`;
+        },
+    },
 ];
 
 export function getImagePreset(id: ImagePresetId): ImagePreset {

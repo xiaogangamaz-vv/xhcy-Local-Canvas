@@ -116,17 +116,61 @@ export function planGroupRun(groupId: string, nodes: CanvasNodeData[], connectio
 }
 
 export type GroupRunLayerResult = { layerIndex: number; succeeded: string[]; failed: Array<{ nodeId: string; message: string }> };
-export type GroupRunOutcome = { layers: GroupRunLayerResult[]; stoppedAtLayer: number | null };
+export type GroupRunOutcome = { layers: GroupRunLayerResult[]; stoppedAtLayer: number | null; stoppedByUser?: boolean };
+
+/** 整组执行进度（收尾批泳道 A）：逐项结算即回调，UI 据此汇总进度/失败定位/停止整批。 */
+export type GroupRunProgress = {
+    total: number;
+    settled: number;
+    succeeded: number;
+    failed: Array<{ nodeId: string; title: string; message: string }>;
+    currentLayer: number;
+    layerCount: number;
+};
+
+export type GroupRunOptions = {
+    onProgress?: (progress: GroupRunProgress) => void;
+    /** 用户停止整批：层间与层内派发前检查；已在途的单项自然跑完（不假装已取消上游）。 */
+    shouldStop?: () => boolean;
+};
 
 /**
  * 逐层执行：层内并行、层间串行等待；任一层出现失败即停在该层之后——下游入口
  * 依赖上游产出，上游失败还继续跑等于拿坏输入白扣费。失败原文逐条带回显形。
  * runOne 由调用方注入（生产 = handleGenerateNode，测试 = 假端点）。
+ * options.onProgress 逐项结算回调；shouldStop 为真时不再派发新项（层内未派发项
+ * 记入该层 failed 并注明用户停止，不静默丢弃），outcome.stoppedByUser=true。
  */
-export async function runGroupLayers(layers: GroupRunItem[][], runOne: (item: GroupRunItem) => Promise<void>): Promise<GroupRunOutcome> {
+export async function runGroupLayers(layers: GroupRunItem[][], runOne: (item: GroupRunItem) => Promise<void>, options: GroupRunOptions = {}): Promise<GroupRunOutcome> {
     const results: GroupRunLayerResult[] = [];
+    const total = layers.reduce((sum, layer) => sum + layer.length, 0);
+    const progress: GroupRunProgress = { total, settled: 0, succeeded: 0, failed: [], currentLayer: 0, layerCount: layers.length };
+    const report = () => options.onProgress?.({ ...progress, failed: [...progress.failed] });
     for (let layerIndex = 0; layerIndex < layers.length; layerIndex++) {
-        const settled = await Promise.allSettled(layers[layerIndex].map((item) => runOne(item)));
+        progress.currentLayer = layerIndex;
+        if (options.shouldStop?.()) {
+            // 未派发的剩余层全部点名记入失败清单（用户停止），进度 settled 补齐到 total。
+            const remaining = layers.slice(layerIndex).flat();
+            for (const item of remaining) progress.failed.push({ nodeId: item.nodeId, title: item.title, message: "用户停止整批，未派发" });
+            progress.settled = total;
+            report();
+            return { layers: results, stoppedAtLayer: layerIndex, stoppedByUser: true };
+        }
+        const settled = await Promise.allSettled(
+            layers[layerIndex].map(async (item) => {
+                if (options.shouldStop?.()) throw new Error("用户停止整批，未派发");
+                try {
+                    await runOne(item);
+                    progress.succeeded += 1;
+                } catch (error) {
+                    progress.failed.push({ nodeId: item.nodeId, title: item.title, message: error instanceof Error ? error.message : String(error) });
+                    throw error;
+                } finally {
+                    progress.settled += 1;
+                    report();
+                }
+            }),
+        );
         const succeeded: string[] = [];
         const failed: GroupRunLayerResult["failed"] = [];
         settled.forEach((result, index) => {
@@ -135,7 +179,7 @@ export async function runGroupLayers(layers: GroupRunItem[][], runOne: (item: Gr
             else failed.push({ nodeId: item.nodeId, message: result.reason instanceof Error ? result.reason.message : String(result.reason) });
         });
         results.push({ layerIndex, succeeded, failed });
-        if (failed.length) return { layers: results, stoppedAtLayer: layerIndex };
+        if (failed.length) return { layers: results, stoppedAtLayer: layerIndex, stoppedByUser: Boolean(options.shouldStop?.()) };
     }
     return { layers: results, stoppedAtLayer: null };
 }

@@ -56,6 +56,37 @@ export type CanvasNodeText = {
     content: string;
 };
 
+// 多结果堆叠（收尾批泳道 A）：视频/音频与图片 images、文本 texts 同口径的槽位数组。
+// 节点 metadata.content/storageKey 始终镜像主槽位（primaryVideoId/primaryAudioId），
+// 既有消费方（参考、下载、截帧、播放记录）不感知堆叠；槽位各自带状态与失败原文。
+export type CanvasNodeVideo = {
+    id: string;
+    status: CanvasNodeStatus;
+    errorDetails?: string;
+    content: string;
+    storageKey?: string;
+    mimeType?: string;
+    bytes?: number;
+    durationMs?: number;
+    naturalWidth?: number;
+    naturalHeight?: number;
+    videoTaskId?: string;
+};
+
+export type CanvasNodeAudio = {
+    id: string;
+    status: CanvasNodeStatus;
+    errorDetails?: string;
+    content: string;
+    storageKey?: string;
+    mimeType?: string;
+    bytes?: number;
+    durationMs?: number;
+};
+
+// 对比标记点选（收尾批泳道 A）：相对节点图面 0–1 坐标，生成时拼标记清单随提示词发送。
+export type CanvasMarkPoint = { x: number; y: number };
+
 // 图片标注（mask 编辑）笔触：持久化在节点 metadata，重开标注弹窗恢复为可撤销/续画的笔触（不压平）。
 // 坐标为源图像素坐标；读出时经 lib/canvas/mask-strokes 消毒。
 export type CanvasMaskStroke = { mode: "paint" | "erase"; size: number; points: { x: number; y: number }[] };
@@ -99,6 +130,14 @@ export type CanvasNodeMetadata = {
     generateAudio?: string;
     watermark?: string;
     videoMode?: string;
+    // 平台契约视频模型专属参数（PixVerse 子模式/版本/TTS/转绘风格等，口径见 services/api/video-model-contract）：空/缺省 = 不发送。
+    videoSubMode?: string;
+    videoModelVersion?: string;
+    videoMotionMode?: string;
+    videoTtsSpeakerId?: string;
+    videoTtsContent?: string;
+    videoRestyleId?: string;
+    videoOriginalSound?: string;
     audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: string;
@@ -117,6 +156,14 @@ export type CanvasNodeMetadata = {
     freeResize?: boolean;
     images?: CanvasNodeImage[];
     primaryImageId?: string;
+    videos?: CanvasNodeVideo[];
+    primaryVideoId?: string;
+    audios?: CanvasNodeAudio[];
+    primaryAudioId?: string;
+    // 节点评分星级（右键菜单，1–5；缺省/0 = 未评分）。读出经 result-stack sanitizeRating 消毒。
+    rating?: number;
+    // 对比原图标记点（相对坐标）；读出经 compare-marks sanitizeMarkPoints 消毒。
+    markPoints?: CanvasMarkPoint[];
     storageKey?: string;
     mimeType?: string;
     bytes?: number;
@@ -173,6 +220,12 @@ export type CanvasNodeMetadata = {
     locked?: boolean;
     finalized?: boolean;
     maskStrokes?: CanvasMaskStroke[];
+    // 编排链留痕（泳道 B）：chainKind=链类型（mockup/finalFilm/continueVideo），
+    // chainSourceId=链的源节点，chainStep=链内步名。重开链对话框据此定位已有配置/产物，
+    // 已有产物不重复派发（见 lib/canvas/orchestration-chains）。
+    chainKind?: string;
+    chainSourceId?: string;
+    chainStep?: string;
 };
 
 export type CanvasNodeData = {

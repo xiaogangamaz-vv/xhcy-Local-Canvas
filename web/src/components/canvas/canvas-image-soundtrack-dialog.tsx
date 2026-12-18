@@ -212,7 +212,9 @@ export function CanvasImageSoundtrackDialog({ node, open, onClose }: CanvasImage
                     </div>
                 ) : null}
                 <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
-                    {t("canvas.soundtrack.gatedNote")}
+                    {t("canvas.audioUnlock.soundtrackGatedNote", {
+                        defaultValue: "候选核查（2026-12-18）：平台无明确音乐生成契约；pixverse-vibemv-agent 是把已有音频做成音乐视频、pixverse-sound-effect 是给视频配音效，都不能生成配乐。音乐继续门控：先落配乐提示词，复制去外部生成后上传回音频节点。",
+                    })}
                 </div>
             </div>
         </Modal>

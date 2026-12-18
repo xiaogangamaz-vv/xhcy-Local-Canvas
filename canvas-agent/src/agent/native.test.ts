@@ -80,7 +80,7 @@ test("runNativeTurn executes tool calls and streams the final reply", async () =
         assert.equal(seen.length, 2);
         assert.equal(seen[0].authorization, "Bearer test-key");
         assert.equal(seen[0].body.stream, true);
-        assert.equal(seen[0].body.tools?.length, 53);
+        assert.equal(seen[0].body.tools?.length, 56);
         const toolMessage = seen[1].body.messages.find((message) => message.role === "tool");
         assert.equal(toolMessage?.content, JSON.stringify({ nodes: [] }));
 
@@ -646,7 +646,7 @@ test("run_subagents dispatches parallel child turns, trims their toolset and mer
         assert.equal(firstUserText(childRequests[0].body), "共同背景：只读调研\n\n调研甲：查画布状态");
         for (const request of childRequests) {
             const names = toolNamesOf(request.body);
-            assert.equal(names.length, 41); // 53 全集裁掉分发/提问/生成域；含剧本三工具与导演台/自定义动作五工具
+            assert.equal(names.length, 44); // 56 全集裁掉分发/提问/生成域；含剧本三工具、导演台四工具、复制/成组与自定义动作两工具
             assert.ok(!names.includes("run_subagents"));
             assert.ok(!names.includes("ask_user"));
             assert.ok(!names.includes("canvas_generate_image"));

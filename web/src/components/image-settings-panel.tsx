@@ -4,8 +4,8 @@ import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, readMediaDimensions } from "@/lib/media-size";
-import { isPlatformImageChannel, platformDeclaredQualityValues } from "@/services/api/image-platform-compat";
+import { computeMediaSize, extremeMediaRatioOptions, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, readMediaDimensions } from "@/lib/media-size";
+import { imageRatioSupport, isPlatformImageChannel, platformDeclaredQualityValues, platformDeclaresBackground } from "@/services/api/image-platform-compat";
 import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
@@ -128,12 +128,43 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         ))}
                     </div>
                 </div>
+                <div className="space-y-2.5">
+                    <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.extremeAspectRatio", { defaultValue: "极端比例" })}</SettingTitle>
+                    <div className="grid grid-cols-4 gap-2.5">
+                        {extremeMediaRatioOptions.map((item) => {
+                            const support = imageRatioSupport({ model: requestConfig.model, baseUrl: requestConfig.baseUrl, apiFormat: requestConfig.apiFormat, ratio: item.value });
+                            return (
+                                <button
+                                    key={item.value}
+                                    type="button"
+                                    disabled={!support.supported}
+                                    title={support.supported ? item.value : support.message}
+                                    className="flex h-[72px] flex-col items-center justify-center gap-1.5 rounded-xl border bg-transparent text-sm transition enabled:cursor-pointer enabled:hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40"
+                                    style={{ borderColor: selectedRatio === item.value ? theme.node.text : theme.node.stroke, background: "transparent", color: theme.node.text }}
+                                    onMouseDown={(event) => event.stopPropagation()}
+                                    onClick={() => onConfigChange("size", item.value)}
+                                >
+                                    <AspectIcon width={item.width} height={item.height} color={theme.node.text} />
+                                    <span>{item.value}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                    <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                        {imageRatioSupport({ model: requestConfig.model, baseUrl: requestConfig.baseUrl, apiFormat: requestConfig.apiFormat, ratio: "1:4" }).supported
+                            ? t("settingsPanels.image.extremeAspectHint", { defaultValue: "当前模型放行极端比例，尺寸按比例下发（分辨率档不适用）。" })
+                            : t("settingsPanels.image.extremeAspectBlockedHint", { defaultValue: "当前模型不支持极端比例，已禁用；平台仅 nano-banana-2 / gemini-nano-banana-2.1 放行，Gemini 直连渠道亦可。" })}
+                    </div>
+                </div>
                 {hideBackgroundSwitch ? null : (
                 <div className="flex items-center justify-between gap-3">
                     <div className="space-y-0.5">
                         <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.transparent")}</SettingTitle>
                         <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
                             {t("settingsPanels.image.transparentHint")}
+                            {isPlatformImageChannel(requestConfig.baseUrl) && !platformDeclaresBackground(requestConfig.model)
+                                ? t("settingsPanels.image.transparentUndeclaredHint", { defaultValue: "当前平台模型未声明透明底参数，开启也不会下发，结果不是透明图；请换已声明模型（如 seedream-v5.5 / gpt-image 家族）。真透明以结果 alpha 检查为准，付费实测前不宣称通过。" })
+                                : null}
                         </div>
                     </div>
                     <span onMouseDown={(event) => event.stopPropagation()}>

@@ -11,9 +11,13 @@ import { makeRichFormat, type RichLineFormat, type RichMark, type RichMarkKind, 
  *   标题样式/列表（numbering.xml 判有序无序）转纯文本 + 标记层。图片/表格结构不保留，
  *   表格内段落按阅读顺序逐段落出文本。
  * - pdf：尽力文本提取——解 FlateDecode 内容流，解析 Tj/TJ/'/" 与 Td/TD/T* 换行，
- *   支持 ToUnicode CMap（bfchar/bfrange）与 UTF-16BE/WinAnsi 编码。扫描版（无文本层）、
- *   编码字体无 ToUnicode 导致乱码、加密 PDF 一律明示失败并建议转 txt/docx，
- *   绝不把乱码当成功填进节点。
+ *   支持 ToUnicode CMap（bfchar/bfrange）与 UTF-16BE/WinAnsi 编码。失败形态细化
+ *   （泳道 B）：扫描版（只有图片绘制、无文本层）pdfScanned、编码字体无 ToUnicode
+ *   乱码 pdfGarbled、内容流只有不支持的过滤器（DCT/JBIG2/CCITT 等）
+ *   pdfUnsupportedFilter、加密 pdfEncrypted、其余无文本 pdfNoText；每种都带
+ *   可恢复路径说明（textImportRecovery），绝不把乱码当成功填进节点，
+ *   也不做本地 OCR 冒充扫描版提取。部分页有文本、部分页扫描时导入有文本部分
+ *   并在 warnings 里报扫描页数（可恢复：缺页另行处理）。
  * - 大小上限 20MB，超限在解析前拒绝并说明（调用方文案带上限数字）。
  */
 
@@ -21,8 +25,36 @@ export const TEXT_IMPORT_MAX_BYTES = 20 * 1024 * 1024;
 export const TEXT_IMPORT_ACCEPT = ".txt,.md,.markdown,.docx,.pdf,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 export type TextImportFormat = "txt" | "md" | "docx" | "pdf";
-export type TextImportErrorCode = "tooLarge" | "empty" | "unsupported" | "corrupt" | "pdfNoText" | "pdfEncrypted";
-export type TextImportResult = { ok: true; format: TextImportFormat; text: string; rich?: TextRichFormat } | { ok: false; code: TextImportErrorCode; detail?: string };
+export type TextImportErrorCode = "tooLarge" | "empty" | "unsupported" | "corrupt" | "pdfNoText" | "pdfEncrypted" | "pdfScanned" | "pdfGarbled" | "pdfUnsupportedFilter";
+export type TextImportResult = { ok: true; format: TextImportFormat; text: string; rich?: TextRichFormat; warnings?: string[] } | { ok: false; code: TextImportErrorCode; detail?: string };
+
+/**
+ * 每种失败形态的可恢复路径（界面文案口径与此一致，i18n key 见报告清单）：
+ * action=convert 转格式再导入 / decrypt 先解密 / externalOcr 用外部 OCR 后导入文本 /
+ * shrink 压缩或拆分 / pickOther 换文件。扫描版不做本地 OCR 冒充。
+ */
+export function textImportRecovery(code: TextImportErrorCode): { action: "convert" | "decrypt" | "externalOcr" | "shrink" | "pickOther"; hint: string } {
+    switch (code) {
+        case "pdfScanned":
+            return { action: "externalOcr", hint: "这是扫描版 PDF（只有图片、没有文本层），本机不做 OCR 冒充提取；请用外部 OCR 工具转成 txt/docx 后再导入，或把页面截图作为图片节点连入" };
+        case "pdfGarbled":
+            return { action: "convert", hint: "PDF 字体编码无法还原（缺 ToUnicode 映射），提取结果会是乱码已拦截；请用原软件另存为 txt/docx，或换一份带文本层的 PDF 再导入" };
+        case "pdfUnsupportedFilter":
+            return { action: "convert", hint: "PDF 内容流用了本机不支持的压缩/图像过滤器（如 DCT/JBIG2/CCITT）；请用 PDF 软件另存/打印为新 PDF，或转 txt/docx 后再导入" };
+        case "pdfEncrypted":
+            return { action: "decrypt", hint: "PDF 已加密，无法提取文本；请先解密，再转 txt/docx 或重新导入" };
+        case "pdfNoText":
+            return { action: "convert", hint: "PDF 里提取不到文本（可能是扫描版或编码字体）；请转成 txt/docx 再导入" };
+        case "tooLarge":
+            return { action: "shrink", hint: "文件超过导入上限；请拆分或压缩后再导入" };
+        case "unsupported":
+            return { action: "pickOther", hint: "只支持导入 .txt/.md/.docx/.pdf 文件" };
+        case "empty":
+            return { action: "pickOther", hint: "导入文件内容为空，未填入" };
+        default:
+            return { action: "convert", hint: "文件损坏或结构无法解析；请确认文件完整，或转成 txt/docx 后再导入" };
+    }
+}
 
 export function textImportFormatOf(name: string): TextImportFormat | undefined {
     const ext = name.toLowerCase().split(".").pop();
@@ -40,9 +72,9 @@ export function importTextDocument(name: string, bytes: Uint8Array): TextImportR
     const format = textImportFormatOf(name);
     if (!format) return { ok: false, code: "unsupported", detail: name };
     try {
-        const parsed: { text: string; rich?: TextRichFormat } = format === "txt" ? { text: decodePlainText(bytes) } : format === "md" ? parseMarkdown(decodePlainText(bytes)) : format === "docx" ? parseDocx(bytes) : extractPdfText(bytes);
+        const parsed: { text: string; rich?: TextRichFormat; warnings?: string[] } = format === "txt" ? { text: decodePlainText(bytes) } : format === "md" ? parseMarkdown(decodePlainText(bytes)) : format === "docx" ? parseDocx(bytes) : extractPdfText(bytes);
         if (!parsed.text.trim()) return { ok: false, code: format === "pdf" ? "pdfNoText" : "empty" };
-        return { ok: true, format, text: parsed.text, rich: parsed.rich };
+        return { ok: true, format, text: parsed.text, rich: parsed.rich, warnings: parsed.warnings };
     } catch (error) {
         if (error instanceof TextImportFailure) return { ok: false, code: error.code, detail: error.detail };
         return { ok: false, code: "corrupt", detail: error instanceof Error ? error.message : String(error) };
@@ -466,7 +498,7 @@ function pdfContentText(data: Uint8Array, toUnicode: Map<number, string>): strin
     return text;
 }
 
-export function extractPdfText(bytes: Uint8Array): { text: string } {
+export function extractPdfText(bytes: Uint8Array): { text: string; warnings?: string[] } {
     const head = Array.from(bytes.slice(0, 1024), (byte) => String.fromCharCode(byte)).join("");
     if (!head.includes("%PDF-")) throw new TextImportFailure("corrupt", "missing %PDF- header");
     const streams = pdfStreams(bytes);
@@ -480,9 +512,15 @@ export function extractPdfText(bytes: Uint8Array): { text: string } {
         if (streamText.includes("beginbfchar") || streamText.includes("beginbfrange")) parseToUnicode(streamText, toUnicode);
     }
     const pages: string[] = [];
+    let scannedStreams = 0;
+    let sawTextOperators = false;
     for (const stream of streams) {
         const streamText = Array.from(stream.data, (byte) => String.fromCharCode(byte)).join("");
-        if (!/\bBT\b/.test(streamText) || !/(Tj|TJ|'|")/.test(streamText)) continue;
+        const hasText = /\bBT\b/.test(streamText) && /(Tj|TJ|'|")/.test(streamText);
+        if (hasText) sawTextOperators = true;
+        // 只有图片绘制（Do 算子）没有文本算子的内容流 = 扫描页形态。
+        if (!hasText && /\/[A-Za-z0-9]+\s+Do\b/.test(streamText)) scannedStreams += 1;
+        if (!hasText) continue;
         const pageText = pdfContentText(stream.data, toUnicode)
             .replace(/[ \t]+\n/g, "\n")
             .replace(/\n{3,}/g, "\n\n")
@@ -490,10 +528,23 @@ export function extractPdfText(bytes: Uint8Array): { text: string } {
         if (pageText) pages.push(pageText);
     }
     const text = pages.join("\n\n");
-    // 乱码防线：控制符/私用区/替换符占比过高，或根本没有可读字符，判定提取失败明示，
-    // 典型成因是扫描版无文本层或编码字体缺 ToUnicode。
+    // 乱码防线：控制符/私用区/替换符占比过高，或根本没有可读字符，判定提取失败明示。
     const readable = (text.match(/[\p{L}\p{N}]/gu) || []).length;
     const garbled = (text.match(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFD\uE000-\uF8FF]/g) || []).length;
-    if (!text.trim() || readable === 0 || garbled > Math.max(4, text.length * 0.3)) throw new TextImportFailure("pdfNoText");
-    return { text };
+    if (!text.trim() || readable === 0 || garbled > Math.max(4, text.length * 0.3)) {
+        // 失败形态细化（恢复路径见 textImportRecovery）：
+        // 有文本算子但读不出可读字 = 编码字体乱码；只有图片绘制 = 扫描版；
+        // 流字典只有不支持的过滤器且无可读内容流 = 过滤器不支持；其余无文本。
+        if (sawTextOperators && text.trim()) throw new TextImportFailure("pdfGarbled");
+        if (scannedStreams > 0 || /\/Subtype\s*\/Image\b/.test(outsideStreams)) throw new TextImportFailure("pdfScanned");
+        const filters = Array.from(outsideStreams.matchAll(/\/Filter\s*(?:\[\s*)?\/([A-Za-z0-9]+)/g)).map((match) => match[1]);
+        const unsupported = filters.filter((filter) => filter !== "FlateDecode" && filter !== "Fl");
+        if (unsupported.length && !filters.some((filter) => filter === "FlateDecode" || filter === "Fl")) {
+            throw new TextImportFailure("pdfUnsupportedFilter", unsupported.join("/"));
+        }
+        throw new TextImportFailure("pdfNoText");
+    }
+    // 部分页扫描、部分页有文本：导入有文本部分并报缺页数（可恢复，不整份拒绝）。
+    const warnings = scannedStreams > 0 ? [`有 ${scannedStreams} 页是扫描图片、无文本层，未导入（本机不做 OCR）；已导入其余 ${pages.length} 页文本，缺页请用外部 OCR 转文本后补入`] : undefined;
+    return { text, warnings };
 }

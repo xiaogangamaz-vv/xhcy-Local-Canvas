@@ -1,7 +1,10 @@
 import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
-import { validateConnection } from "@/lib/canvas/canvas-node-geometry";
+import { applyGroupSelection, applyUngroupSelection, collectGroupMemberNodes, getGroupWrapRect, validateConnection } from "@/lib/canvas/canvas-node-geometry";
+import { duplicateSelection } from "@/lib/canvas/canvas-shell-actions";
+import type { DirectorCaptureResult } from "@/lib/canvas/director3d/capture-registry";
+import type { DirectorRenderPass } from "@/lib/canvas/director3d/render-passes";
 import { getNodeSpec, isRegisteredNodeType } from "@/lib/canvas/node-registry";
 import type { DocumentKind } from "@/lib/canvas/document-tree";
 import type { SubjectKind, SubjectLockImage, SubjectProfile } from "@/lib/canvas/subject-library";
@@ -9,7 +12,7 @@ import { applyTimelineEdit, type SequenceEdits, type TimelineEditInput } from "@
 import { readNodeStoryboardMirror } from "@/lib/canvas/storyboard-mirror";
 import { postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/canvas/storyboard-postprocess";
 import { applyScriptAction, buildCreateScript, checkEpisode, type CreateScriptInput, type EpisodeCheckReport, type ScriptActionInput } from "@/lib/canvas/script-tools";
-import { applyDirectorSceneAction, directorActiveCameraName, summarizeDirectorScene, DIRECTOR_CAPTURE_UNAVAILABLE_REASON, type DirectorSceneActionInput, type DirectorSceneSummary } from "@/lib/canvas/director3d/scene-agent";
+import { applyDirectorSceneAction, summarizeDirectorScene, type DirectorSceneActionInput, type DirectorSceneSummary } from "@/lib/canvas/director3d/scene-agent";
 import { findStoryboardMirrorNodes } from "@/lib/canvas/storyboard-mirror";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type ViewportTransform } from "@/types/canvas";
 
@@ -43,10 +46,16 @@ export type CanvasAgentOp =
     | { type: "director_scene"; nodeId?: string }
     /** 导演台结构化操作（director_scene_action）：增删改物体/机位、当前机位、分组、全景、关键帧，整单成败，锁定物体拒绝。 */
     | ({ type: "director_scene_action"; nodeId: string } & DirectorSceneActionInput)
-    /** 导演台截图（director_capture）：执行面无视口句柄，明示不可用原因进回执，不冒充已截图。 */
-    | { type: "director_capture"; nodeId: string; cameraId?: string };
+    /** 导演台截图（director_capture）：不落节点分发，由面板层摘出经 capture-registry 真渲染落图片节点，结果并回回执。 */
+    | { type: "director_capture"; nodeId: string; cameraId?: string }
+    /** 导演台通道渲染（director_render_pass）：同 director_capture 的摘出口径，渲染深度/法线/近似线稿落图片节点。 */
+    | { type: "director_render_pass"; nodeId: string; pass: DirectorRenderPass }
+    /** 复制节点（duplicate_nodes）：与 Ctrl+D 同口径 duplicateSelection，含组内连线重映射；锁定节点拒绝。 */
+    | { type: "duplicate_nodes"; ids: string[]; offset?: { x: number; y: number } }
+    /** 成组/解组（group_nodes）：action=group 把 ids 打成新组（title 可选），ungroup 解散 ids 所在组/释放成员。 */
+    | { type: "group_nodes"; action: "group" | "ungroup"; ids: string[]; title?: string };
 
-const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save", "docs_write", "docs_delete", "edit_timeline", "create_script", "script_action", "episode_check", "director_scene", "director_scene_action", "director_capture"]);
+const KNOWN_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "delete_connections", "connect_nodes", "insert_between", "align_nodes", "distribute_nodes", "set_viewport", "select_nodes", "run_generation", "subjects_save", "docs_write", "docs_delete", "edit_timeline", "create_script", "script_action", "episode_check", "director_scene", "director_scene_action", "director_capture", "director_render_pass", "duplicate_nodes", "group_nodes"]);
 
 /** 把数字字符串宽容地转成数字（模型偶尔会把坐标写成字符串）；转不了就原样返回，交给主流程按失败处理。 */
 function coerceNumber(value: unknown): unknown {
@@ -118,8 +127,10 @@ export type CanvasAgentOpReceipt = {
     directorScene?: DirectorSceneSummary[];
     /** director_scene_action 的应用摘要。 */
     director?: string[];
-    /** director_capture 的结果：执行面不支持时 available=false 并带原文原因，不冒充已截图。 */
-    directorCapture?: { available: boolean; nodeId: string; cameraName: string | null; reason: string };
+    /** director_capture / director_render_pass 的结果（面板层执行后并入；纯分发/试算时缺省）。available=false 带原文原因，不冒充已截图。 */
+    directorCapture?: DirectorCaptureResult;
+    /** duplicate_nodes / group_nodes 的应用摘要。 */
+    structure?: string[];
 };
 
 export function summarizeCanvasAgentOps(ops?: CanvasAgentOp[]) {
@@ -186,6 +197,9 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
         if (op.type === "subjects_save") return;
         // docs_write / docs_delete 同理：不碰画布状态，面板层摘出走文档执行层，结果按原下标并回回执。
         if (op.type === "docs_write" || op.type === "docs_delete") return;
+        // director_capture / director_render_pass 需要已挂载的视口句柄：面板层摘出经
+        // capture-registry 真渲染落图片节点，结果按原下标并回回执；纯分发/干跑试算不在此计账。
+        if (op.type === "director_capture" || op.type === "director_render_pass") return;
         if (op.type === "edit_timeline") {
             // 时间线编辑在本层直接算（纯函数校验+应用）：任一键对不上整单拒绝并逐条回执，
             // 成功则把新 sequence 放回快照，桥接层回写项目状态（走既有历史/持久化，可撤销）。
@@ -275,7 +289,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             receipt.applied += 1;
             return;
         }
-        if (op.type === "director_scene" || op.type === "director_scene_action" || op.type === "director_capture") {
+        if (op.type === "director_scene" || op.type === "director_scene_action") {
             // 导演台节点判定：节点类型 director3d，或 metadata 带 directorScene（防类型漂移）。
             const isDirectorNode = (node: CanvasNodeData) => node.type === CanvasNodeType.Director3d || Boolean(node.metadata?.directorScene);
             if (op.type === "director_scene") {
@@ -302,17 +316,6 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 fail(index, op.type, `节点不是导演台节点：${op.nodeId}`);
                 return;
             }
-            if (op.type === "director_capture") {
-                // 截图需要已挂载的编辑器视口，ops 执行面没有视口句柄：明示不可用，不冒充已截图落节点。
-                receipt.directorCapture = {
-                    available: false,
-                    nodeId: target.id,
-                    cameraName: directorActiveCameraName(target.metadata?.directorScene),
-                    reason: DIRECTOR_CAPTURE_UNAVAILABLE_REASON,
-                };
-                receipt.applied += 1;
-                return;
-            }
             if (lockedNode(op.nodeId)) {
                 fail(index, op.type, `节点已锁定，无法修改：${op.nodeId}`);
                 return;
@@ -326,6 +329,105 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             receipt.applied += 1;
             receipt.updatedNodeIds.push(op.nodeId);
             receipt.director = [...(receipt.director || []), ...result.summary];
+            return;
+        }
+        if (op.type === "duplicate_nodes") {
+            const ids = Array.isArray(op.ids) ? op.ids.filter((id) => typeof id === "string" && id) : [];
+            if (!ids.length) {
+                fail(index, op.type, "duplicate_nodes 需要非空 ids（要复制的节点 id 数组）");
+                return;
+            }
+            const missing = ids.filter((id) => !nodes.some((node) => node.id === id));
+            if (missing.length) {
+                fail(index, op.type, `节点不存在：${missing.join("、")}`);
+                return;
+            }
+            const lockedTargets = ids.filter((id) => lockedNode(id));
+            if (lockedTargets.length) {
+                fail(index, op.type, `节点已锁定，无法复制：${lockedTargets.join("、")}`);
+                return;
+            }
+            const offset =
+                op.offset && Number.isFinite(op.offset.x) && Number.isFinite(op.offset.y) ? op.offset : { x: 36, y: 36 };
+            const result = duplicateSelection(nodes, connections, new Set(ids), () => nanoid(), () => nanoid(), offset);
+            if (!result) {
+                fail(index, op.type, "没有可复制的节点");
+                return;
+            }
+            nodes = [...nodes, ...result.nodes];
+            connections = [...connections, ...result.connections];
+            selectedNodeIds = result.selectedIds;
+            receipt.applied += 1;
+            receipt.createdNodes.push(
+                ...result.nodes.map((node) => ({ id: node.id, type: node.type, title: node.title, x: node.position.x, y: node.position.y, width: node.width, height: node.height })),
+            );
+            receipt.createdConnections.push(...result.connections.map((conn) => ({ id: conn.id, fromNodeId: conn.fromNodeId, toNodeId: conn.toNodeId })));
+            receipt.structure = [...(receipt.structure || []), `已复制 ${result.nodes.length} 个节点（含 ${result.connections.length} 条连线），副本已选中`];
+            return;
+        }
+        if (op.type === "group_nodes") {
+            const ids = Array.isArray(op.ids) ? op.ids.filter((id) => typeof id === "string" && id) : [];
+            if (op.action !== "group" && op.action !== "ungroup") {
+                fail(index, op.type, `group_nodes.action 只认 group/ungroup，收到：${String(op.action)}`);
+                return;
+            }
+            if (!ids.length) {
+                fail(index, op.type, "group_nodes 需要非空 ids");
+                return;
+            }
+            const missing = ids.filter((id) => !nodes.some((node) => node.id === id));
+            if (missing.length) {
+                fail(index, op.type, `节点不存在：${missing.join("、")}`);
+                return;
+            }
+            const lockedTargets = ids.filter((id) => lockedNode(id));
+            if (lockedTargets.length) {
+                fail(index, op.type, `节点已锁定，无法${op.action === "group" ? "成组" : "解组"}：${lockedTargets.join("、")}`);
+                return;
+            }
+            if (op.action === "group") {
+                const members = collectGroupMemberNodes(new Set(ids), nodes);
+                if (members.length < 2) {
+                    fail(index, op.type, `成组至少需要 2 个成员节点，当前可成组 ${members.length} 个`);
+                    return;
+                }
+                const rect = getGroupWrapRect(members);
+                const groupNode: CanvasNodeData = {
+                    id: nanoid(),
+                    type: CanvasNodeType.Group,
+                    title: typeof op.title === "string" && op.title.trim() ? op.title.trim() : "分组",
+                    position: { x: rect.x, y: rect.y },
+                    width: rect.width,
+                    height: rect.height,
+                    metadata: {},
+                };
+                const result = applyGroupSelection(new Set(ids), nodes, connections, groupNode);
+                if (!result) {
+                    fail(index, op.type, "成组失败：成员不足或已同组");
+                    return;
+                }
+                nodes = result.nodes;
+                connections = result.connections;
+                selectedNodeIds = result.selectedIds;
+                receipt.applied += 1;
+                receipt.createdNodes.push({ id: groupNode.id, type: groupNode.type, title: groupNode.title, x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+                receipt.updatedNodeIds.push(...members.map((node) => node.id));
+                receipt.structure = [...(receipt.structure || []), `已把 ${members.length} 个节点打成组「${groupNode.title}」（${groupNode.id}）`];
+            } else {
+                const result = applyUngroupSelection(new Set(ids), nodes, connections);
+                if (!result) {
+                    fail(index, op.type, "解组失败：所选节点不在任何分组内");
+                    return;
+                }
+                const removedGroupIds = nodes.filter((node) => node.type === CanvasNodeType.Group && !result.nodes.some((next) => next.id === node.id)).map((node) => node.id);
+                nodes = result.nodes;
+                connections = result.connections;
+                selectedNodeIds = result.selectedIds;
+                receipt.applied += 1;
+                receipt.deletedNodeIds.push(...removedGroupIds);
+                receipt.updatedNodeIds.push(...result.selectedIds);
+                receipt.structure = [...(receipt.structure || []), `已解组（移除 ${removedGroupIds.length} 个分组框，成员节点保留）`];
+            }
             return;
         }
         if (op.type === "add_node") {

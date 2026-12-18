@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { AxiosError, CanceledError } from "axios";
 
-import { buildPlatformGenerationBody, isNetworkLayerFailure, isPlatformImageChannel, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformRequestRuns } from "./image-platform-compat";
+import { buildLayerDecompositionBody, buildPlatformGenerationBody, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, isPlatformImageChannel, parseLayerDecompositionPayload, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformRequestRuns, supportsExtremeImageRatio } from "./image-platform-compat";
 
 describe("isPlatformImageChannel", () => {
     test("matches the exact host with or without path and scheme variants", () => {
@@ -242,5 +242,59 @@ describe("isNetworkLayerFailure", () => {
         expect(isNetworkLayerFailure(new DOMException("timed out", "TimeoutError"))).toBe(false);
         expect(isNetworkLayerFailure(new Error("boom"))).toBe(false);
         expect(isNetworkLayerFailure("boom")).toBe(false);
+    });
+});
+
+describe("extreme ratio matrix（泳道 E）", () => {
+    const platform = "https://ai.xhcyai.org/v1";
+    test("平台仅 nano-banana-2 / gemini-nano-banana-2.1 放行四档极端比例", () => {
+        for (const ratio of ["1:4", "4:1", "1:8", "8:1"]) {
+            expect(isExtremeImageRatio(ratio)).toBe(true);
+            expect(imageRatioSupport({ model: "nano-banana-2", baseUrl: platform, ratio }).supported).toBe(true);
+            expect(imageRatioSupport({ model: "gemini-nano-banana-2.1", baseUrl: platform, ratio }).supported).toBe(true);
+            expect(imageRatioSupport({ model: "nano-banana-pro", baseUrl: platform, ratio }).supported).toBe(false);
+            expect(imageRatioSupport({ model: "gpt-image-2.5", baseUrl: platform, ratio }).supported).toBe(false);
+            expect(imageRatioSupport({ model: "seedream-v5.5", baseUrl: platform, ratio }).supported).toBe(false);
+        }
+    });
+    test("Gemini 直连放行、其余渠道无契约拦截、非极端比例不受影响", () => {
+        expect(supportsExtremeImageRatio({ model: "gemini-x", baseUrl: "https://generativelanguage.googleapis.com", apiFormat: "gemini" })).toBe(true);
+        const blocked = imageRatioSupport({ model: "gpt-image-2", baseUrl: "https://api.openai.com/v1", ratio: "1:4" });
+        expect(blocked.supported).toBe(false);
+        if (!blocked.supported) expect(blocked.message).toContain("nano-banana-2");
+        expect(imageRatioSupport({ model: "gpt-image-2", baseUrl: "https://api.openai.com/v1", ratio: "21:9" }).supported).toBe(true);
+        expect(isExtremeImageRatio("9:21")).toBe(false);
+    });
+});
+
+describe("layer decomposition contract（泳道 E）", () => {
+    test("模型 id 判定与请求体：不发 background/layer_decomposition/options", () => {
+        expect(isLayerDecompositionModel("seedream-v5-flash/layer-decomposition")).toBe(true);
+        expect(isLayerDecompositionModel("seedream-v5.5")).toBe(false);
+        const body = buildLayerDecompositionBody({ model: "seedream-v5-pro/layer-decomposition", image: "data:image/png;base64,x", sizeTier: "2K" });
+        expect(body).toMatchObject({ model: "seedream-v5-pro/layer-decomposition", n: 1, size: "2K", response_format: "url", image: ["data:image/png;base64,x"] });
+        expect(body).not.toHaveProperty("background");
+        expect(body).not.toHaveProperty("layer_decomposition");
+        expect(body).not.toHaveProperty("layer_decomposition_options");
+        expect(buildLayerDecompositionBody({ model: "seedream-v5-flash/layer-decomposition", image: "u" })).not.toHaveProperty("size");
+        expect(() => buildLayerDecompositionBody({ model: "seedream-v5.5", image: "u" })).toThrow("不在契约内");
+    });
+    test("响应解析：z_index 排序、底图标记、元数据保留", () => {
+        const layers = parseLayerDecompositionPayload({
+            data: [
+                { url: "https://x/layer2.png", z_index: 2, name: "文字", bounding_box: { absolute: [1, 2, 3, 4], normalized: [10, 20, 30, 40] }, background: "transparent" },
+                { url: "https://x/base.png", z_index: 0, background: "opaque" },
+                { b64_json: "aGVsbG8=", z_index: 1, name: "主体" },
+            ],
+        });
+        expect(layers.map((layer) => layer.zIndex)).toEqual([0, 1, 2]);
+        expect(layers[0].isBase).toBe(true);
+        expect(layers[1].source).toBe("data:image/png;base64,aGVsbG8=");
+        expect(layers[2].boundingBox?.absolute).toEqual([1, 2, 3, 4]);
+    });
+    test("单图/空响应不冒充分离成功", () => {
+        expect(() => parseLayerDecompositionPayload({ data: [{ url: "https://x/only.png", z_index: 0 }] })).toThrow("未做分离落点");
+        expect(() => parseLayerDecompositionPayload({ data: [] })).toThrow("未做分离落点");
+        expect(() => parseLayerDecompositionPayload({ code: 400, msg: "param_not_supported" })).toThrow("param_not_supported");
     });
 });

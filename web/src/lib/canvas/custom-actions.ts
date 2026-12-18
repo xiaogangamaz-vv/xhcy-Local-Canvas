@@ -18,12 +18,14 @@
  * 与逐条回执）。参数 {{key}} 占位在 title/prompt 文本字段替换；参数校验与槽位校验
  * 任一不过整批不执行，错误逐项返回，不静默。
  *
- * 蒙版输入：图片节点蒙版只有 metadata.maskStrokes 笔触（源图像素坐标），栅格化为
- * mask 图只发生在蒙版编辑弹窗内（canvas-node-mask-edit-dialog 的 buildMaskOverlay），
- * run_generation op 也没有蒙版字段。因此 add_node 步骤声明 maskFrom 槽位/端点时，
- * 本层把笔触原样复制到新建节点 metadata.maskStrokes 并置 generationType="edit"，
- * 笔触不丢、重开蒙版弹窗可续画；但自动生成不会把笔触栅格化成 mask 参考图——
- * 这是明示降级（见 resolve 结果的 warnings 与运行对话框提示），不假装已喂给模型。
+ * 蒙版输入（泳道 B 喂入）：add_node 步骤声明 maskFrom 时，笔触复制到新建节点
+ * metadata.maskStrokes 并置 generationType="edit"（重开蒙版弹窗可续画），同时
+ * resolve 产出 maskFeeds 计划——运行层（executeCustomActionWithMaskFeed）在派发前
+ * 把笔触栅格化为蓝色半透明标注图节点、连入目标编辑链作第二张参考图并在提示词
+ * 指明标注区域（与蒙版弹窗同一约定；平台无原生 mask 参数通道，不冒充）。
+ * 不支持的情形（来源无笔触/非图片、目标非图片编辑链、模式非 image、模型已核
+ * 参考上限 <2）逐项拦截报错，禁止静默丢弃笔触。栅格化失败只拦截该步的
+ * run_generation 并带原文，其余步骤照常执行（逐项失败不连坐）。
  *
  * 给 Agent 泳道的可复用运行 API：runCustomActionById / executeCustomAction（带
  * paramValues 与 selectedNodeIds 覆盖）+ validateActionParams / validateSelectionSlots
@@ -37,8 +39,8 @@ import { create } from "zustand";
 import i18n from "@/i18n";
 import { localForageStorage } from "@/lib/localforage-storage";
 import type { CanvasAgentOp } from "@/lib/canvas/canvas-agent-ops";
-import { sanitizeMaskStrokes } from "@/lib/canvas/mask-strokes";
-import type { CanvasNodeData, CanvasNodeTypeId } from "@/types/canvas";
+import { planMaskFeed, rasterizeMaskOverlayDataUrl } from "@/lib/canvas/mask-strokes";
+import { CanvasNodeType, type CanvasMaskStroke, type CanvasNodeData, type CanvasNodeTypeId } from "@/types/canvas";
 
 export const CUSTOM_ACTIONS_STORAGE_KEY = "xhcy-canvas:custom_actions";
 export const CUSTOM_ACTION_RUNS_STORAGE_KEY = "xhcy-canvas:custom_action_runs";
@@ -510,7 +512,17 @@ export function needsRunDialog(action: CustomAction): boolean {
     return action.params.length > 0 || action.slots.length > 0;
 }
 
-export type CustomActionResolveContext = { nodes: CanvasNodeData[]; selectedNodeIds: string[]; paramValues?: Record<string, unknown> };
+export type CustomActionResolveContext = { nodes: CanvasNodeData[]; selectedNodeIds: string[]; paramValues?: Record<string, unknown>; /** 当前图片模型（蒙版喂入查已核参考上限）；缺省不拦截。 */ imageModel?: string };
+
+/** 一条蒙版喂入计划：运行层据此栅格化标注图并连入目标编辑链。 */
+export type CustomActionMaskFeed = {
+    stepIndex: number;
+    sourceNodeId: string;
+    sourceTitle: string;
+    targetNodeId: string;
+    strokes: CanvasMaskStroke[];
+    promptNote: string;
+};
 
 function bboxCenter(nodes: CanvasNodeData[]): { x: number; y: number } {
     if (!nodes.length) return { x: 0, y: 0 };
@@ -521,7 +533,7 @@ function bboxCenter(nodes: CanvasNodeData[]): { x: number; y: number } {
     return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
 }
 
-export type CustomActionResolveResult = { ops: CanvasAgentOp[]; warnings: string[]; outputNodeIds: string[] } | { errors: string[] };
+export type CustomActionResolveResult = { ops: CanvasAgentOp[]; warnings: string[]; outputNodeIds: string[]; maskFeeds: CustomActionMaskFeed[] } | { errors: string[] };
 
 /**
  * 把动作解析成一批 ops。锚点 = 当前选区包围盒中心（无选区时用全部节点包围盒中心，
@@ -533,6 +545,13 @@ export function resolveCustomActionOps(action: CustomAction, ctx: CustomActionRe
     const warnings: string[] = [];
     const ops: CanvasAgentOp[] = [];
     const outputNodeIds: string[] = [];
+    const maskFeeds: CustomActionMaskFeed[] = [];
+    // 蒙版目标 ref 的后续 run_generation 显式模式预扫：模式非 image 时蒙版步拦截。
+    const runModeByRef = new Map<string, string | undefined>();
+    for (const step of action.steps) {
+        if (step.type === "run_generation" && step.target.kind === "ref") runModeByRef.set(step.target.ref, step.mode);
+    }
+    const maskNoteByTargetId = new Map<string, string>();
     const paramCheck = validateActionParams(action, ctx.paramValues);
     if (!paramCheck.ok) errors.push(...paramCheck.errors);
     const values = paramCheck.ok ? paramCheck.values : {};
@@ -597,20 +616,39 @@ export function resolveCustomActionOps(action: CustomAction, ctx: CustomActionRe
                     if (refIds.has(step.ref)) errors.push(t("errors.duplicateRef", { step: index + 1, ref: step.ref }));
                     refIds.set(step.ref, id);
                 }
-                const prompt = substituteChecked(step.prompt, index);
-                const metadata: Record<string, unknown> = prompt ? { prompt } : {};
+                let prompt = substituteChecked(step.prompt, index);
+                const metadata: Record<string, unknown> = {};
                 if (step.maskFrom) {
                     const sourceId = resolveEndpoint(step.maskFrom, index);
                     const source = sourceId ? nodeById.get(sourceId) : undefined;
-                    const strokes = source ? sanitizeMaskStrokes(source.metadata?.maskStrokes) : [];
-                    if (source && strokes.length) {
-                        metadata.maskStrokes = strokes;
-                        metadata.generationType = "edit";
-                        warnings.push(t("warnings.maskStrokesOnly", { title: source.title || source.id, defaultValue: `已把「${source.title || source.id}」的蒙版笔触复制到新建节点；笔触不会自动栅格化为 mask 参考图喂给模型，生成前请在蒙版弹窗确认` }));
-                    } else if (source) {
-                        warnings.push(t("warnings.maskMissing", { title: source.title || source.id, defaultValue: `节点「${source.title || source.id}」没有蒙版笔触，未复制蒙版` }));
+                    if (source) {
+                        const feed = planMaskFeed({
+                            strokes: source.metadata?.maskStrokes,
+                            sourceType: source.type,
+                            sourceTitle: source.title || source.id,
+                            targetType: step.nodeType,
+                            mode: step.ref ? runModeByRef.get(step.ref) : undefined,
+                            model: ctx.imageModel,
+                        });
+                        if (!feed.ok) {
+                            // 不支持逐项拦截带步号说明，禁止静默丢弃笔触。
+                            errors.push(t("canvas.customActions.maskFeedBlocked", { step: index + 1, message: feed.message, defaultValue: "第 {{step}} 步蒙版喂入被拦截：{{message}}" }));
+                        } else {
+                            metadata.maskStrokes = feed.strokes;
+                            metadata.generationType = "edit";
+                            prompt = prompt ? `${prompt}\n${feed.promptNote}` : feed.promptNote;
+                            maskNoteByTargetId.set(id, feed.promptNote);
+                            maskFeeds.push({ stepIndex: index, sourceNodeId: source.id, sourceTitle: source.title || source.id, targetNodeId: id, strokes: feed.strokes, promptNote: feed.promptNote });
+                            warnings.push(
+                                t("canvas.customActions.maskFeedPlanned", {
+                                    title: source.title || source.id,
+                                    defaultValue: "已把「{{title}}」的蒙版笔触复制到新建节点，运行时将栅格化为蓝色标注图作第二张参考图喂入编辑链",
+                                }),
+                            );
+                        }
                     }
                 }
+                if (prompt) metadata.prompt = prompt;
                 outputNodeIds.push(id);
                 ops.push({
                     type: "add_node",
@@ -652,13 +690,19 @@ export function resolveCustomActionOps(action: CustomAction, ctx: CustomActionRe
             }
             case "run_generation": {
                 const nodeId = resolveEndpoint(step.target, index);
-                if (nodeId) ops.push({ type: "run_generation", nodeId, mode: step.mode, prompt: substituteChecked(step.prompt, index) });
+                if (nodeId) {
+                    let prompt = substituteChecked(step.prompt, index);
+                    const maskNote = maskNoteByTargetId.get(nodeId);
+                    if (maskNote && !prompt) prompt = maskNote;
+                    else if (maskNote && prompt && !prompt.includes(maskNote)) prompt = `${prompt}\n${maskNote}`;
+                    ops.push({ type: "run_generation", nodeId, mode: step.mode, prompt });
+                }
                 break;
             }
         }
     });
 
-    return errors.length ? { errors: Array.from(new Set(errors)) } : { ops, warnings, outputNodeIds };
+    return errors.length ? { errors: Array.from(new Set(errors)) } : { ops, warnings, outputNodeIds, maskFeeds };
 }
 
 export type CustomActionRunRecord = {
@@ -685,9 +729,22 @@ export type CustomActionHost = { getNodes: () => CanvasNodeData[]; getSelectedNo
  * 执行后归纳 ops 回执并落一条运行记录（上限 MAX_ACTION_RUNS，超出丢最旧）。
  * selectedNodeIds 可覆盖当前选区（换动作重跑同一选区 / Agent 指定输入）。
  */
-export function executeCustomAction(host: CustomActionHost, action: CustomAction, options?: { paramValues?: Record<string, unknown>; selectedNodeIds?: string[]; record?: boolean }): CustomActionRunResult {
+export type CustomActionExecuteOptions = { paramValues?: Record<string, unknown>; selectedNodeIds?: string[]; record?: boolean; imageModel?: string };
+
+export function executeCustomAction(host: CustomActionHost, action: CustomAction, options?: CustomActionExecuteOptions): CustomActionRunResult {
     const selectedNodeIds = options?.selectedNodeIds ?? host.getSelectedNodeIds();
-    const resolved = resolveCustomActionOps(action, { nodes: host.getNodes(), selectedNodeIds, paramValues: options?.paramValues });
+    const resolved = resolveCustomActionOps(action, { nodes: host.getNodes(), selectedNodeIds, paramValues: options?.paramValues, imageModel: options?.imageModel });
+    return executeResolvedCustomAction(host, action, resolved, selectedNodeIds, options);
+}
+
+function executeResolvedCustomAction(
+    host: CustomActionHost,
+    action: CustomAction,
+    resolved: CustomActionResolveResult,
+    selectedNodeIds: string[],
+    options?: CustomActionExecuteOptions,
+    extraFailures: string[] = [],
+): CustomActionRunResult {
     const paramCheck = validateActionParams(action, options?.paramValues);
     const base = { id: nanoid(), actionId: action.id, actionName: action.name, at: new Date().toISOString(), totalSteps: action.steps.length, inputNodeIds: [...selectedNodeIds], paramValues: paramCheck.ok ? paramCheck.values : undefined };
     if ("errors" in resolved) {
@@ -699,9 +756,85 @@ export function executeCustomAction(host: CustomActionHost, action: CustomAction
     const receipt = result?.receipt;
     const created = receipt?.createdNodes?.map((node) => node.id).filter(Boolean);
     const outputNodeIds = created?.length ? created : resolved.outputNodeIds;
-    const record: CustomActionRunRecord = { ...base, applied: receipt?.applied ?? resolved.ops.length, failures: (receipt?.failed || []).map((failure) => failure.error), outputNodeIds };
+    const record: CustomActionRunRecord = { ...base, applied: receipt?.applied ?? resolved.ops.length, failures: [...extraFailures, ...(receipt?.failed || []).map((failure) => failure.error)], outputNodeIds };
     if (options?.record !== false) useCustomActionRunStore.getState().append(record);
     return { ok: true, applied: record.applied, failures: record.failures, warnings: resolved.warnings, outputNodeIds, record };
+}
+
+/**
+ * 带蒙版喂入的运行入口（UI 与 Agent 共用，泳道 B）：
+ * 先解析；有 maskFeeds 时逐条栅格化标注图（materialize 可注入，生产走
+ * rasterizeMaskOverlayDataUrl，测试走假端点），成功则把标注图节点 + 原图/标注图
+ * 连线 ops 插到对应 run_generation 之前（参考顺序：原图在前、标注图在后）；
+ * 栅格化失败只摘掉该目标的 run_generation 并带原文进 failures，其余步骤照常，
+ * 笔触仍保留在目标节点 metadata，不静默丢弃也不带坏蒙版硬生成。
+ * 无 maskFeeds 时与 executeCustomAction 等价。
+ */
+export async function executeCustomActionWithMaskFeed(
+    host: CustomActionHost,
+    action: CustomAction,
+    options?: CustomActionExecuteOptions & { materializeMask?: (feed: CustomActionMaskFeed, source: CanvasNodeData) => Promise<string> },
+): Promise<CustomActionRunResult> {
+    const selectedNodeIds = options?.selectedNodeIds ?? host.getSelectedNodeIds();
+    const nodes = host.getNodes();
+    const resolved = resolveCustomActionOps(action, { nodes, selectedNodeIds, paramValues: options?.paramValues, imageModel: options?.imageModel });
+    if ("errors" in resolved || !resolved.maskFeeds.length) return executeResolvedCustomAction(host, action, resolved, selectedNodeIds, options);
+    const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    const materialize =
+        options?.materializeMask ||
+        (async (feed: CustomActionMaskFeed, source: CanvasNodeData) => {
+            if (!source.metadata?.content) throw new Error(`蒙版来源「${feed.sourceTitle}」没有图片内容，无法栅格化标注图`);
+            return rasterizeMaskOverlayDataUrl(source.metadata.content, feed.strokes);
+        });
+    const extraFailures: string[] = [];
+    const blockedTargets = new Set<string>();
+    const feedOpsByTarget = new Map<string, CanvasAgentOp[]>();
+    for (const feed of resolved.maskFeeds) {
+        const source = nodeById.get(feed.sourceNodeId);
+        try {
+            if (!source) throw new Error(`蒙版来源节点已不存在（${feed.sourceNodeId}）`);
+            const overlayDataUrl = await materialize(feed, source);
+            const overlayId = nanoid();
+            feedOpsByTarget.set(feed.targetNodeId, [
+                {
+                    type: "add_node",
+                    id: overlayId,
+                    nodeType: CanvasNodeType.Image,
+                    title: t("canvas.customActions.maskOverlayTitle", { title: feed.sourceTitle, defaultValue: "蒙版标注图（{{title}}）" }),
+                    position: { x: Math.round(source.position.x), y: Math.round(source.position.y + source.height + 96) },
+                    width: source.width,
+                    height: source.height,
+                    metadata: { content: overlayDataUrl, mimeType: "image/png", status: "success", maskStrokes: feed.strokes },
+                },
+                { type: "connect_nodes", fromNodeId: feed.sourceNodeId, toNodeId: feed.targetNodeId },
+                { type: "connect_nodes", fromNodeId: overlayId, toNodeId: feed.targetNodeId },
+            ]);
+        } catch (error) {
+            blockedTargets.add(feed.targetNodeId);
+            extraFailures.push(
+                t("canvas.customActions.maskFeedFailed", {
+                    step: feed.stepIndex + 1,
+                    message: error instanceof Error ? error.message : String(error),
+                    defaultValue: "第 {{step}} 步蒙版喂入失败，未派发该步生成：{{message}}",
+                }),
+            );
+        }
+    }
+    const ops: CanvasAgentOp[] = [];
+    const inserted = new Set<string>();
+    for (const op of resolved.ops) {
+        if (op.type === "run_generation" && blockedTargets.has(op.nodeId)) continue;
+        if (op.type === "run_generation" && feedOpsByTarget.has(op.nodeId) && !inserted.has(op.nodeId)) {
+            ops.push(...feedOpsByTarget.get(op.nodeId)!);
+            inserted.add(op.nodeId);
+        }
+        ops.push(op);
+    }
+    // 无 run_generation 的蒙版目标也要落标注图与连线（用户随后手动生成时蒙版已在链上）。
+    for (const [targetId, feedOps] of feedOpsByTarget) {
+        if (!inserted.has(targetId)) ops.push(...feedOps);
+    }
+    return executeResolvedCustomAction(host, action, { ...resolved, ops }, selectedNodeIds, options, extraFailures);
 }
 
 /** 按 id 运行（Agent 入口）：动作已删/未绑定时显形 gone，不静默。 */

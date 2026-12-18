@@ -15,6 +15,7 @@ import {
     type SequenceSfxSuggestion,
     type SubtitleGenerationAssessment,
 } from "@/lib/canvas/sequence-ai-edit";
+import { buildSemanticSplitPrompt, parseSemanticSplitResponse, type SubtitleCueLike } from "@/lib/canvas/audio-unlock";
 import type { FilmSequence, SequenceEdits } from "@/lib/canvas/sequence-model";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -35,7 +36,7 @@ export type SequenceAiPanelProps = {
     declaredCapabilities?: readonly string[];
 };
 
-type BusyKind = "selection" | "sfx" | null;
+type BusyKind = "selection" | "sfx" | "semantic" | null;
 
 /**
  * AI 剪辑面板（第四批泳道 E）：自动剪提案逐条/一键应用或忽略、AI 选片与音效建议
@@ -49,6 +50,7 @@ export function SequenceAiPanel({ film, edits, onEditsChange, callTextModel, dec
     const [aiProposals, setAiProposals] = useState<SequenceAiProposal[] | null>(null);
     const [sfxList, setSfxList] = useState<SequenceSfxSuggestion[] | null>(null);
     const [subtitleAssessment, setSubtitleAssessment] = useState<SubtitleGenerationAssessment | null>(null);
+    const [semanticCues, setSemanticCues] = useState<SubtitleCueLike[] | null>(null);
     const [busy, setBusy] = useState<BusyKind>(null);
     const [error, setError] = useState("");
 
@@ -90,6 +92,24 @@ export function SequenceAiPanel({ film, edits, onEditsChange, callTextModel, dec
             setSfxList(parseSfxSuggestionResponse(answer, film));
         } catch (callError) {
             setSfxList(null);
+            setError(callError instanceof Error ? callError.message : String(callError));
+        } finally {
+            setBusy(null);
+        }
+    };
+
+    // 语义切分（收尾批泳道 C）：台词 cue 经文本模型按语义重新分组，时间轴只引用
+    // 原 cue 区间（解析端校验覆盖/顺序），结果只预览不自动落编辑。
+    const runSemanticSplit = async () => {
+        if (!film || !callTextModel || busy || !film.subtitles.length) return;
+        setBusy("semantic");
+        setError("");
+        try {
+            const cues = film.subtitles.map((cue) => ({ startSec: cue.startSec, endSec: cue.endSec, text: cue.text }));
+            const answer = await callTextModel(buildSemanticSplitPrompt(cues));
+            setSemanticCues(parseSemanticSplitResponse(answer, cues));
+        } catch (callError) {
+            setSemanticCues(null);
             setError(callError instanceof Error ? callError.message : String(callError));
         } finally {
             setBusy(null);
@@ -211,6 +231,22 @@ export function SequenceAiPanel({ film, edits, onEditsChange, callTextModel, dec
                 >
                     {t("timeline4e.ai.generateSubtitles")}
                 </button>
+                <button type="button" className={`${actionClass} mt-2`} disabled={!callTextModel || busy !== null || !film.subtitles.length} onClick={() => void runSemanticSplit()}>
+                    {busy === "semantic" ? t("timeline4e.ai.running") : t("canvas.audioUnlock.semanticSplitDialogue", { defaultValue: "台词语义切分（文本模型）" })}
+                </button>
+                {semanticCues ? (
+                    <div className="mt-2 grid gap-1 text-sm leading-snug">
+                        {semanticCues.map((cue, index) => (
+                            <p key={index}>
+                                <span className="tabular-nums" style={{ color: theme.node.muted }}>
+                                    {cue.startSec.toFixed(2)}–{cue.endSec.toFixed(2)}
+                                </span>{" "}
+                                {cue.text}
+                            </p>
+                        ))}
+                        <p style={{ color: theme.node.muted }}>{t("canvas.audioUnlock.semanticPreviewNote", { defaultValue: "语义切分仅预览、未落编辑；时间轴沿用台词原时间槽。" })}</p>
+                    </div>
+                ) : null}
                 {subtitleAssessment ? (
                     <div className="mt-2 grid gap-1 text-sm leading-snug">
                         <p style={{ color: theme.node.muted }}>{subtitleAssessment.reason}</p>

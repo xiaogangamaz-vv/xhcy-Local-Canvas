@@ -10,9 +10,15 @@ import { nanoid } from "nanoid";
 // - gltf 只支持自包含单文件（内嵌 data URI）；引用外部 .bin/贴图的 gltf/glb 在
 //   加载前由 findExternalGltfReferences 拦下、视口红占位 + 原文显形（不走网络请求，
 //   避免 SPA fallback 回 index.html 被当 buffer 静默解析）；导入时另给 warning 提醒优先用 glb。
-// - ply 高斯泼溅：three 0.186 的 GaussianSplat 渲染器基于 WebGPU NodeMaterial，
-//   本视口是 WebGL 渲染器，无法真泼溅渲染；降级为点云渲染（parsePlyPointCloud
-//   解析位置 + f_dc 颜色），面板与汇报均明示，不冒充泼溅效果。
+// - ply 高斯泼溅：真泼溅评估结论（收尾批泳道 F，证据见施工报告）——已装
+//   three 0.186.1 的 GaussianSplat 明确只能跑 WebGPURenderer（其源码注释
+//   「can only be used with WebGPURenderer，WebGLRenderer is not」），
+//   forceWebGL 回退也要引入 three/webgpu+three/tsl 两套包（build 2.2MB+36KB，
+//   现 WebGL 主包 648KB）且与现有 WebGLRenderer 场景无法同画布合成，等于
+//   整个视口迁移渲染器；第三方 WebGL 泼溅库则要新增依赖+排序 worker+
+//   每帧深度排序（上限 200 万点），包体/性能/维护均不达标。故保留点云降级
+//   （parsePlyPointCloud 解析位置 + f_dc 颜色 + opacity 飞点过滤），
+//   面板与汇报均明示，不冒充泼溅效果。
 
 export type DirectorModelFormat = "glb" | "gltf" | "obj" | "ply-splat";
 
@@ -177,6 +183,8 @@ export type PlyPointCloud = {
     count: number;
     /** 是否从高斯泼溅的 f_dc 球谐系数换算颜色。 */
     fromSplatDc: boolean;
+    /** 因泼溅 opacity 过低被过滤的飞点数（无 opacity 属性时为 0），调用方披露。 */
+    droppedLowOpacity: number;
 };
 
 const PLY_TYPE_SIZES: Record<string, number> = { char: 1, uchar: 1, int8: 1, uint8: 1, short: 2, ushort: 2, int16: 2, uint16: 2, int: 4, uint: 4, int32: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8 };
@@ -186,6 +194,8 @@ const SH_C0 = 0.28209479177387814;
  * 解析 PLY 顶点为点云：支持 ascii 与 binary_little_endian 的 vertex 元素，
  * 读 x/y/z 与颜色（red/green/blue 或泼溅 f_dc_0/1/2 换算）。畸形抛错显形。
  * 点数上限 200 万（超限截断并在 count 上如实反映实际解析数，调用方披露）。
+ * 带泼溅 opacity 属性时过滤 sigmoid(opacity) < 0.05 的飞点：真泼溅里它们近乎
+ * 透明，点云降级若全画会变成满屏噪点；过滤数在 droppedLowOpacity 如实披露。
  */
 export function parsePlyPointCloud(data: ArrayBuffer, maxPoints = 2_000_000): PlyPointCloud {
     const bytes = new Uint8Array(data);
@@ -218,12 +228,23 @@ export function parsePlyPointCloud(data: ArrayBuffer, maxPoints = 2_000_000): Pl
     const bi = indexOf("blue");
     const dci = [indexOf("f_dc_0"), indexOf("f_dc_1"), indexOf("f_dc_2")];
     const fromSplatDc = ri < 0 && dci[0] >= 0;
+    const opacityIndex = indexOf("opacity");
     const count = Math.min(vertexCount, maxPoints);
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3).fill(0.75);
     const bodyStart = headerEnd + "end_header".length + (headerText[headerEnd + "end_header".length] === "\r" ? 2 : 1);
+    let kept = 0;
+    let droppedLowOpacity = 0;
 
-    const writePoint = (i: number, values: number[]) => {
+    const writePoint = (values: number[]) => {
+        if (opacityIndex >= 0) {
+            const alpha = 1 / (1 + Math.exp(-values[opacityIndex]));
+            if (!(alpha >= 0.05)) {
+                droppedLowOpacity++;
+                return;
+            }
+        }
+        const i = kept++;
         positions[i * 3] = values[xi];
         positions[i * 3 + 1] = values[yi];
         positions[i * 3 + 2] = values[zi];
@@ -242,17 +263,17 @@ export function parsePlyPointCloud(data: ArrayBuffer, maxPoints = 2_000_000): Pl
     if (format === "ascii") {
         const body = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(bodyStart));
         const rows = body.split(/\r?\n/);
-        let written = 0;
+        let read = 0;
         for (const row of rows) {
-            if (written >= count) break;
+            if (read >= count) break;
             const trimmed = row.trim();
             if (!trimmed) continue;
             const values = trimmed.split(/\s+/).map(Number);
-            if (values.length < properties.length || values.some((value) => Number.isNaN(value))) throw new Error(`PLY 解析失败：第 ${written + 1} 个顶点数据畸形`);
-            writePoint(written, values);
-            written++;
+            if (values.length < properties.length || values.some((value) => Number.isNaN(value))) throw new Error(`PLY 解析失败：第 ${read + 1} 个顶点数据畸形`);
+            writePoint(values);
+            read++;
         }
-        if (written < count) throw new Error(`PLY 解析失败：声明 ${vertexCount} 个顶点，实际只读到 ${written} 个`);
+        if (read < count) throw new Error(`PLY 解析失败：声明 ${vertexCount} 个顶点，实际只读到 ${read} 个`);
     } else if (format === "binary_little_endian") {
         const stride = properties.reduce((sum, property) => sum + (PLY_TYPE_SIZES[property.type] ?? 4), 0);
         const offsets: number[] = [];
@@ -294,13 +315,17 @@ export function parsePlyPointCloud(data: ArrayBuffer, maxPoints = 2_000_000): Pl
         };
         for (let i = 0; i < count; i++) {
             const base = i * stride;
-            writePoint(
-                i,
-                properties.map((_, propertyIndex) => readValue(base, propertyIndex)),
-            );
+            writePoint(properties.map((_, propertyIndex) => readValue(base, propertyIndex)));
         }
     } else {
         throw new Error(`PLY 解析失败：不支持的格式 ${format || "（未声明）"}（只支持 ascii / binary_little_endian）`);
     }
-    return { positions, colors, count, fromSplatDc };
+    if (kept === 0) throw new Error(`PLY 解析失败：${count} 个顶点全部因 opacity 过低被过滤，没有可渲染的点`);
+    return {
+        positions: kept === count ? positions : positions.slice(0, kept * 3),
+        colors: kept === count ? colors : colors.slice(0, kept * 3),
+        count: kept,
+        fromSplatDc,
+        droppedLowOpacity,
+    };
 }

@@ -5,6 +5,8 @@ import { Clapperboard, Globe, ImageDown } from "lucide-react";
 import { nanoid } from "nanoid";
 
 import { imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
+import { registerDirectorCaptureHandler } from "@/lib/canvas/director3d/capture-registry";
+import type { DirectorRenderPass } from "@/lib/canvas/director3d/render-passes";
 import { createDefaultDirectorScene, getActiveCamera, sanitizeDirectorScene, type DirectorSceneState } from "@/lib/canvas/director3d/scene";
 import { appendDirectorShot } from "@/lib/canvas/director3d/scene-ops";
 import { uploadMediaFile } from "@/services/file-storage";
@@ -50,7 +52,7 @@ export function Director3dNodeContent({ node, theme, pluginContext, onMetadataCh
     const upstreamImageUrl = upstreamImage?.metadata?.content;
     const panoramaIsUpstream = Boolean(upstreamImageUrl) && scene.panorama?.imageUrl === upstreamImageUrl;
 
-    const landScreenshot = async (blob: Blob, cameraId: string | null) => {
+    const landScreenshot = async (blob: Blob, cameraId: string | null, pass?: DirectorRenderPass) => {
         const uploaded = await uploadImage(blob);
         const imageId = nanoid();
         const current = sceneRef.current;
@@ -60,22 +62,47 @@ export function Director3dNodeContent({ node, theme, pluginContext, onMetadataCh
                 type: "add_node",
                 id: imageId,
                 nodeType: CanvasNodeType.Image,
-                title: t("canvas.director3d.shotTitle", { name: camera?.name ?? node.title }),
+                title: pass ? t(`canvas.director3d.render.refTitle.${pass}`) : t("canvas.director3d.shotTitle", { name: camera?.name ?? node.title }),
                 position: { x: node.position.x + node.width + 40, y: node.position.y },
                 metadata: imageMetadata(uploaded),
             },
             { type: "connect_nodes", fromNodeId: node.id, toNodeId: imageId },
         ]);
-        commitScene(
-            appendDirectorShot(current, {
-                cameraId: camera?.id ?? null,
-                cameraName: camera?.name ?? node.title,
-                createdAt: new Date().toISOString(),
-                nodeId: imageId,
-            }),
-        );
+        if (!pass) {
+            commitScene(
+                appendDirectorShot(current, {
+                    cameraId: camera?.id ?? null,
+                    cameraName: camera?.name ?? node.title,
+                    createdAt: new Date().toISOString(),
+                    nodeId: imageId,
+                }),
+            );
+        }
         message.success(t("canvas.director3d.captureLanded"));
+        return { imageNodeId: imageId, cameraName: camera?.name ?? null };
     };
+
+    // Agent 截图句柄注册（收尾批泳道 F）：节点面预览视口挂载期间，director_capture /
+    // director_render_pass 经 capture-registry 真渲染落图片节点；卸载即注销，
+    // Agent 侧拿到明示不可用 + 手动替代路径，不冒充已截图。
+    const landRef = useRef(landScreenshot);
+    landRef.current = landScreenshot;
+    useEffect(() => {
+        return registerDirectorCaptureHandler(node.id, {
+            capture: async (cameraId) => {
+                const blob = await viewportRef.current?.capture(1280, 720, cameraId ?? undefined);
+                if (!blob) throw new Error(t("canvas.director3d.captureFailed"));
+                return landRef.current(blob, cameraId ?? getActiveCamera(sceneRef.current)?.id ?? null);
+            },
+            capturePass: async (pass) => {
+                const blob = await viewportRef.current?.capturePass(pass, 1280, 720);
+                if (!blob) throw new Error(t("canvas.director3d.render.captureFailed"));
+                return landRef.current(blob, getActiveCamera(sceneRef.current)?.id ?? null, pass);
+            },
+        });
+        // t 随语言变化不重注册：句柄内文案只用于失败显形，语言切换后下次挂载生效。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [node.id]);
 
     // 渲染链落画布（第五批集成）：参考图上传落图片节点并连入图片生成配置节点，
     // 提示词预填、不自动生成，用户核对模型/渠道后自行点生成。失败抛回面板显形。

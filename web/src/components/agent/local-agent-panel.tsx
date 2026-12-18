@@ -27,6 +27,7 @@ import { type CanvasAgentOp, type CanvasAgentOpReceipt, type CanvasAgentSnapshot
 import { executeDocsOps, getDocumentTreeForAgent, notifyDocsChanged, readDocumentForAgent, validateDocsDeleteInput, validateDocsWriteInput, type DocsOpEntry } from "@/lib/canvas/document-agent";
 import { executeSubjectSaveOps, listSubjectSummaries, notifySubjectsChanged, validateSubjectSaveInput } from "@/lib/canvas/subject-library-agent";
 import { listCustomActionsForAgent, runCustomActionForAgent } from "@/lib/canvas/custom-actions-agent";
+import { executeDirectorCapture, hasDirectorCaptureHandler } from "@/lib/canvas/director3d/capture-registry";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
 import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, deleteNativeConversation, discoverAgentConfig, fetchAgentJson, fetchNativeConversation, fetchNativeConversations, forkNativeConversation, interruptClaudeTurn, interruptCodexTurn, interruptNativeTurn, interruptProviderTurn, postAskAnswer, postClaudeTurn, postCodexApproval, postNativeTurn, postProviderTurn, postState, postToolResult, rewindNativeConversation, type AgentClaudeAttachment, type AgentNativeAttachment, type AgentNativeConversationSummary } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
@@ -1933,6 +1934,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 const docsEntries: DocsOpEntry[] = appliedOps.flatMap((op, index) =>
                     op.type === "docs_write" || op.type === "docs_delete" ? [{ index, type: op.type, input: op }] : [],
                 );
+                // director_capture / director_render_pass 同摘出口径：面板经 capture-registry
+                // 用节点面预览视口真渲染落图片节点（同批 scene_action 先落、截图后执行）。
+                const captureEntries = appliedOps.flatMap((op, index) =>
+                    op.type === "director_capture" || op.type === "director_render_pass" ? [{ index, input: op }] : [],
+                );
                 if (input.validateOnly) {
                     // 干跑：只试算回执，不改画布、不回写状态；主体 op 只做入参校验，不真写主体库。
                     const trial = context.validateOps(appliedOps) as CanvasAgentSnapshot;
@@ -1946,6 +1952,23 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         const invalid = entry.type === "docs_write" ? validateDocsWriteInput(entry.input) : validateDocsDeleteInput(entry.input);
                         if (invalid) receipt.failed.push({ index: entry.index, type: entry.type, error: invalid });
                         else receipt.applied += 1;
+                    }
+                    for (const entry of captureEntries) {
+                        // 干跑不真渲染：只报节点存在性与当前句柄可用性，真跑结果以 directorCapture 为准。
+                        const node = context.snapshot.nodes.find((item) => item.id === entry.input.nodeId);
+                        if (!node) receipt.failed.push({ index: entry.index, type: entry.input.type, error: `节点不存在：${entry.input.nodeId}` });
+                        else {
+                            receipt.applied += 1;
+                            receipt.directorCapture = {
+                                available: hasDirectorCaptureHandler(entry.input.nodeId),
+                                nodeId: entry.input.nodeId,
+                                cameraName: null,
+                                pass: entry.input.type === "director_render_pass" ? entry.input.pass : undefined,
+                                reason: hasDirectorCaptureHandler(entry.input.nodeId)
+                                    ? "干跑：截图句柄可用，真跑将渲染落图片节点"
+                                    : "干跑：当前无截图句柄（节点不在当前画布或预览未挂载），真跑将明示不可用",
+                            };
+                        }
                     }
                     receipt.failed.sort((a, b) => a.index - b.index);
                     result = { ok: !receipt.failed.length, validateOnly: true, ...receipt };
@@ -1981,6 +2004,29 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                             receipt.failed.sort((a, b) => a.index - b.index);
                             if (outcome.docs.length) receipt.docs = outcome.docs;
                             if (outcome.applied) notifyDocsChanged();
+                        }
+                    }
+                    if (captureEntries.length) {
+                        if (receipt.failed.length) {
+                            for (const entry of captureEntries) receipt.failed.push({ index: entry.index, type: entry.input.type, error: "同批画布操作未全部成功，导演台截图未执行" });
+                            receipt.failed.sort((a, b) => a.index - b.index);
+                        } else {
+                            // 同批 scene_action 刚落场景：等一帧让节点面预览视口吃到新场景再渲染，避免截到旧摆位。
+                            await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+                            for (const entry of captureEntries) {
+                                const node = applied.nodes.find((item) => item.id === entry.input.nodeId);
+                                if (!node) {
+                                    receipt.failed.push({ index: entry.index, type: entry.input.type, error: `节点不存在：${entry.input.nodeId}` });
+                                    continue;
+                                }
+                                const outcome = await executeDirectorCapture(entry.input.nodeId, {
+                                    cameraId: entry.input.type === "director_capture" ? entry.input.cameraId : undefined,
+                                    pass: entry.input.type === "director_render_pass" ? entry.input.pass : undefined,
+                                });
+                                receipt.applied += 1;
+                                receipt.directorCapture = outcome;
+                            }
+                            receipt.failed.sort((a, b) => a.index - b.index);
                         }
                     }
                     if (!receipt.failed.length) recordAgentTouched(applied);

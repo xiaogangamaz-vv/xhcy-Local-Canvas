@@ -26,12 +26,18 @@ export function isCanvasGuardError(error: unknown): error is CanvasGuardError {
     return error instanceof CanvasGuardError;
 }
 
-/** 写改类 op 类型（与 tools.ts 的 LOCKED_WRITE_OP_TYPES 同范围，避让沿用同一口径）。 */
+/**
+ * 写改类 op 类型（编辑避让判定范围）：会改节点内容/位置的 op。
+ * duplicate_nodes / group_nodes 不在内——它们不改节点内容（复制/改归属框），
+ * 且成组后选区自动变成新组、复制后选区自动变成副本，若按「选区=编辑中」避让，
+ * Agent 自己刚建的组永远解不了、副本永远再复制不了（VM 真调实锤）。
+ * 锁定防线不在此列：tools.ts LOCKED_WRITE_OP_TYPES 与 web 分发仍硬拦锁定节点。
+ */
 export const GUARD_WRITE_OP_TYPES = new Set(["update_node", "delete_node", "run_generation", "align_nodes", "distribute_nodes", "script_action", "director_scene_action"]);
 /** 内容类 op 类型：会改变画布内容哈希，写后回读时版本必须随之变化。 */
-const CONTENT_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "connect_nodes", "delete_connections", "create_script", "script_action", "director_scene_action"]);
+const CONTENT_OP_TYPES = new Set(["add_node", "update_node", "delete_node", "connect_nodes", "delete_connections", "create_script", "script_action", "director_scene_action", "duplicate_nodes", "group_nodes", "director_capture", "director_render_pass"]);
 /** 不可回滚的 op 类型：生成一旦提交可能已扣费、主体/文档由面板层摘出直写，补偿 ops 覆盖不到。 */
-export const NON_ROLLBACKABLE_OP_TYPES = new Set(["run_generation", "subjects_save", "docs_write", "docs_delete"]);
+export const NON_ROLLBACKABLE_OP_TYPES = new Set(["run_generation", "subjects_save", "docs_write", "docs_delete", "director_capture", "director_render_pass"]);
 
 type OpRecord = Record<string, unknown>;
 
@@ -52,7 +58,7 @@ export function opTargetIds(op: unknown): string[] {
         push(record.id);
         if (Array.isArray(record.ids)) record.ids.forEach(push);
     } else if (record.type === "run_generation") push(record.nodeId);
-    else if (record.type === "align_nodes" || record.type === "distribute_nodes") {
+    else if (record.type === "align_nodes" || record.type === "distribute_nodes" || record.type === "duplicate_nodes" || record.type === "group_nodes") {
         if (Array.isArray(record.ids)) record.ids.forEach(push);
     }
     return [...new Set(ids)];
@@ -116,6 +122,11 @@ function wouldChangeContent(before: CanvasSnapshot | null, op: unknown): boolean
         const ids = [...(Array.isArray(record.ids) ? (record.ids as unknown[]) : []), record.id].filter((id): id is string => typeof id === "string");
         return ids.some((id) => nodes.some((node) => node.id === id));
     }
+    if (type === "duplicate_nodes" || type === "group_nodes") {
+        const ids = Array.isArray(record.ids) ? (record.ids as unknown[]) : [];
+        return ids.some((id) => typeof id === "string" && nodes.some((node) => node.id === id));
+    }
+    // director_capture / director_render_pass 可能明示不可用（applied 但无落节点），不作版本变化期望。
     if (type === "connect_nodes") return Boolean(record.fromNodeId && record.toNodeId);
     if (type === "delete_connections") {
         const ids = [...(Array.isArray(record.ids) ? (record.ids as unknown[]) : []), record.id].filter((id): id is string => typeof id === "string");

@@ -11,6 +11,9 @@ import { isImeComposing } from "@/lib/keyboard-event";
 import { evaluateReferenceLimit } from "@/lib/canvas/reference-limit";
 import { evaluateWritingInput } from "@/lib/canvas/script-entry";
 import { buildPromptAssistMessages, buildRewritePresetPrompt, cleanPromptAssistResult, REWRITE_PRESET_IDS, type PromptAssistAction, type RewritePresetId } from "@/lib/canvas/prompt-assist";
+import { IMAGE_PARAM_PRESETS, STYLE_CHIPS, isChipActive, toggleStyleChip } from "@/lib/canvas/style-chips";
+import { buildMarkManifest, sanitizeMarkPoints } from "@/lib/canvas/compare-marks";
+import { evaluateVideoModeCompliance } from "@/lib/canvas/video-mode-compliance";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { GenerationConfigHint } from "./generation-config-hint";
@@ -26,6 +29,7 @@ import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type 
 import { resolveReferenceRoleOwner, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { sanitizeReferenceOrder, sanitizeReferenceRoles } from "@/lib/canvas/reference-roles";
 import { CanvasNodeReferenceBar, type CanvasReferenceAnnotation } from "./canvas-node-reference-bar";
+import type { ReferenceAddPayload } from "@/lib/canvas/reference-sources";
 import { CanvasReferenceLimitBar } from "./canvas-reference-limit-bar";
 import { buildNodeGenerationContext } from "./canvas-node-generation";
 import { CanvasDubbingDialog } from "./canvas-dubbing-dialog";
@@ -56,12 +60,13 @@ type CanvasNodePromptPanelProps = {
     connectedNodes?: CanvasNodeData[];
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
+    onAddReference?: (payload: ReferenceAddPayload) => void;
     onImageSettingsOpenChange?: (open: boolean) => void;
     onFocusNode?: (nodeId: string) => void;
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
 };
 
-export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, onFocusNode, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onAddReference, onImageSettingsOpenChange, onFocusNode, modeOverride }: CanvasNodePromptPanelProps) {
     const { t, i18n } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -143,6 +148,12 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         return { referenceCount, includesSourceReference, evaluation };
     }, [config.model, connections, globalConfig, mode, node, nodes, prompt]);
     const overLimit = referenceLimitState?.evaluation.status === "over" ? referenceLimitState.evaluation : null;
+    // 视频模式合规差额（收尾批泳道 A）：计数与生成侧同一上下文口径，改道/语义差额生成前明示。
+    const videoModeNotice = useMemo(() => {
+        if (mode !== "video") return null;
+        const context = buildNodeGenerationContext(node.id, nodes, connections, prompt);
+        return evaluateVideoModeCompliance({ mode: config.videoMode, imageCount: context.imageCount, videoCount: context.videoCount, audioCount: context.audioCount });
+    }, [config.videoMode, connections, mode, node.id, nodes, prompt]);
     // 写作输入限额提示（泳道A）：图≤9/视频≤1 为建议口径（未核到写作模型附件上限，只提示不硬拦）；
     // 视频当前不会发送给写作模型（无视频附件类型），连入即明示。计数与生成侧同一上下文口径。
     const writingInput = useMemo(() => {
@@ -151,9 +162,19 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         const evaluation = evaluateWritingInput({ imageCount: context.imageCount, videoCount: context.videoCount });
         return evaluation.imageCount || evaluation.videoCount ? evaluation : null;
     }, [connections, mode, node.id, nodes, prompt]);
+    // 文本/剧本连入视频（泳道 B）：文本以结构化文本注入提示词、不是媒体附件，
+    // 面板明示注入清单，避免用户以为剧本文件被当附件发给了模型。
+    const videoTextInjections = useMemo(() => {
+        if (mode !== "video") return null;
+        const context = buildNodeGenerationContext(node.id, nodes, connections, prompt);
+        return context.textInjections?.length ? context.textInjections : null;
+    }, [connections, mode, node.id, nodes, prompt]);
 
+    const markPoints = mode === "image" ? sanitizeMarkPoints(node.metadata?.markPoints) : [];
     const submit = (options?: CanvasNodeGenerateOptions) => {
-        const text = prompt.trim();
+        const base = prompt.trim();
+        // 标记点选清单随提示词发送（面板有明示 chip，不改用户提示词文本本身）。
+        const text = base && markPoints.length ? `${base}\n${buildMarkManifest(markPoints, i18n.language)}` : base;
         if (!text || isRunning) return;
         // 超限且用户未明确选择「只用前 N 个」时拦截：警告条已说明原因与出口，不静默截断。
         if (overLimit && options?.referenceLimit === undefined) return;
@@ -260,7 +281,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         >
             {/* @ 提及排除只在配置节点 composer 路径生效，本面板不传 mentionText：直连条目按 mode 判定，
                 配置展开条目是上次输入（previous 置灰），与生成侧口径一致。 */}
-            <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
+            <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} onAddReference={onAddReference} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
             <div onKeyDownCapture={handlePromptKeyDownCapture}>
                 <CanvasPromptChipInput
                     value={prompt}
@@ -285,10 +306,50 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 }}
             />
             {renderReferenceLimitBar(() => overLimit && submit({ referenceLimit: overLimit.limit }))}
+            {videoModeNotice ? (
+                <div
+                    role={videoModeNotice.attention ? "alert" : undefined}
+                    className="mt-2 rounded-xl border px-3 py-2 text-xs leading-5"
+                    style={{ background: theme.node.panel, borderColor: videoModeNotice.attention ? theme.error.border : theme.toolbar.border, color: theme.node.text }}
+                >
+                    <span>
+                        {videoModeNotice.kind === "auto-switch-reference"
+                            ? t("canvas.videoModeCompliance.autoSwitch", { count: videoModeNotice.imageCount, excess: videoModeNotice.excess, defaultValue: "首尾帧模式最多用 2 张图，你连了 {{count}} 张（超出 {{excess}} 张）：生成时将自动改按参考图模式发送全部图片，不再锁定首/尾帧。" })
+                            : videoModeNotice.kind === "reference-not-frames"
+                              ? t("canvas.videoModeCompliance.referenceNotFrames", { count: videoModeNotice.imageCount, defaultValue: "参考图模式下 {{count}} 张图片只作风格/主体参考，不会锁定为首/尾帧；要锁定首尾帧请切换模式。" })
+                              : videoModeNotice.kind === "first-frame-only"
+                                ? t("canvas.videoModeCompliance.firstFrameOnly", { defaultValue: "当前只有 1 张参考图，将只作首帧发送（无尾帧）。" })
+                                : t("canvas.videoModeCompliance.textToVideo", { defaultValue: "未连接参考媒体，将按纯文生视频发送。" })}
+                    </span>
+                    {videoModeNotice.kind === "auto-switch-reference" ? (
+                        <button type="button" className="ml-2 rounded-full border px-2 py-0.5 text-[11px] transition hover:opacity-80" style={{ borderColor: theme.toolbar.border, color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onClick={() => onConfigChange(node.id, { videoMode: "reference" })}>
+                            {t("canvas.videoModeCompliance.switchToReference", { defaultValue: "改用参考图模式" })}
+                        </button>
+                    ) : videoModeNotice.kind === "reference-not-frames" ? (
+                        <button type="button" className="ml-2 rounded-full border px-2 py-0.5 text-[11px] transition hover:opacity-80" style={{ borderColor: theme.toolbar.border, color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onClick={() => onConfigChange(node.id, { videoMode: "frames" })}>
+                            {t("canvas.videoModeCompliance.switchToFrames", { defaultValue: "改用首尾帧模式" })}
+                        </button>
+                    ) : null}
+                </div>
+            ) : null}
             {writingInput ? (
                 <div className="mt-2 text-[11px] leading-relaxed" style={{ color: writingInput.imageOver || writingInput.videoUnsupported ? "#f59e0b" : theme.node.muted }}>
                     {t("canvas.promptPanel.writingInputHint", { images: writingInput.imageCount, videos: writingInput.videoCount })}
                     {writingInput.videoUnsupported ? <span className="block">{t("canvas.promptPanel.writingVideoUnsupported")}</span> : null}
+                </div>
+            ) : null}
+            {videoTextInjections ? (
+                <div className="mt-2 text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
+                    {t("canvas.promptPanel.videoTextInjection", {
+                        count: videoTextInjections.length,
+                        names: videoTextInjections.map((item) => item.title).join("、"),
+                        defaultValue: "已连入 {{count}} 个文本/剧本节点（{{names}}）：生成时以结构化文本注入提示词，不是媒体附件，模型看不到原文件排版与内嵌图片",
+                    })}
+                </div>
+            ) : null}
+            {markPoints.length ? (
+                <div className="mt-2 text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
+                    {t("canvas.compare.marksWillSend", { count: markPoints.length, defaultValue: "已标记 {{count}} 处，标记位置清单将随提示词发送" })}
                 </div>
             ) : null}
             {node.metadata?.directorStyle && node.metadata?.configNodeId ? (
@@ -306,6 +367,46 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 </div>
             ) : null}
 
+            {mode === "image" ? (
+                <div className="mt-2 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px]" style={{ color: theme.node.muted }}>{t("canvas.promptPanel.styleChips", { defaultValue: "风格/特效" })}</span>
+                        {STYLE_CHIPS.map((chip) => {
+                            const active = isChipActive(prompt, chip, i18n.language);
+                            return (
+                                <button
+                                    key={chip.id}
+                                    type="button"
+                                    aria-pressed={active}
+                                    className="rounded-full border px-2 py-0.5 text-[11px] transition hover:opacity-80"
+                                    style={{ borderColor: active ? theme.selection.stroke : theme.toolbar.border, color: active ? theme.selection.stroke : theme.node.text, background: active ? theme.toolbar.activeBg : "transparent" }}
+                                    title={i18n.language.toLowerCase().startsWith("en") ? chip.fragment.en : chip.fragment.zh}
+                                    onMouseDown={(event) => event.stopPropagation()}
+                                    onClick={() => updatePrompt(toggleStyleChip(prompt, chip, i18n.language))}
+                                >
+                                    {i18n.language.toLowerCase().startsWith("en") ? chip.label.en : chip.label.zh}
+                                </button>
+                            );
+                        })}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px]" style={{ color: theme.node.muted }}>{t("canvas.promptPanel.paramPresets", { defaultValue: "参数预设" })}</span>
+                        {IMAGE_PARAM_PRESETS.map((preset) => (
+                            <button
+                                key={preset.id}
+                                type="button"
+                                className="rounded-full border px-2 py-0.5 text-[11px] transition hover:opacity-80"
+                                style={{ borderColor: theme.toolbar.border, color: theme.node.text, background: "transparent" }}
+                                title={`${preset.patch.size} · ${preset.patch.quality} · ×${preset.patch.count}`}
+                                onMouseDown={(event) => event.stopPropagation()}
+                                onClick={() => onConfigChange(node.id, { size: preset.patch.size, quality: preset.patch.quality, count: preset.patch.count })}
+                            >
+                                {i18n.language.toLowerCase().startsWith("en") ? preset.label.en : preset.label.zh}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
             <GenerationConfigHint config={config} className="mt-2" />
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -398,6 +499,22 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
+                            <span className="flex items-center gap-1" title={t("canvas.promptPanel.audioCountHint", { defaultValue: "一次生成多条，结果进同一节点堆叠翻页" })}>
+                                <span className="text-[11px]" style={{ color: theme.node.muted }}>{t("canvas.videoParams.count")}</span>
+                                {[1, 2, 3, 4].map((count) => (
+                                    <button
+                                        key={count}
+                                        type="button"
+                                        aria-pressed={(node.metadata?.count || 1) === count}
+                                        className="grid size-6 place-items-center rounded-full border text-[11px] transition hover:opacity-80"
+                                        style={{ borderColor: (node.metadata?.count || 1) === count ? theme.selection.stroke : theme.toolbar.border, color: theme.node.text, background: (node.metadata?.count || 1) === count ? theme.toolbar.activeBg : "transparent" }}
+                                        onMouseDown={(event) => event.stopPropagation()}
+                                        onClick={() => onConfigChange(node.id, { count })}
+                                    >
+                                        {count}
+                                    </button>
+                                ))}
+                            </span>
                         </>
                     ) : (
                         <>
@@ -431,7 +548,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
             {dubbingOpen ? <CanvasDubbingDialog node={node} open={dubbingOpen} onClose={() => setDubbingOpen(false)} /> : null}
             <Modal title={t("canvas.promptPanel.editorTitle")} open={expanded} centered width={expandedSize.width} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()} onKeyDownCapture={handleExpandedKeyDownCapture}>
-                    <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
+                    <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} onAddReference={onAddReference} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
                     {renderReferenceLimitBar(() => {
                         if (!overLimit) return;
                         setExpanded(false);
@@ -489,6 +606,13 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         videoGenerateAudio: node.metadata?.generateAudio || globalConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node.metadata?.watermark || globalConfig.videoWatermark || defaultConfig.videoWatermark,
         videoMode: node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode,
+        videoSubMode: node.metadata?.videoSubMode ?? globalConfig.videoSubMode,
+        videoModelVersion: node.metadata?.videoModelVersion ?? globalConfig.videoModelVersion,
+        videoMotionMode: node.metadata?.videoMotionMode ?? globalConfig.videoMotionMode,
+        videoTtsSpeakerId: node.metadata?.videoTtsSpeakerId ?? globalConfig.videoTtsSpeakerId,
+        videoTtsContent: node.metadata?.videoTtsContent ?? globalConfig.videoTtsContent,
+        videoRestyleId: node.metadata?.videoRestyleId ?? globalConfig.videoRestyleId,
+        videoOriginalSound: node.metadata?.videoOriginalSound ?? globalConfig.videoOriginalSound,
         audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
         audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,

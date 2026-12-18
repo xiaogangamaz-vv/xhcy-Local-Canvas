@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import axios, { AxiosError } from "axios";
 
-import { parseImageSeed, requestEdit, requestGeneration } from "./image";
+import { parseImageSeed, requestEdit, requestGeneration, requestLayerDecomposition } from "./image";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { defaultConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
@@ -612,5 +612,67 @@ describe("requestEdit on a non-platform channel is untouched", () => {
         expect(calls).toHaveLength(1);
         expect(calls[0].url).toBe("https://api.example.com/v1/images/edits");
         expect(calls[0].body instanceof FormData).toBe(true);
+    });
+});
+
+describe("extreme ratios + layer decomposition（泳道 E，假端点）", () => {
+    function track<T>(promise: Promise<T>) {
+        const state = { settled: false, rejected: false, error: null as Error | null, value: undefined as T | undefined };
+        const done = promise.then(
+            (value) => { state.settled = true; state.value = value; },
+            (error: Error) => { state.settled = true; state.rejected = true; state.error = error; },
+        );
+        return { state, done };
+    }
+
+    test("nano-banana-2 极端比例 1:4 放行：aspect_ratio 下发、无像素 size", async () => {
+        mockAxiosPost();
+        await requestGeneration(platformConfig({ size: "1:4" }), "竖版长图");
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body.aspect_ratio).toBe("1:4");
+        expect(body).not.toHaveProperty("size");
+    });
+
+    test("gpt-image 极端比例发送前拦截，零请求", async () => {
+        mockAxiosPost();
+        const { state, done } = track(requestGeneration(platformConfig({ model: "gpt-image-2.5", imageModel: "gpt-image-2.5", size: "8:1" }), "横版长图"));
+        await done;
+        expect(state.rejected).toBe(true);
+        expect(state.error?.message).toContain("不支持 8:1 极端比例");
+        expect(calls).toHaveLength(0);
+    });
+
+    test("图层分离假端点：底图+图层解析、请求体契约", async () => {
+        calls = [];
+        postSpy = spyOn(axios, "post").mockImplementation(async (url: string, body: unknown, config?: { headers?: Record<string, string> }) => {
+            calls.push({ url, body, headers: config?.headers || {} });
+            return { data: { data: [
+                { url: "https://cdn.example/base.png", z_index: 0, background: "opaque" },
+                { url: "https://cdn.example/cat.png", z_index: 1, name: "猫", background: "transparent" },
+            ] } };
+        });
+        const layers = await requestLayerDecomposition(platformConfig(), REF_DATA_URL, { model: "seedream-v5-flash/layer-decomposition", sizeTier: "1K" });
+        expect(layers).toHaveLength(2);
+        expect(layers[0].isBase).toBe(true);
+        expect(layers[1].name).toBe("猫");
+        const body = calls[0].body as Record<string, unknown>;
+        expect(body.model).toBe("seedream-v5-flash/layer-decomposition");
+        expect(body.image).toEqual([REF_DATA_URL]);
+        expect(body.size).toBe("1K");
+        expect(body).not.toHaveProperty("background");
+    });
+
+    test("非图层模型/非平台渠道发送前拦截，零请求", async () => {
+        mockAxiosPost();
+        const wrong = track(requestLayerDecomposition(platformConfig(), REF_DATA_URL, { model: "seedream-v5.5" }));
+        await wrong.done;
+        expect(wrong.state.rejected).toBe(true);
+        expect(wrong.state.error?.message).toContain("不在契约内");
+        const generic = platformConfig({ channels: [{ id: "generic", name: "通用", baseUrl: "https://api.example.com/v1", apiKey: "test-key", apiFormat: "openai", models: [{ name: "seedream-v5-flash/layer-decomposition", capability: "image" }] }] });
+        const offPlatform = track(requestLayerDecomposition(generic, REF_DATA_URL, { model: "seedream-v5-flash/layer-decomposition" }));
+        await offPlatform.done;
+        expect(offPlatform.state.rejected).toBe(true);
+        expect(offPlatform.state.error?.message).toContain("只在平台渠道");
+        expect(calls).toHaveLength(0);
     });
 });

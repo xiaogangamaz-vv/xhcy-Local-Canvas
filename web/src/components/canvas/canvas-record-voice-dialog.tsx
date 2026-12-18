@@ -8,6 +8,7 @@ import { initialRecordState, pickRecordMimeType, recordTransition, validateRecor
 import { uploadMediaFile } from "@/services/file-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 
+import { CanvasAudioUnlockDialog } from "./canvas-audio-unlock-dialog";
 import type { VoiceLibraryApi } from "./voice-preset-bar";
 
 type CanvasRecordVoiceDialogProps = {
@@ -18,7 +19,8 @@ type CanvasRecordVoiceDialogProps = {
 
 /**
  * 录音注册音色（第五批泳道E）：朗读提示句录制 → 试听/重录 → 存为「我的音色」样本。
- * 平台暂无声音克隆模型：样本仅参考试听、不发上游（文案明示）；降噪需上游音频
+ * 样本保存仅参考试听、不发上游；真克隆走解锁弹窗（收尾批泳道 C，付费确认）；
+ * 降噪需上游音频
  * 处理 API，暂无，明示门控。麦克风权限拒绝/浏览器不支持时失败原文显形。
  * 录音上限 RECORD_MAX_SEC 秒，到限自动停止并披露。
  */
@@ -30,6 +32,7 @@ export function CanvasRecordVoiceDialog({ open, onClose, library }: CanvasRecord
     const [sentence, setSentence] = useState<string>(RECORD_PROMPT_SENTENCES[0]);
     const [name, setName] = useState("");
     const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+    const [cloneOpen, setCloneOpen] = useState(false);
     const recorderRef = useRef<MediaRecorder | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
     const chunksRef = useRef<Blob[]>([]);
@@ -225,8 +228,12 @@ export function CanvasRecordVoiceDialog({ open, onClose, library }: CanvasRecord
                     </div>
                 ) : null}
                 <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
-                    {t("canvas.recordVoice.sampleNote")}
+                    {t("canvas.audioUnlock.recordCloneNote", { defaultValue: "保存样本只存本机；要把这段录音注册成真克隆音色，录好后点「真克隆这段录音」提交（付费，弹窗内确认计费）。" })}
                 </div>
+                {previewUrl && state.phase === "recorded" ? (
+                    <Button onClick={() => setCloneOpen(true)}>{t("canvas.audioUnlock.cloneRecording", { defaultValue: "真克隆这段录音" })}</Button>
+                ) : null}
+                <CanvasAudioUnlockDialog open={cloneOpen} initialTab="clone" initialFile={blobRef.current} initialFileName="recording.webm" library={library} onClose={() => setCloneOpen(false)} />
                 <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
                     {t("canvas.recordVoice.denoiseGated")}
                 </div>

@@ -27,6 +27,11 @@ import {
     type GroupPreset,
 } from "@/lib/canvas/group-grid";
 import { runStoryboardBatch } from "@/lib/canvas/storyboard-orchestration";
+import { assembleMultishotPlan, buildMultishotAssembledPrompt, buildMultishotNodes, type MultishotShot } from "@/lib/canvas/multishot";
+import { runBatchOptimize, type BatchOptimizeItem } from "@/lib/canvas/style-chips";
+import { buildPromptAssistMessages, cleanPromptAssistResult } from "@/lib/canvas/prompt-assist";
+import { requestImageQuestion } from "@/services/api/image";
+import { modelOptionLabel, resolveTextAssistModel, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { localForageStorage } from "@/lib/localforage-storage";
 import { getImageBlob, previewUrlFor, uploadImage } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -53,7 +58,7 @@ const createToolId = (kind: string) => `${kind}-tool-${Date.now()}-${toolSeq++}-
  * 预设（封面/名称/标签/备注）。合并分组复用第二批 Ctrl/Cmd+Alt+G，不在此重复。
  */
 export function CanvasGroupToolsPanel({ groupId, nodes, connections, onNodesChange, onConnectionsChange, onGenerateNode, onFocusNode, onClose }: CanvasGroupToolsPanelProps) {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const { message, modal } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [scope, setScope] = useState<GroupGenerateScope>("pending");
@@ -63,11 +68,16 @@ export function CanvasGroupToolsPanel({ groupId, nodes, connections, onNodesChan
     const [showIndex, setShowIndex] = useState(true);
     const [gap, setGap] = useState(16);
     const [busy, setBusy] = useState<string | null>(null);
+    const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; failed: Array<{ nodeId: string; title: string; message: string }> } | null>(null);
+    const globalConfig = useEffectiveConfig();
+    const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const [presets, setPresets] = useState<GroupPreset[]>([]);
     const [presetsCorrupt, setPresetsCorrupt] = useState(false);
     const [presetName, setPresetName] = useState("");
     const [presetTags, setPresetTags] = useState("");
     const [presetNote, setPresetNote] = useState("");
+    const [multishotShots, setMultishotShots] = useState<MultishotShot[]>([]);
+    const [multishotSkipped, setMultishotSkipped] = useState<string[]>([]);
 
     const found = useMemo(() => (groupId ? orderedGroupMembers(nodes, groupId) : null), [nodes, groupId]);
     const grid = sanitizeStoryboardGrid(found?.group.metadata?.storyboardGrid);
@@ -85,6 +95,9 @@ export function CanvasGroupToolsPanel({ groupId, nodes, connections, onNodesChan
         setFillEmpty(grid ? grid.fillEmpty : true);
         setShowIndex(grid ? grid.showIndex : true);
         setPresetName(found?.group.title || "");
+        const assembled = assembleMultishotPlan(found?.members || []);
+        setMultishotShots(assembled.shots);
+        setMultishotSkipped(assembled.skipped.map((item) => item.title));
         let cancelled = false;
         void Promise.resolve(localForageStorage.getItem(GROUP_PRESETS_STORAGE_KEY)).then((raw) => {
             if (cancelled) return;
@@ -110,9 +123,21 @@ export function CanvasGroupToolsPanel({ groupId, nodes, connections, onNodesChan
 
     const runItems = async (items: Array<{ nodeId: string; mode: "image" | "video" | "text" | "audio"; prompt: string; title: string }>) => {
         setBusy("generate");
+        setBatchProgress({ done: 0, total: items.length, failed: [] });
         try {
+            let done = 0;
             const outcome = await runStoryboardBatch(items, async (item) => {
-                await onGenerateNode(item.nodeId, item.mode, item.prompt);
+                try {
+                    await onGenerateNode(item.nodeId, item.mode, item.prompt);
+                } finally {
+                    done += 1;
+                    setBatchProgress((current) => (current ? { ...current, done } : current));
+                }
+            });
+            setBatchProgress({
+                done: items.length,
+                total: items.length,
+                failed: outcome.failed.map((failure) => ({ nodeId: failure.nodeId, title: items.find((item) => item.nodeId === failure.nodeId)?.title || failure.nodeId, message: failure.message })),
             });
             message[outcome.failed.length ? "warning" : "success"](t("canvas.groupTools.batchDone", { succeeded: outcome.succeeded.length, failed: outcome.failed.length }));
             if (outcome.failed.length) {
@@ -161,6 +186,91 @@ export function CanvasGroupToolsPanel({ groupId, nodes, connections, onNodesChan
             okText: t("canvas.groupTools.gridBatch"),
             cancelText: t("common.cancel"),
             onOk: () => runItems(gridBatchPlan.items.map((item) => ({ ...item, mode: "image" as const }))),
+        });
+    };
+
+    // 批量优化提示词（收尾批泳道 A）：组内成员提示词逐项走文本模型优化（付费文本调用，先确认），
+    // 单项失败不连坐、原文点名；优化结果写回各成员 prompt/composerContent，不自动生成。
+    const confirmBatchOptimize = () => {
+        const items: BatchOptimizeItem[] = members
+            .filter((member) => member.type === CanvasNodeType.Config || member.metadata?.generationMode)
+            .map((member) => ({ nodeId: member.id, title: member.title || member.id, prompt: (member.metadata?.composerContent ?? member.metadata?.prompt ?? "").trim() }));
+        if (!items.some((item) => item.prompt)) {
+            message.warning(t("canvas.groupTools.batchOptimizeNone", { defaultValue: "组内没有可优化的提示词" }));
+            return;
+        }
+        const { model: chosen } = resolveTextAssistModel(globalConfig);
+        if (!chosen) {
+            message.warning(t("canvas.promptPanel.assistNoTextModel"));
+            openConfigDialog(true);
+            return;
+        }
+        modal.confirm({
+            title: t("canvas.groupTools.batchOptimizeTitle", { count: items.filter((item) => item.prompt).length, defaultValue: "批量优化 {{count}} 条提示词？" }),
+            content: t("canvas.groupTools.batchOptimizeBody", { model: modelOptionLabel(globalConfig, chosen), defaultValue: "将逐条调用文本模型 {{model}} 优化提示词（产生文本调用费用），结果写回各节点提示词，不自动生成。空提示词跳过并点名。" }),
+            okText: t("canvas.groupTools.batchOptimize", { defaultValue: "批量优化提示词" }),
+            cancelText: t("common.cancel"),
+            onOk: async () => {
+                setBusy("optimize");
+                setBatchProgress({ done: 0, total: items.length, failed: [] });
+                try {
+                    const outcome = await runBatchOptimize(
+                        items,
+                        async (item) => {
+                            const member = members.find((entry) => entry.id === item.nodeId);
+                            const rawMode = member?.metadata?.generationMode || "image";
+                            const mode = rawMode === "audio" ? "text" : rawMode;
+                            const answer = await requestImageQuestion({ ...globalConfig, model: chosen }, buildPromptAssistMessages({ action: "optimize", mode, prompt: item.prompt }), () => undefined);
+                            const cleaned = cleanPromptAssistResult(answer);
+                            if (!cleaned || cleaned === t("apiErrors.noContent")) throw new Error(t("canvas.promptPanel.assistEmptyResult"));
+                            return cleaned;
+                        },
+                        (done, total) => setBatchProgress((current) => (current ? { ...current, done, total } : current)),
+                    );
+                    if (outcome.optimized.length) {
+                        const byId = new Map(outcome.optimized.map((item) => [item.nodeId, item.prompt]));
+                        onNodesChange(
+                            nodes.map((node) => {
+                                const prompt = byId.get(node.id);
+                                if (!prompt) return node;
+                                return node.type === CanvasNodeType.Config
+                                    ? { ...node, metadata: { ...node.metadata, composerContent: prompt, prompt } }
+                                    : { ...node, metadata: { ...node.metadata, prompt } };
+                            }),
+                        );
+                    }
+                    setBatchProgress({ done: items.length, total: items.length, failed: outcome.failed });
+                    message[outcome.failed.length ? "warning" : "success"](
+                        t("canvas.groupTools.batchOptimizeDone", { succeeded: outcome.optimized.length, failed: outcome.failed.length, skipped: outcome.skipped.length, defaultValue: "批量优化完成：成功 {{succeeded}}，失败 {{failed}}，跳过 {{skipped}}" }),
+                    );
+                    if (outcome.skipped.length) message.warning(t("canvas.groupTools.batchOptimizeSkipped", { names: outcome.skipped.map((item) => item.title).join("、"), defaultValue: "空提示词跳过：{{names}}" }));
+                } finally {
+                    setBusy(null);
+                }
+            },
+        });
+    };
+
+    // 多镜头 multishot（收尾批泳道 A）：单请求多镜头不受当前模型契约支持，明示逐镜派发。
+    const confirmMultishotDispatch = () => {
+        const shots = multishotShots.filter((shot) => shot.prompt.trim());
+        if (!shots.length) {
+            message.warning(t("canvas.multishot.none", { defaultValue: "没有可派发的镜头（提示词为空）" }));
+            return;
+        }
+        const totalSec = shots.reduce((sum, shot) => sum + shot.durationSec, 0);
+        modal.confirm({
+            title: t("canvas.multishot.confirmTitle", { count: shots.length, seconds: totalSec, defaultValue: "逐镜派发 {{count}} 个镜头（共 {{seconds}}s）？" }),
+            content: t("canvas.multishot.confirmBody", { defaultValue: "当前模型不支持单请求多镜头：将为每镜建视频配置节点并逐镜独立生成、独立计费，单镜失败不连坐。成片需在时间线拼接。" }),
+            okText: t("canvas.multishot.dispatch", { defaultValue: "逐镜派发" }),
+            cancelText: t("common.cancel"),
+            onOk: async () => {
+                const origin = { x: group.position.x + group.width + 80, y: group.position.y };
+                const built = buildMultishotNodes({ shots, totalDurationSec: totalSec, singleRequestSupported: false, skipped: [] }, { origin, createId: createToolId });
+                onNodesChange([...nodes, ...built.nodes]);
+                onConnectionsChange([...connections, ...built.connections]);
+                await runItems(built.dispatch.map((item) => ({ nodeId: item.nodeId, mode: "video" as const, prompt: item.prompt, title: item.title })));
+            },
         });
     };
 
@@ -391,12 +501,91 @@ export function CanvasGroupToolsPanel({ groupId, nodes, connections, onNodesChan
                                 {t("canvas.groupTools.gridBatch")}（{gridBatchPlan.items.length}）
                             </button>
                         ) : null}
+                        <button type="button" className={buttonClass} style={buttonStyle} disabled={Boolean(busy)} onClick={confirmBatchOptimize}>
+                            {t("canvas.groupTools.batchOptimize", { defaultValue: "批量优化提示词" })}
+                        </button>
                     </div>
+                    {batchProgress ? (
+                        <div className="space-y-1">
+                            <div className="h-1.5 overflow-hidden rounded-full" style={{ background: theme.node.fill }}>
+                                <div className="h-full rounded-full transition-all" style={{ width: `${batchProgress.total ? Math.round((batchProgress.done / batchProgress.total) * 100) : 100}%`, background: batchProgress.failed.length ? theme.error.strong : theme.selection.stroke }} />
+                            </div>
+                            <div className="text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                                {t("canvas.groupTools.batchProgress", { done: batchProgress.done, total: batchProgress.total, failed: batchProgress.failed.length, defaultValue: "进度 {{done}}/{{total}}，失败 {{failed}}" })}
+                            </div>
+                            {batchProgress.failed.map((failure) => (
+                                <button key={failure.nodeId} type="button" className="block w-full rounded-md px-2 py-1 text-left text-[11px] leading-4 transition hover:bg-black/5 dark:hover:bg-white/10" title={t("canvas.groupRun.locate", { defaultValue: "定位到该节点" })} onClick={() => onFocusNode?.(failure.nodeId)}>
+                                    <span className="font-medium" style={{ color: theme.error.strong }}>{failure.title}</span>
+                                    <span className="block break-words" style={{ color: theme.node.muted }}>{failure.message}</span>
+                                </button>
+                            ))}
+                        </div>
+                    ) : null}
                     {grid && gridBatchPlan ? (
                         <div className="text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
                             {t("canvas.groupTools.gridBatchCounts", gridBatchPlan.counts)}
                         </div>
                     ) : null}
+                </section>
+
+                <section className="space-y-2">
+                    <div className={sectionTitle}>{t("canvas.multishot.section", { defaultValue: "多镜头编排（multishot）" })}</div>
+                    <div className="text-[11px] leading-relaxed" style={{ color: theme.node.muted }}>
+                        {t("canvas.multishot.notice", { defaultValue: "当前模型不支持单请求多镜头：此处本地组装分镜，派发时逐镜独立生成（独立计费），成片在时间线拼接。" })}
+                    </div>
+                    {multishotSkipped.length ? (
+                        <div className="text-[11px]" style={{ color: theme.node.muted }}>
+                            {t("canvas.multishot.skipped", { names: multishotSkipped.join("、"), defaultValue: "无提示词未成镜：{{names}}" })}
+                        </div>
+                    ) : null}
+                    <div className="space-y-1.5">
+                        {multishotShots.map((shot, index) => (
+                            <div key={index} className="flex items-center gap-1.5">
+                                <span className="w-10 shrink-0 text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                                    {t("canvas.multishot.shot", { index: index + 1, defaultValue: "镜头{{index}}" })}
+                                </span>
+                                <Input
+                                    size="small"
+                                    value={shot.prompt}
+                                    onChange={(event) => setMultishotShots(multishotShots.map((item, itemIndex) => (itemIndex === index ? { ...item, prompt: event.target.value } : item)))}
+                                />
+                                <InputNumber
+                                    size="small"
+                                    min={1}
+                                    max={60}
+                                    value={shot.durationSec}
+                                    addonAfter="s"
+                                    className="!w-24 shrink-0"
+                                    onChange={(value) => setMultishotShots(multishotShots.map((item, itemIndex) => (itemIndex === index ? { ...item, durationSec: value || 5 } : item)))}
+                                />
+                                <button type="button" className={buttonClass} style={buttonStyle} aria-label={t("common.delete")} onClick={() => setMultishotShots(multishotShots.filter((_, itemIndex) => itemIndex !== index))}>
+                                    ×
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                        <button type="button" className={buttonClass} style={buttonStyle} onClick={() => setMultishotShots([...multishotShots, { title: t("canvas.multishot.shot", { index: multishotShots.length + 1, defaultValue: "镜头{{index}}" }), prompt: "", durationSec: 5 }])}>
+                            {t("canvas.multishot.addShot", { defaultValue: "添加镜头" })}
+                        </button>
+                        <button
+                            type="button"
+                            className={buttonClass}
+                            style={buttonStyle}
+                            disabled={!multishotShots.length}
+                            onClick={() => {
+                                void navigator.clipboard.writeText(buildMultishotAssembledPrompt(multishotShots, i18n.language)).then(
+                                    () => message.success(t("canvas.multishot.copied", { defaultValue: "已复制单视频分镜组装提示词" })),
+                                    () => message.error(t("canvas.multishot.copyFailed", { defaultValue: "复制失败，请检查剪贴板权限" })),
+                                );
+                            }}
+                        >
+                            {t("canvas.multishot.copyAssembled", { defaultValue: "复制组装提示词" })}
+                        </button>
+                        <button type="button" className={buttonClass} style={buttonStyle} disabled={Boolean(busy) || !multishotShots.length} onClick={confirmMultishotDispatch}>
+                            {t("canvas.multishot.dispatchCount", { count: multishotShots.length, seconds: multishotShots.reduce((sum, shot) => sum + shot.durationSec, 0), defaultValue: "逐镜派发（{{count}} 镜 · 共 {{seconds}}s）" })}
+                        </button>
+                    </div>
                 </section>
 
                 <section className="space-y-2">

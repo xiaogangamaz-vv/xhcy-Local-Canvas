@@ -8,6 +8,7 @@ import { getMediaBlob } from "@/services/file-storage";
 import type { CanvasTheme } from "@/lib/canvas-theme";
 import { createVoicePreset, loadVoiceLibrary, removeVoicePreset, saveVoiceLibrary, updateVoicePreset, voicePresetConfig, type VoiceLibraryLoad, type VoicePreset, type VoicePresetConfig } from "@/lib/canvas/voice-library";
 import { filterVoices, loadVoiceFavorites, saveVoiceFavorites, toggleVoiceFavorite } from "@/lib/canvas/voice-favorites";
+import { CanvasAudioUnlockDialog } from "./canvas-audio-unlock-dialog";
 import { CanvasRecordVoiceDialog } from "./canvas-record-voice-dialog";
 
 /**
@@ -121,6 +122,7 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
     const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
     const [favoritesCorrupt, setFavoritesCorrupt] = useState(false);
     const [recordOpen, setRecordOpen] = useState(false);
+    const [unlockOpen, setUnlockOpen] = useState(false);
     useEffect(() => {
         let live = true;
         void loadVoiceFavorites().then(
@@ -182,6 +184,9 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                     <Button type="text" size="small" icon={<Mic className="size-3.5" />} disabled={unavailable} onClick={() => setRecordOpen(true)}>
                         {t("canvas.recordVoice.entry")}
                     </Button>
+                    <Button type="text" size="small" disabled={unavailable} onClick={() => setUnlockOpen(true)}>
+                        {t("canvas.audioUnlock.entry", { defaultValue: "克隆/设计音色" })}
+                    </Button>
                     <Button type="text" size="small" icon={<Pencil className="size-3.5" />} disabled={unavailable} onClick={() => setManaging((value) => !value)}>
                         {t("settingsPanels.audio.presets.manage")}
                     </Button>
@@ -200,7 +205,7 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                 loading={!library.loaded && !library.loadError}
                 value={selectedId}
                 placeholder={t("settingsPanels.audio.presets.selectPlaceholder")}
-                options={visiblePresets.map((preset) => ({ value: preset.id, label: `${preset.name} · ${audioVoiceLabel(preset.voice)}${preset.sample ? ` · ${t("canvas.audioTools.voiceSampleBadge")}` : ""}` }))}
+                options={visiblePresets.map((preset) => ({ value: preset.id, label: `${preset.name} · ${preset.clonedVoiceId ? t("canvas.audioUnlock.clonedBadge", { defaultValue: "真音色" }) : audioVoiceLabel(preset.voice)}${preset.sample ? ` · ${t("canvas.audioTools.voiceSampleBadge")}` : ""}` }))}
                 onChange={applyPreset}
                 allowClear
                 onClear={() => setSelectedId(undefined)}
@@ -330,6 +335,7 @@ export function VoicePresetBar({ theme, library, current, onApply }: VoicePreset
                 {t("settingsPanels.audio.presets.hint")}
             </div>
             <CanvasRecordVoiceDialog open={recordOpen} onClose={() => setRecordOpen(false)} library={library} />
+            <CanvasAudioUnlockDialog open={unlockOpen} initialTab="clone" library={library} onClose={() => setUnlockOpen(false)} />
         </div>
     );
 }

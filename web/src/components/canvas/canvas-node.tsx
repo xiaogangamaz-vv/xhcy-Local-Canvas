@@ -19,6 +19,7 @@ import { useCopyText } from "@/hooks/use-copy-text";
 import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import { getGenerationQueuePosition } from "@/lib/canvas/generation-scheduler";
 import { extractNodeTaskId } from "@/lib/canvas/node-context-actions";
+import { nodeStackCount, sanitizeRating } from "@/lib/canvas/result-stack";
 import { nodeMediaSize, nodeRunStatus, nodeShotNo } from "@/lib/canvas/canvas-shell-actions";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/types/canvas";
 import type { CanvasAudioToolResult, CanvasEmptyAudioAction, CanvasEmptyImageAction, CanvasEmptyTextAction, CanvasNodeContentProps, CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
@@ -170,7 +171,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
     const isGroup = data.type === CanvasNodeType.Group;
     const groupColor = isGroup ? sanitizeGroupColor(data.metadata?.groupColor) : undefined;
-    const batchCount = data.type === CanvasNodeType.Image ? data.metadata?.images?.length || 0 : data.type === CanvasNodeType.Text ? data.metadata?.texts?.length || 0 : 0;
+    const batchCount = nodeStackCount(data);
     // 标题行徽标（第二批）：媒体自然尺寸、镜头号、任务 ID 一键复制；无数据不渲染，不编造。
     const mediaSize = nodeMediaSize(data);
     const shotNo = nodeShotNo(data);
@@ -514,6 +515,12 @@ export const CanvasNode = React.memo(function CanvasNode({
                             {data.title || t("canvas.node.untitled")}
                         </button>
                     )}
+                    {sanitizeRating(data.metadata?.rating) ? (
+                        <span className="flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none" style={{ background: theme.toolbar.panel, color: theme.selection.stroke, border: `1px solid ${theme.toolbar.border}` }} aria-label={t("canvas.contextMenu.ratingValue", { value: sanitizeRating(data.metadata?.rating), defaultValue: "{{value}} 星" })}>
+                            <Star className="size-3" fill="currentColor" />
+                            {sanitizeRating(data.metadata?.rating)}
+                        </span>
+                    ) : null}
                     {shotNo !== null ? (
                         <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none" style={{ background: theme.node.activeStroke, color: theme.node.panel }}>
                             {t("canvas.shell.shotBadge", { no: shotNo })}
@@ -768,7 +775,7 @@ function NodeContent(props: NodeContentRendererProps) {
     const definition = getNodeDefinition(props.node.type);
     const InternalContent = definition?.InternalContent;
     if ((props.node.type === CanvasNodeType.Config || props.node.type === CanvasNodeType.Sequence) && props.renderNodeContent) return props.renderNodeContent(props.node);
-    if (props.isBatchRoot && props.node.type === CanvasNodeType.Image && InternalContent) return <InternalContent {...props} />;
+    if (props.isBatchRoot && (props.node.type === CanvasNodeType.Image || props.node.type === CanvasNodeType.Video || props.node.type === CanvasNodeType.Audio) && InternalContent) return <InternalContent {...props} />;
     if (props.node.type === CanvasNodeType.Text && props.node.metadata?.texts?.length && (props.node.metadata.status !== "error" || props.node.metadata.texts.some((text) => text.content)) && InternalContent) return <InternalContent {...props} />;
     if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} uploading={props.node.metadata?.uploading === true} />;
     if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;

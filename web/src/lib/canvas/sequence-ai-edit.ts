@@ -329,19 +329,21 @@ export function parseSfxSuggestionResponse(text: string, film: FilmSequence): Se
 }
 
 /**
- * ASR 核实结论（2026-12-15 第四批泳道 E 核查）：模型目录能力枚举只有
- * image/video/text/audio（use-config-store ModelCapability），其中 audio 是 TTS
- * 合成（gpt-4o-mini-tts、speech-2.8 等），全仓无 transcription/whisper/ASR 通道，
- * 故语音转字幕门控，不冒充已支持。台词字幕由分镜台词直接派生（film.subtitles），已就绪。
+ * ASR 核实结论（2026-12-18 收尾批泳道 C 复核）：平台公开目录已有
+ * Speech-to-Text（按音频时长计费，文件 ≤50MB），音频节点 ASR 入口已接线
+ * 单个音频转写；但本面板宿主尚未注入「成片音频 → 转写」通道（成片音频
+ * 提取与回填字幕轨未接线），故面板内字幕生成仍明示未实际转写，不冒充。
+ * 台词字幕由分镜台词直接派生（film.subtitles），已就绪；语义切分可对
+ * 台词 cue 做文本模型二次分组（audio-unlock 的 prompt/解析）。
  */
 export const SEQUENCE_ASR_GATED_REASON =
-    "平台模型目录暂无语音识别（ASR/转写）能力：能力枚举只有图片/视频/文本/音频合成，音频类是 TTS 合成而非转写，无法把成片语音转成字幕。分镜台词字幕已按镜头时间槽就绪，可直接随导出使用。";
+    "平台已有语音识别模型 Speech-to-Text（按时长计费），音频节点的 ASR 字幕入口可转写单个音频；但本面板尚未注入成片音频转写通道，本次未实际转写成片。分镜台词字幕已按镜头时间槽就绪，可直接随导出使用，也可先做语义切分重新分组。";
 
 export type SubtitleGenerationAssessment = {
-    /** true = ASR 转写不可用（门控），面板须明示 reason，不得冒充已生成。 */
+    /** true = 面板内 ASR 转写不可用（通道未注入），面板须明示 reason，不得冒充已生成。 */
     gated: boolean;
     reason: string;
-    /** 目录声明了转写能力但宿主尚未注入转写通道时为 true（仍不冒充完成）。 */
+    /** 目录声明了转写能力/模型但宿主尚未注入转写通道时为 true（仍不冒充完成）。 */
     requiresChannel?: boolean;
     /** 台词字幕（film.subtitles 原样透传）：启用且有台词的镜头按时间槽对齐，已就绪。 */
     dialogueCues: SequenceSubtitleCue[];
@@ -349,20 +351,20 @@ export type SubtitleGenerationAssessment = {
 };
 
 /**
- * 字幕生成门控判定：declaredCapabilities 是宿主从模型目录读到的能力声明清单；
- * 不含 transcription/asr 即门控（当前目录恒为此情形）。即便将来目录声明了转写，
- * 本模块也没有转写通道可调——返回 requiresChannel 明示待宿主注入，不假装生成成功。
+ * 字幕生成判定：declaredCapabilities 是宿主从模型目录读到的能力/模型清单；
+ * 含 transcription/asr/Speech-to-Text 即平台有转写模型，但本模块没有成片
+ * 转写通道可调——返回 requiresChannel 明示待宿主注入，不假装生成成功。
  */
 export function assessSubtitleGeneration(film: FilmSequence, declaredCapabilities: readonly string[] = []): SubtitleGenerationAssessment {
     const dialogueCues = film.subtitles;
-    const hasTranscription = declaredCapabilities.some((capability) => capability === "transcription" || capability === "asr");
+    const hasTranscription = declaredCapabilities.some((capability) => capability === "transcription" || capability === "asr" || capability === "Speech-to-Text");
     if (!hasTranscription) {
         return { gated: true, reason: SEQUENCE_ASR_GATED_REASON, dialogueCues, dialogueReady: dialogueCues.length > 0 };
     }
     return {
         gated: false,
         requiresChannel: true,
-        reason: "模型目录已声明转写能力，但宿主尚未注入转写调用通道，本次未实际转写；台词字幕已就绪可先用。",
+        reason: "模型目录已声明转写模型 Speech-to-Text，但宿主尚未注入成片转写通道，本次未实际转写；可先用音频节点 ASR 入口转写单个音频，台词字幕已就绪可先用。",
         dialogueCues,
         dialogueReady: dialogueCues.length > 0,
     };

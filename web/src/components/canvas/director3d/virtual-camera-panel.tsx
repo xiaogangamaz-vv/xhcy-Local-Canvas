@@ -23,8 +23,17 @@ const SAMPLE_INTERVAL_MS = 100;
 /**
  * 手机虚拟相机面板（第五批泳道 B）：本机陀螺仪（DeviceOrientationEvent）+ 屏幕
  * 摇杆驱动当前机位，录制位置/朝向轨迹并导入为动画轨道。
- * 跨设备扫码连接需要同 Wi-Fi + HTTPS 信令/数据通道，当前未提供——面板明示原因
- * 与替代路径（在本机浏览器打开画布用陀螺仪，或摇杆手动运镜录制），不冒充已连接。
+ *
+ * 跨设备扫码配对评估结论（收尾批泳道 F）：当前部署形态不允许，故不做入口——
+ * ① canvas-agent 服务只绑 127.0.0.1（server/http.ts listen 回环地址），手机
+ * 根本连不到；改绑局域网等于把带全量工具权限（含付费生成）的 token 通道
+ * 暴露给同 Wi-Fi 所有设备，二维码里放 token 即长期凭证外泄面，安全模型不允许。
+ * ② 手机陀螺仪在 iOS 上要求安全上下文（HTTPS），局域网 http://192.168.x
+ * 不是安全上下文，DeviceOrientationEvent.requestPermission 不可用；自签
+ * 证书又要用户手动信任。③ web 是静态部署、无信令服务器，WebRTC 配对需
+ * 新增信令+STUN 服务与配对码生命周期管理，超出本地形态。
+ * 替代路径保留：手机浏览器打开已部署的 HTTPS 画布用本机陀螺仪（同设备），
+ * 或桌面摇杆手动运镜录制；面板 crossDeviceNote 明示，不冒充已连接。
  */
 export function DirectorVirtualCameraPanel({ scene, onSceneChange, onPreviewCamera }: DirectorVirtualCameraPanelProps) {
     const { t } = useTranslation();

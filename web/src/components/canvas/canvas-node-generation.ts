@@ -6,8 +6,9 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import { getGenerationResourceNodes, getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
-import { buildDirectorPrompt, buildDirectorStyleLabel, sanitizeDirectorSelections, type DirectorSelection } from "@/lib/canvas/director-presets";
-import { buildStyleExtrasSuffix, getStyleGradingPreset, sanitizeStylePalette } from "@/lib/canvas/style-palette";
+import { buildDirectorPrompt, buildDirectorStyleLabel } from "@/lib/canvas/director-presets";
+import { buildStyleExtrasSuffix, getStyleGradingPreset } from "@/lib/canvas/style-palette";
+import { resolveStyleSources, type StyleSource } from "@/lib/canvas/style-resolution";
 import { buildReferenceRoleManifest, orderReferenceItems, sanitizeReferenceOrder, sanitizeReferenceRoles } from "@/lib/canvas/reference-roles";
 import { CONFIG_REFERENCE_PATTERN } from "@/lib/canvas/reference-usage";
 
@@ -22,6 +23,10 @@ export type NodeGenerationContext = {
     audioCount: number;
     /** 本次定稿实际拼上了导演后缀时的风格短标签（预设名拼接）；未拼后缀时不存在。派发方据此给结果节点记来源。 */
     directorLabel?: string;
+    /** 本次定稿的风格来源与冲突标注（own < group < direct，见 style-resolution）；无风格输入时不存在。 */
+    styleSources?: StyleSource[];
+    /** 连入文本/剧本的结构化注入清单（视频定稿时填充）；文本不是媒体附件，见文件内注入说明。 */
+    textInjections?: Array<{ nodeId: string; title: string; structured: boolean; chars: number }>;
 };
 
 type NodeGenerationResourceInput = {
@@ -47,14 +52,17 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
     const sourceNode = nodes.find((node) => node.id === nodeId);
     if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
-        const composerContext = buildComposerGenerationContext(inputs, prompt);
+        const composerContext = buildComposerGenerationContext(inputs, prompt, sourceNode);
         // @ 路径的参考图顺序由提及顺序决定，与持久化顺序冲突时以提及为准（honorOrder=false），角色清单仍按最终顺序生成。
         if (composerContext) return appendDirectorSuffix(applyReferenceAnnotation(composerContext, sourceNode, nodes, false), sourceNode, nodes, connections);
     }
 
     const resourceInputs = flattenGenerationInputs(inputs);
     let textIndex = 0;
-    const upstreamText = resourceInputs.flatMap((input) => (input.text ? [textBlock(generationLabel("text", textIndex++), input.text)] : [])).join("\n\n");
+    const videoTarget = isVideoGenerationTarget(sourceNode);
+    const textInputs = resourceInputs.filter((input) => input.text);
+    const upstreamText = textInputs.map((input) => (videoTarget ? structuredTextBlock(generationLabel("text", textIndex++), input) : textBlock(generationLabel("text", textIndex++), input.text!))).join("\n\n");
+    const textInjections = videoTarget && textInputs.length ? textInputs.map((input) => ({ nodeId: input.nodeId, title: input.title, structured: isStructuredScriptText(input.text!), chars: input.text!.length })) : undefined;
     const referenceImages = resourceInputs.map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));
     const referenceVideos = resourceInputs.map((input) => input.video).filter((video): video is ReferenceVideo => Boolean(video));
     const referenceAudios = resourceInputs.map((input) => input.audio).filter((audio): audio is ReferenceAudio => Boolean(audio));
@@ -70,6 +78,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
                 imageCount: referenceImages.length,
                 videoCount: referenceVideos.length,
                 audioCount: referenceAudios.length,
+                textInjections,
             },
             sourceNode,
             nodes,
@@ -101,27 +110,16 @@ function applyReferenceAnnotation(context: NodeGenerationContext, sourceNode: Ca
 }
 
 // 导演/风格后缀的唯一拼装点：纯文本路径与 composer/@ 路径定稿后都汇合到这里，只拼一次。
-// 勾选来源两处、同数据结构：配置节点自身的导演选择器 + 直连到生成节点的独立风格节点；
-// 合并顺序为「配置自有在前、风格节点按连线顺序在后」，同维度后者覆盖（buildDirectorPrompt 既有口径），
-// 自建配色/调色分级同理取最后一个有定义的。非配置的生成节点（图片/视频/音频/文本）只认连入的风格节点，
-// 它自身 metadata 里的勾选字段不生效（与旧口径一致，防结果节点留痕字段误触发）。
+// 来源三档（style-resolution 统一解析）：配置自有 < 组内风格节点（同组/连到分组，
+// 组内生成节点自动继承）< 直连风格节点；同维度后者覆盖（buildDirectorPrompt 既有口径），
+// 自建配色/调色分级同理取最后一个有定义的。非配置的生成节点（图片/视频/音频/文本）
+// 自身 metadata 里的勾选字段不生效（与旧口径一致，防结果节点留痕字段误触发）。
 // 正文已以该后缀结尾时不重复拼（防二次定稿叠加）；无任何风格输入时原样返回，定稿逐字节不变。
 // 语言口径与旧节点面板一致：英文界面用英文后缀，其余用中文。
 function appendDirectorSuffix(context: NodeGenerationContext, sourceNode: CanvasNodeData | undefined, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationContext {
     if (!sourceNode) return context;
-    const styleNodes = connections
-        .filter((connection) => connection.toNodeId === sourceNode.id)
-        .map((connection) => nodes.find((node) => node.id === connection.fromNodeId))
-        .filter((node): node is CanvasNodeData => node?.type === CanvasNodeType.Style);
-    const ownSelections = sourceNode.type === CanvasNodeType.Config ? sanitizeDirectorSelections(sourceNode.metadata?.directorSelections) : [];
-    const selections: DirectorSelection[] = [...ownSelections, ...styleNodes.flatMap((node) => sanitizeDirectorSelections(node.metadata?.directorSelections))];
-    let palette = sourceNode.type === CanvasNodeType.Config ? sanitizeStylePalette(sourceNode.metadata?.stylePalette) : [];
-    let gradingId: unknown = sourceNode.type === CanvasNodeType.Config ? sourceNode.metadata?.styleGrading : undefined;
-    for (const node of styleNodes) {
-        const nodePalette = sanitizeStylePalette(node.metadata?.stylePalette);
-        if (nodePalette.length) palette = nodePalette;
-        if (getStyleGradingPreset(node.metadata?.styleGrading)) gradingId = node.metadata?.styleGrading;
-    }
+    const resolution = resolveStyleSources(sourceNode, nodes, connections);
+    const { selections, palette, gradingId } = resolution;
     if (!selections.length && !palette.length && !getStyleGradingPreset(gradingId)) return context;
     const en = i18n.language?.startsWith("en") ?? false;
     const built = buildDirectorPrompt(selections);
@@ -133,17 +131,19 @@ function appendDirectorSuffix(context: NodeGenerationContext, sourceNode: Canvas
     const prompt = !body ? suffix : body.endsWith(suffix) ? body : `${body}\n${suffix}`;
     const grading = getStyleGradingPreset(gradingId);
     const label = [buildDirectorStyleLabel(selections, en ? "en" : "zh"), grading ? (en ? grading.name.en : grading.name.zh) : ""].filter(Boolean).join(" / ");
-    return { ...context, prompt, directorLabel: label || undefined };
+    return { ...context, prompt, directorLabel: label || undefined, styleSources: resolution.sources };
 }
 
 // 只有提示词里真正写了 @ 引用、且至少一个引用能对上已连接资源时，才按引用挑选资源；
 // 一个引用都对不上（纯文本提示词、引用已失效）时返回 null，由调用方回退到「全部已连接资源」的
 // 标准口径——否则连着的参考图会被静默丢掉、生成退化成纯文生图，而配置节点面板上还显示着参考图数量。
-function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string): NodeGenerationContext | null {
+function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string, sourceNode?: CanvasNodeData): NodeGenerationContext | null {
     const inputByNodeId = new Map(inputs.map((input) => [input.nodeId, input]));
     const selectedInputs: NodeGenerationResourceInput[] = [];
     const labelByNodeId = new Map<string, string>();
     const textBlocks: string[] = [];
+    const textInjections: NonNullable<NodeGenerationContext["textInjections"]> = [];
+    const videoTarget = isVideoGenerationTarget(sourceNode);
     const counts = { image: 0, video: 0, audio: 0, text: 0 };
     let hasToken = false;
     let resolvedAny = false;
@@ -162,7 +162,10 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
                 if (!label) {
                     label = generationLabel(resource.type, counts[resource.type]++);
                     labelByNodeId.set(resource.nodeId, label);
-                    if (resource.type === "text") textBlocks.push(textBlock(label, resource.text || ""));
+                    if (resource.type === "text") {
+                        textBlocks.push(videoTarget ? structuredTextBlock(label, resource) : textBlock(label, resource.text || ""));
+                        if (videoTarget) textInjections.push({ nodeId: resource.nodeId, title: resource.title, structured: isStructuredScriptText(resource.text || ""), chars: (resource.text || "").length });
+                    }
                     else selectedInputs.push(resource);
                 }
                 return resource.type === "text" ? `【${label}】` : label;
@@ -189,6 +192,7 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
+        textInjections: textInjections.length ? textInjections : undefined,
     };
 }
 
@@ -248,6 +252,53 @@ function readNodeTextInput(node: CanvasNodeData) {
 
 function textBlock(label: string, text: string) {
     return `【${label}】\n${text}`;
+}
+
+/** 定稿目标是否为视频生成（配置节点 generationMode=video，或视频节点自身重生成）。 */
+function isVideoGenerationTarget(sourceNode: CanvasNodeData | undefined): boolean {
+    return Boolean(sourceNode && (sourceNode.type === CanvasNodeType.Video || sourceNode.metadata?.generationMode === "video"));
+}
+
+const SCRIPT_SECTION_PATTERN = /^\s*(?:#{1,6}\s*)?(第\s*[0-9一二三四五六七八九十百]+\s*[镜幕场集]|镜号\s*\d+|场景|地点|时间|人物|角色|台词|对白|旁白|画外音|动作|镜头|运镜|景别|画面|音效|音乐|时长)\s*[:：]?\s*(.*)$/;
+
+/** 文本是否带剧本结构标记（镜号/台词/旁白等分段行 ≥2 处才算结构化，防误判普通段落）。 */
+export function isStructuredScriptText(text: string): boolean {
+    let hits = 0;
+    for (const line of text.split("\n")) {
+        if (SCRIPT_SECTION_PATTERN.test(line)) hits += 1;
+        if (hits >= 2) return true;
+    }
+    return false;
+}
+
+/**
+ * 文本/剧本连入视频的结构化注入（泳道 B，附件降级改进）：
+ * 视频模型没有文本附件通道，文本只能进提示词——此前是整块原文拼接，
+ * 剧本的镜号/台词/旁白结构在长提示词里容易被模型忽略。现在：
+ * - 块头明示来源与「结构化文本注入、不是媒体附件、模型看不到原文件排版与内嵌图片」；
+ * - 带剧本标记的行规范成「【镜号/台词/…】内容」分段（全文保留，不删字、不改写）；
+ * - 无结构标记的文本原样保留，只加块头说明。
+ * 非视频目标不走这里（定稿逐字节不变）。
+ */
+export function structuredTextBlock(label: string, input: { title: string; text?: string }): string {
+    const text = input.text || "";
+    const structured = isStructuredScriptText(text);
+    const body = structured
+        ? text
+              .split("\n")
+              .map((line) => {
+                  const match = SCRIPT_SECTION_PATTERN.exec(line);
+                  if (!match) return line;
+                  const rest = match[2]?.trim();
+                  return rest ? `【${match[1].replace(/\s+/g, "")}】${rest}` : `【${match[1].replace(/\s+/g, "")}】`;
+              })
+              .join("\n")
+        : text;
+    const en = i18n.language?.startsWith("en") ?? false;
+    const note = en
+        ? `(from text/script node "${input.title}", injected as structured text into the prompt — not a media attachment; the model cannot see the original file layout or embedded images)`
+        : `（来自文本/剧本节点「${input.title}」，以结构化文本注入提示词，不是媒体附件；模型看不到原文件排版与内嵌图片）`;
+    return `【${label}】${note}\n${body}`;
 }
 
 function generationLabel(type: NodeGenerationResourceInput["type"], index: number) {

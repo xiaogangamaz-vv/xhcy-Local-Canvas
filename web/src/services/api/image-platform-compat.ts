@@ -219,3 +219,142 @@ export function isNetworkLayerFailure(error: unknown): boolean {
     // fetch 的网络失败统一是 TypeError（Failed to fetch / Load failed）。
     return error instanceof TypeError;
 }
+
+/**
+ * 极端比例逐模型放行矩阵（泳道 E）：1:4 / 4:1 / 1:8 / 8:1 只对有契约证据的模型放行，
+ * 其余在选择前拦截并说明，不再全渠道一刀切、也不选了必报错：
+ * - 平台渠道：只有 nano-banana-2 / gemini-nano-banana-2.1 在平台 aspect 枚举里另多这四档
+ *   （PLATFORM_ASPECT_EXTRA_RATIOS）；平台其余模型（aspect 家族其余两档、像素框家族）枚举/
+ *   闸门都不收极端比例，拦截；
+ * - Gemini 直连渠道（apiFormat=gemini）：Gemini imageConfig aspectRatio 枚举含这四档，放行；
+ * - 其余 OpenAI 兼容渠道：无契约证据（gpt-image 家族公开上限长宽比 3:1），拦截并建议换模型。
+ * 非极端比例一律 supported（既有口径不变，9:21 等仍由 platformAspectParams 显形报错）。
+ */
+export const EXTREME_IMAGE_RATIOS = ["1:4", "4:1", "1:8", "8:1"] as const;
+
+export function isExtremeImageRatio(ratio: string | undefined | null): boolean {
+    if (!ratio) return false;
+    const parsed = parseAspectRatio(ratio.trim());
+    if (!parsed) return false;
+    const longShort = Math.max(parsed.width, parsed.height) / Math.min(parsed.width, parsed.height);
+    return longShort >= 4;
+}
+
+export type ImageRatioSupport = { supported: true } | { supported: false; reason: "platform-model" | "channel-unverified"; message: string };
+
+export function imageRatioSupport(input: { model: string; baseUrl: string; apiFormat?: string; ratio: string }): ImageRatioSupport {
+    if (!isExtremeImageRatio(input.ratio)) return { supported: true };
+    if (isPlatformImageChannel(input.baseUrl)) {
+        if (PLATFORM_ASPECT_EXTRA_MODEL_IDS.has(input.model)) return { supported: true };
+        return {
+            supported: false,
+            reason: "platform-model",
+            message: `平台 ${input.model} 模型不支持 ${input.ratio} 极端比例（平台仅 nano-banana-2 / gemini-nano-banana-2.1 放行 1:4、4:1、1:8、8:1），请换模型或改用其他比例`,
+        };
+    }
+    if (input.apiFormat === "gemini") return { supported: true };
+    return {
+        supported: false,
+        reason: "channel-unverified",
+        message: `当前渠道的 ${input.model} 模型没有 ${input.ratio} 极端比例的契约证据（公开上限多为长宽比 3:1），已在发送前拦截；请换 nano-banana-2 / gemini-nano-banana-2.1（平台）或 Gemini 直连渠道，或改用其他比例`,
+    };
+}
+
+/** 面板门控用：当前模型/渠道是否放行极端比例（与 imageRatioSupport 同一矩阵）。 */
+export function supportsExtremeImageRatio(input: { model: string; baseUrl: string; apiFormat?: string }): boolean {
+    return imageRatioSupport({ ...input, ratio: "1:4" }).supported;
+}
+
+/**
+ * 图层分离契约（泳道 E 核查，2026-12-18）：
+ * - 平台目录只读查询确认 seedream-v5-flash/layer-decomposition、
+ *   seedream-v5-pro/layer-decomposition 两 ID 可发现（模型 ID 后缀即平台侧模式编码，
+ *   画布不另发 layer_decomposition 字段——平台未声明参数发送即 400，见文件头纪律）；
+ * - 上游公开规格（Seedream 5.0 Flash/Pro 图层拆分，多源一致）：恰 1 张输入图
+ *   （png/jpeg、总像素 512x512–6000x6000、宽高比 1/16–16、≤30MB），prompt 可选，
+ *   size 仅 1K/1.5K/2K/auto（默认 auto，不收像素框），不收 background（传了报错），
+ *   output_format 只控制底图、各图层恒为透明 PNG；输出 1 张底图（z_index=0）+
+ *   最多 16 张透明图层（z_index≥1，带 name/description/bounding_box）。
+ *   5.5 的 layer_decomposition_options.max_images/text_recognition 在 5.0 两档不支持，不发。
+ * - 平台侧参数登记（size 档位/n 是否照收）无公开规格、真调用未做：请求体只发
+ *   model/prompt/image/response_format/n=1 与用户显式选的 size 档位，失败原文显形。
+ */
+export const LAYER_DECOMPOSITION_MODEL_IDS = ["seedream-v5-flash/layer-decomposition", "seedream-v5-pro/layer-decomposition"] as const;
+export const LAYER_DECOMPOSITION_MAX_LAYERS = 16;
+export const LAYER_DECOMPOSITION_SIZE_TIERS = ["auto", "1K", "1.5K", "2K"] as const;
+export type LayerDecompositionSizeTier = (typeof LAYER_DECOMPOSITION_SIZE_TIERS)[number];
+
+export function isLayerDecompositionModel(model: string | undefined | null): boolean {
+    return Boolean(model) && (LAYER_DECOMPOSITION_MODEL_IDS as readonly string[]).includes(model!.trim());
+}
+
+export function buildLayerDecompositionBody(input: { model: string; image: string; prompt?: string; sizeTier?: LayerDecompositionSizeTier }) {
+    if (!isLayerDecompositionModel(input.model)) throw new Error(`图层分离只支持 ${LAYER_DECOMPOSITION_MODEL_IDS.join(" / ")}，当前模型 ${input.model} 不在契约内`);
+    if (!input.image?.trim()) throw new Error("图层分离需要恰好 1 张输入图，当前没有可用源图");
+    const sizeTier = input.sizeTier ?? "auto";
+    if (!(LAYER_DECOMPOSITION_SIZE_TIERS as readonly string[]).includes(sizeTier)) throw new Error(`图层分离 size 只支持 ${LAYER_DECOMPOSITION_SIZE_TIERS.join(" / ")}，收到 ${sizeTier}`);
+    return {
+        model: input.model,
+        // prompt 上游可选，但本地 Agent 代理要求非空提示词；缺省给自动拆分指令，两条路径同形。
+        prompt: input.prompt?.trim() || "把这张图片拆分为底图与各自独立的透明图层：主体、文字与主要元素各成一层，其余内容保留在底图。",
+        n: 1,
+        ...(sizeTier !== "auto" ? { size: sizeTier } : {}),
+        response_format: "url",
+        image: [input.image],
+    };
+}
+
+export type LayerDecompositionLayer = {
+    /** data URL 或远程 URL（直连保留 url，代理路径已转 dataUrl）。 */
+    source: string;
+    zIndex: number;
+    isBase: boolean;
+    name?: string;
+    description?: string;
+    boundingBox?: { absolute?: number[]; normalized?: number[] };
+    background?: string;
+};
+
+/**
+ * 解析图层分离响应 data[]：按 z_index 升序（缺失时按返回顺序，首项为底图）。
+ * 少于 2 项（只有底图/无图层）或字段全空时抛明确错误，不把单图冒充分离成功。
+ */
+export function parseLayerDecompositionPayload(payload: unknown): LayerDecompositionLayer[] {
+    const record = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    if (typeof record.code === "number" && record.code !== 0) throw new Error(typeof record.msg === "string" && record.msg ? record.msg : "图层分离请求失败");
+    const data = Array.isArray(record.data) ? record.data : [];
+    const layers: LayerDecompositionLayer[] = [];
+    data.forEach((item, index) => {
+        if (!item || typeof item !== "object") return;
+        const entry = item as Record<string, unknown>;
+        const source =
+            typeof entry.b64_json === "string" && entry.b64_json
+                ? `data:image/png;base64,${entry.b64_json}`
+                : typeof entry.url === "string" && entry.url
+                  ? entry.url
+                  : "";
+        if (!source) return;
+        const zIndex = typeof entry.z_index === "number" && Number.isFinite(entry.z_index) ? entry.z_index : index;
+        const box = entry.bounding_box && typeof entry.bounding_box === "object" ? (entry.bounding_box as Record<string, unknown>) : undefined;
+        layers.push({
+            source,
+            zIndex,
+            isBase: zIndex === 0,
+            ...(typeof entry.name === "string" && entry.name ? { name: entry.name } : {}),
+            ...(typeof entry.description === "string" && entry.description ? { description: entry.description } : {}),
+            ...(box
+                ? {
+                      boundingBox: {
+                          ...(Array.isArray(box.absolute) ? { absolute: box.absolute.filter((value): value is number => typeof value === "number") } : {}),
+                          ...(Array.isArray(box.normalized) ? { normalized: box.normalized.filter((value): value is number => typeof value === "number") } : {}),
+                      },
+                  }
+                : {}),
+            ...(typeof entry.background === "string" && entry.background ? { background: entry.background } : {}),
+        });
+    });
+    layers.sort((a, b) => a.zIndex - b.zIndex);
+    if (layers.length < 2) throw new Error(`图层分离只返回了 ${layers.length} 张图（契约应为底图 + 透明图层），未做分离落点；请换图重试或检查平台该模型登记`);
+    if (!layers.some((layer) => layer.isBase)) layers[0] = { ...layers[0], isBase: true };
+    return layers;
+}

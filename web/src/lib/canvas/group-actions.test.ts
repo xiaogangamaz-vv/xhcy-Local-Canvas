@@ -149,3 +149,36 @@ describe("planSelectionConnections (#17 拖加号连整个选区)", () => {
         expect(plan.skipped[0].reason).toBe("target_group");
     });
 });
+
+describe("runGroupLayers 进度与停止整批（收尾批泳道 A）", () => {
+    const item = (nodeId: string): GroupRunItem => ({ nodeId, title: `节点${nodeId}`, mode: "image", prompt: nodeId });
+
+    test("逐项进度回调：汇总成功/失败点名", async () => {
+        const snapshots: Array<{ settled: number; succeeded: number; failed: number }> = [];
+        const outcome = await runGroupLayers(
+            [[item("a"), item("b")]],
+            async (entry) => {
+                if (entry.nodeId === "b") throw new Error("假端点失败原文");
+            },
+            { onProgress: (progress) => snapshots.push({ settled: progress.settled, succeeded: progress.succeeded, failed: progress.failed.length }) },
+        );
+        expect(snapshots[snapshots.length - 1]).toEqual({ settled: 2, succeeded: 1, failed: 1 });
+        expect(outcome.stoppedAtLayer).toBe(0);
+    });
+
+    test("停止整批：后续层不派发且逐项点名未派发", async () => {
+        const ran: string[] = [];
+        let stop = false;
+        const outcome = await runGroupLayers(
+            [[item("a")], [item("b"), item("c")]],
+            async (entry) => {
+                ran.push(entry.nodeId);
+                stop = true;
+            },
+            { shouldStop: () => stop },
+        );
+        expect(ran).toEqual(["a"]);
+        expect(outcome.stoppedByUser).toBe(true);
+        expect(outcome.stoppedAtLayer).toBe(1);
+    });
+});

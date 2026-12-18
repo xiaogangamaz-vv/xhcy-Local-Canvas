@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import type { FilmSequence } from "@/lib/canvas/sequence-model";
-import { compileSequencePreviewPlan, previewGainAt, previewSegmentAt, previewSubtitleAt, previewTextClipsAt, type SequencePreviewPlan, type SequencePreviewSegment } from "@/lib/canvas/sequence-preview-plan";
+import { compileSequencePreviewPlan, previewGainAt, previewSegmentAt, previewSubtitleAt, previewTextClipsAt, previewTransitionVisual, type SequencePreviewPlan, type SequencePreviewSegment } from "@/lib/canvas/sequence-preview-plan";
 import { sequenceNodeMedia } from "@/lib/canvas/sequence-sync";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -41,8 +41,9 @@ const PLACEHOLDER_KEY = { "product-missing": "timeline4c.placeholder.productMiss
  * 启用镜的启用段。主时钟是 rAF，视频段跟随主时钟（源入点起播、playbackRate=倍速、
  * 音量按 previewGainAt 实时算、漂移超 0.4 秒纠偏）；图片/占位段计时显示；
  * 分离音轨与普通音频条目用隐藏 <audio> 同步播放。
- * 转场视觉近似：dissolve 双层交叉淡化，fade-black/white 过渡层，
- * pixel-dissolve 用 CSS filter + 分级透明度近似并在画面上标注近似。
+ * 转场视觉近似：dissolve 双层缓动交叉淡化，fade-black/white 过渡层，
+ * pixel-dissolve 用 CSS filter + 分级透明度近似；非 cut 转场邻段为定格帧，
+ * 画面上统一标注近似（approximate 口径见 sequence-preview-plan）。
  * 产物缺失段显示占位与原因；媒体加载/播放失败显形报错原文，时钟继续走，不黑屏装死。
  * 已知近似：volume>1 的增益钳到 HTMLMediaElement.volume 上限 1（未用 WebAudio 放大）。
  */
@@ -302,25 +303,22 @@ export function SequencePreviewPlayer({ film, nodes, textOverlay, renderText, on
         }
         if (!activeTransition || !neighborSegment) return renderLayer(current, 1);
         const progress = Math.min(1, Math.max(0, (currentSec - activeTransition.startSec) / activeTransition.durationSec));
+        const visual = previewTransitionVisual(activeTransition.kind, progress);
         if (activeTransition.kind === "fade-black" || activeTransition.kind === "fade-white") {
-            const overlayOpacity = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
             return (
                 <>
                     {renderLayer(current, 1)}
-                    <div className="pointer-events-none absolute inset-0" style={{ opacity: overlayOpacity, background: activeTransition.kind === "fade-black" ? "#000" : "#fff" }} />
+                    <div className="pointer-events-none absolute inset-0" style={{ opacity: visual.overlayOpacity, background: activeTransition.kind === "fade-black" ? "#000" : "#fff" }} />
                 </>
             );
         }
-        // dissolve / pixel-dissolve：from 层在下、to 层在上交叉淡化。
+        // dissolve / pixel-dissolve：from 层在下、to 层在上交叉淡化（缓动口径见 previewTransitionVisual）。
         const from = plan.segments.find((segment) => segment.id === activeTransition.fromSegmentId) || current;
         const to = plan.segments.find((segment) => segment.id === activeTransition.toSegmentId) || current;
-        const pixel = activeTransition.kind === "pixel-dissolve";
-        const stepped = pixel ? Math.round(progress * 4) / 4 : progress;
-        const blur = pixel ? `blur(${(1 - Math.abs(progress - 0.5) * 2) * 6}px) contrast(1.15)` : undefined;
         return (
             <>
-                {renderLayer(from, 1 - stepped, blur)}
-                {renderLayer(to, stepped, blur)}
+                {renderLayer(from, visual.fromOpacity, visual.filter)}
+                {renderLayer(to, visual.toOpacity, visual.filter)}
             </>
         );
     };
@@ -333,9 +331,9 @@ export function SequencePreviewPlayer({ film, nodes, textOverlay, renderText, on
         <div className={className} style={{ color: theme.node.text }}>
             <div className="relative w-full overflow-hidden rounded-lg border" style={{ aspectRatio, borderColor: theme.toolbar.border, background: "#000" }}>
                 {renderStage()}
-                {activeTransition?.kind === "pixel-dissolve" ? (
+                {activeTransition?.approximate ? (
                     <span className="absolute left-2 top-2 rounded px-1.5 py-0.5 text-[11px]" style={{ background: theme.toolbar.panel, color: theme.node.muted }}>
-                        {t("timeline4c.transitionApprox")}
+                        {t("timeline4c.transitionApproxKind", { kind: activeTransition.kind, defaultValue: "转场预览近似（{{kind}}，邻段为定格帧）" })}
                     </span>
                 ) : null}
                 {currentError ? (

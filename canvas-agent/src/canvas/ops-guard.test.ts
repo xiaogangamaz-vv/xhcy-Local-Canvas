@@ -668,3 +668,12 @@ test("回归：客户端断开时挂起的 ops 调用立即被拒，不被回滚
     ]);
     assert.match(outcome, /断开/);
 });
+
+test("findEditingTargets：duplicate/group 不触发编辑避让（成组/复制后选区自动落到新组/副本，避让会让 Agent 自己建的组解不了）", () => {
+    const snapshot = guardSnapshot();
+    snapshot.selectedNodeIds = ["n-text"];
+    assert.deepEqual(findEditingTargets([{ type: "group_nodes", action: "ungroup", ids: ["n-text"] }], snapshot), []);
+    assert.deepEqual(findEditingTargets([{ type: "duplicate_nodes", ids: ["n-text"] }], snapshot), []);
+    // 内容写改仍避让，不因本条放宽。
+    assert.deepEqual(findEditingTargets([{ type: "update_node", id: "n-text" }], snapshot).map((item) => item.nodeId), ["n-text"]);
+});

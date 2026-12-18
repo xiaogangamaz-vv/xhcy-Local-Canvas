@@ -10,6 +10,8 @@ import { getImageBlob, getImagePreviewRevision, previewUrlFor, subscribeImagePre
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage } from "@/types/canvas";
 import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
+import { CanvasImageCompareOverlay } from "@/components/canvas/canvas-image-compare-overlay";
+import type { CanvasNodeMetadata } from "@/types/canvas";
 
 export function ImageNodeContent(props: CanvasNodeContentProps) {
     if (!props.node.metadata?.content && !props.isBatchRoot) return <EmptyImageContent {...props} />;
@@ -26,6 +28,7 @@ export function ImageNodeContent(props: CanvasNodeContentProps) {
             onRetryBatchImage={props.onRetryBatchImage}
             onDeleteBatchImage={props.onDeleteBatchImage}
             onViewBatchImage={props.onViewBatchImage}
+            onMetadataChange={props.onMetadataChange}
         />
     );
 }
@@ -130,6 +133,7 @@ function ImageContent({
     onRetryBatchImage,
     onDeleteBatchImage,
     onViewBatchImage,
+    onMetadataChange,
 }: {
     node: CanvasNodeData;
     batchExpanded: boolean;
@@ -141,6 +145,7 @@ function ImageContent({
     onRetryBatchImage?: (imageId: string) => void;
     onDeleteBatchImage?: (imageId: string) => void;
     onViewBatchImage?: (imageId: string) => void;
+    onMetadataChange?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
@@ -194,6 +199,7 @@ function ImageContent({
                     {t("common.download")}
                 </button>
             ) : null}
+            <CanvasImageCompareOverlay node={node} onMetadataChange={onMetadataChange} />
             {isBatchRoot ? (
                 <button
                     type="button"

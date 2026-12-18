@@ -5,10 +5,18 @@ export const mediaScaleOptions = ["1k", "2k", "4k", "auto"] as const;
  * （gpt-image 家族）的可达范围：4:5 / 5:4 是电商主图常用比例且在平台枚举内，补齐；
  * 9:21 不在平台枚举内，平台 aspect 模型选中时由 platformAspectParams 抛明确错误（不静默降级），
  * 像素框模型仍可达，故保留。
- * nano-banana-2 / gemini-nano-banana-2.1 另有 1:4 / 4:1 / 1:8 / 8:1，但 services/api/image.ts 的
- * 尺寸闸门 IMAGE_MAX_RATIO=3 在整形前对一切渠道拦截长宽比 >3 的像素框与比例串——现在加进来
- * 只会是选了必报错的死选项，故不加；待该闸门按渠道放宽（aspect 家族 / Gemini 直连）后再补。
+ * nano-banana-2 / gemini-nano-banana-2.1 另有 1:4 / 4:1 / 1:8 / 8:1 极端比例，单独放
+ * extremeMediaRatioOptions：不进像素预设表（长宽比 >3 的像素框过不了生图尺寸闸门），
+ * 选中时 size 存比例串、由 aspect 整形/Gemini imageConfig 承接；面板按模型矩阵
+ * （imageRatioSupport）逐个放行或选择前拦截说明。
  */
+export const extremeMediaRatioOptions = [
+    { value: "1:4", width: 1, height: 4 },
+    { value: "4:1", width: 4, height: 1 },
+    { value: "1:8", width: 1, height: 8 },
+    { value: "8:1", width: 8, height: 1 },
+] as const;
+
 export const mediaRatioOptions = [
     { value: "1:1", width: 1, height: 1 },
     { value: "2:3", width: 2, height: 3 },
@@ -112,6 +120,7 @@ export function inferMediaScale(size: string, storedScale?: string) {
 export function inferMediaRatio(size: string, fallback = "1:1") {
     if (!size || size === "auto") return "auto";
     if (mediaRatioOptions.some((item) => item.value === size)) return size;
+    if (extremeMediaRatioOptions.some((item) => item.value === size)) return size;
     const pixels = parsePixelSize(size) || parseAspectRatio(size);
     if (!pixels) return fallback;
     const target = pixels.width / pixels.height;
@@ -129,7 +138,8 @@ export function computeMediaSize(scale: string, ratio: string) {
     if (ratio === "auto" || !ratio) return "auto";
     const normalizedScale = normalizeMediaScale(scale);
     if (normalizedScale === "auto") return ratio;
-    return imageSizePresets[normalizedScale][ratio];
+    // 极端比例无像素预设：回退比例串（aspect 整形承接），不返回 undefined 丢尺寸。
+    return imageSizePresets[normalizedScale][ratio] || ratio;
 }
 
 export function readMediaDimensions(size: string, scale: string, ratio: string) {

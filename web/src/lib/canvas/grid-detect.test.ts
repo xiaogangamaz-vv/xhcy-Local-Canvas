@@ -67,6 +67,31 @@ describe("grid-detect", () => {
         expect(result.horizontalLines).toEqual([]);
     });
 
+    test("低对比分隔线（反差约 8、格内有纹理）第二遍识别并标记 lowContrast", () => {
+        // 格内基色 150±纹理噪声、分隔线 158：与格内均值反差 <20，第一遍必失败。
+        const width = 300;
+        const height = 300;
+        const data = new Uint8ClampedArray(width * height * 4);
+        for (let y = 0; y < height; y += 1) {
+            for (let x = 0; x < width; x += 1) {
+                const nearLine = (position: number) => Math.abs(position - 100) < 2 || Math.abs(position - 200) < 2;
+                const texture = ((x * 37 + y * 53) % 61) - 30;
+                const value = nearLine(x) || nearLine(y) ? 158 : 150 + texture;
+                const offset = (y * width + x) * 4;
+                data[offset] = value;
+                data[offset + 1] = value;
+                data[offset + 2] = value;
+                data[offset + 3] = 255;
+            }
+        }
+        const result = detectGridFromPixels(data, width, height);
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.rows).toBe(3);
+        expect(result.columns).toBe(3);
+        expect(result.lowContrast).toBe(true);
+    });
+
     test("无分隔普通图（噪声）识别失败显形，不套默认值", () => {
         const width = 200;
         const height = 200;

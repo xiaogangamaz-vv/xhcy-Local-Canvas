@@ -164,7 +164,12 @@ export function CanvasNodeSplitDialog({ dataUrl, open, onClose, onConfirm }: { d
                 return;
             }
             applyGrid(result.rows, result.columns, result.horizontalLines, result.verticalLines);
-            setDetectMessage({ kind: "success", text: t("canvas.split.detectSuccess", { rows: result.rows, columns: result.columns }) });
+            setDetectMessage({
+                kind: "success",
+                text: result.lowContrast
+                    ? t("canvas.split.detectLowContrastSuccess", { defaultValue: "低对比分隔线识别成功：{{rows}} 行 × {{columns}} 列，请核对线位后切分", rows: result.rows, columns: result.columns })
+                    : t("canvas.split.detectSuccess", { rows: result.rows, columns: result.columns }),
+            });
         } catch (detectError) {
             setDetectMessage({
                 kind: "error",
