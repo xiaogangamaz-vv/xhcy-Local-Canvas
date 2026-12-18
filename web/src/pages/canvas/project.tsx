@@ -23,6 +23,7 @@ import { cropDataUrl, filterSplitPieces, splitDataUrl, upscaleDataUrl } from "@/
 import { copyNodeImageToClipboard, primaryImageSource } from "@/lib/canvas/canvas-copy-image";
 import { loadCopiedNodes, readSystemClipboard, saveCopiedNodes } from "@/lib/canvas/canvas-clipboard";
 import { layoutCanvasTidy, layoutWorkflowTidy } from "@/lib/canvas/canvas-tidy-layout";
+import { convertGroupToGrid, suggestGridShape } from "@/lib/canvas/group-grid";
 import { computeSnapOffset, type SnapGuide } from "@/lib/canvas/canvas-snap";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
@@ -35,6 +36,9 @@ import { CanvasBlankContextMenu, CanvasConnectionContextMenu, CanvasNodeContextM
 import { CanvasGroupRunProgress, type GroupRunProgressState } from "@/components/canvas/canvas-group-run-progress";
 import { CanvasVideoEditChainDialog } from "@/components/canvas/canvas-video-edit-chain-dialog";
 import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
+import { CanvasNodeFocusDialog, type FocusDialogConfirm, type FocusDialogMode } from "@/components/canvas/canvas-node-focus-dialog";
+import { CanvasNodeOutpaintDialog, type OutpaintDialogConfirm } from "@/components/canvas/canvas-node-outpaint-dialog";
+import { appendCameraPrompt, applyLocalFocusEdit, applyLocalLensFocus, buildDirectionalOutpaintPads, buildFocusEditPrompt, buildLensFocusPrompt, validateCustomOutpaintPads } from "@/lib/canvas/lane-a-image-tools";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "@/components/canvas/canvas-node-crop-dialog";
 import { CanvasImageViewerDialog, type CanvasViewerItem } from "@/components/canvas/canvas-image-viewer-dialog";
 import { CanvasNodeVideoCropDialog, type VideoCropResult } from "@/components/canvas/canvas-node-video-crop-dialog";
@@ -394,6 +398,7 @@ function InfiniteCanvasPage() {
     const [upscaleNodeId, setUpscaleNodeId] = useState<string | null>(null);
     const [superResolveNodeId, setSuperResolveNodeId] = useState<string | null>(null);
     const [angleNodeId, setAngleNodeId] = useState<string | null>(null);
+    const [focusDialog, setFocusDialog] = useState<{ nodeId: string; mode: FocusDialogMode } | null>(null);
     const [annotateNodeId, setAnnotateNodeId] = useState<string | null>(null);
     const [transformNodeId, setTransformNodeId] = useState<string | null>(null);
     const [presetNodeId, setPresetNodeId] = useState<string | null>(null);
@@ -942,6 +947,11 @@ function InfiniteCanvasPage() {
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const selectedNodes = useMemo(() => nodes.filter((node) => selectedNodeIds.has(node.id)), [nodes, selectedNodeIds]);
     const canGroupSelection = canGroupSelectedNodes(selectedNodeIds, nodes);
+    // 一键直转分镜组入口条件：选中 ≥2 且全是未入组的图片、≤25 张（宫格上限）。
+    const canStoryboardGroupSelection = (() => {
+        const selected = nodes.filter((node) => selectedNodeIds.has(node.id));
+        return selected.length >= 2 && selected.length <= 25 && selected.every((node) => node.type === CanvasNodeType.Image && !node.metadata?.groupId);
+    })();
     const canUngroupSelection = canUngroupSelectedNodes(selectedNodeIds, nodes);
     const activeNodeId = hasMultipleSelectedNodes ? null : hoveredNodeId || (selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null);
     const groupChildCountById = useMemo(() => {
@@ -1320,6 +1330,65 @@ function InfiniteCanvasPage() {
         },
         [applyMentionRewrite],
     );
+
+    // AutoLink 智能引用（LibTV 对照补齐）：命中素材真建连线，返回提及 token 供面板追加到提示词尾。
+    // 连线目标与提及表口径一致：节点已连生成配置时连进配置（提及表展开的是配置输入），
+    // 配置节点自身连进自己；标签按建线后的提及表计算，算不到就不引用（不塞假芯片）。
+    const autoLinkConnectTarget = useCallback((targetNodeId: string) => {
+        const target = nodesRef.current.find((item) => item.id === targetNodeId);
+        if (!target || target.type === CanvasNodeType.Config) return targetNodeId;
+        const configConnection = connectionsRef.current.find((connection) => connection.fromNodeId === targetNodeId && nodesRef.current.find((item) => item.id === connection.toNodeId)?.type === CanvasNodeType.Config);
+        return configConnection?.toNodeId || targetNodeId;
+    }, []);
+    const autoLinkReference = useCallback(
+        (targetNodeId: string, sourceNodeId: string): string | null => {
+            const target = nodesRef.current.find((item) => item.id === targetNodeId);
+            const source = nodesRef.current.find((item) => item.id === sourceNodeId);
+            if (!target || !source || target.id === source.id) return null;
+            const connectTo = autoLinkConnectTarget(targetNodeId);
+            const exists = connectionsRef.current.some((connection) => connection.fromNodeId === sourceNodeId && connection.toNodeId === connectTo);
+            const nextConnections = exists ? connectionsRef.current : [...connectionsRef.current, { id: nanoid(), fromNodeId: sourceNodeId, toNodeId: connectTo }];
+            if (target.type === CanvasNodeType.Config) {
+                if (!exists) setConnections(nextConnections);
+                return `@[node:${sourceNodeId}]`;
+            }
+            const reference = buildNodeMentionReferences(target, nodesRef.current, nextConnections).find((item) => item.nodeId === sourceNodeId);
+            if (!reference) return null;
+            if (!exists) setConnections(nextConnections);
+            return reference.label;
+        },
+        [autoLinkConnectTarget],
+    );
+    const autoLinkRemove = useCallback(
+        (targetNodeId: string, sourceNodeId: string) => {
+            disconnectNodeReference(sourceNodeId, autoLinkConnectTarget(targetNodeId));
+        },
+        [autoLinkConnectTarget, disconnectNodeReference],
+    );
+
+    // 多选图片一键直转分镜组（LibTV 对照补齐）：省「先打组再转组」一步，
+    // 打组后立即按建议行列转宫格；非全图片/超 25/已在组内时入口不出现（canStoryboardGroup）。
+    const storyboardGroupSelection = useCallback(() => {
+        const selectedIds = selectedNodeIdsRef.current;
+        const members = collectGroupMemberNodes(selectedIds, nodesRef.current);
+        if (members.length < 2) return;
+        const rect = getGroupWrapRect(members);
+        const created = createCanvasNode(CanvasNodeType.Group, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+        const grouped = applyGroupSelection(selectedIds, nodesRef.current, connectionsRef.current, { ...created, position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height });
+        if (!grouped) return;
+        const groupId = grouped.selectedIds[0];
+        const shape = suggestGridShape(members.length);
+        const converted = convertGroupToGrid(grouped.nodes, groupId, { ...shape, fillEmpty: false, showIndex: true }, () => nanoid(), t("canvas.groupTools.gridEmptyCell"));
+        setNodes(converted.error ? grouped.nodes : converted.nodes);
+        setConnections(grouped.connections);
+        setSelectedNodeIds(new Set(grouped.selectedIds));
+        setSelectedConnectionId(null);
+        setToolbarNodeId(groupId || null);
+        setDialogNodeId(null);
+        setContextMenu(null);
+        if (converted.error) message.warning(t("canvas.storyboardGroup.convertFailed", { defaultValue: "已打组，但转分镜组失败，可在分组工具里重试" }));
+        else message.success(t("canvas.storyboardGroup.created", { count: members.length, rows: shape.rows, cols: shape.cols, defaultValue: "{{count}} 张图片已直转分镜组（{{rows}}×{{cols}}）" }));
+    }, [message, t]);
 
     // 参考来源直加（收尾批泳道 A）：历史/主体库/素材载荷落为新节点并连入目标节点；
     // 只有 storageKey 时先解析本地媒体，解析不到显形报错，不建空参考。
@@ -2482,6 +2551,8 @@ function InfiniteCanvasPage() {
                     setCanvasTool("pan");
                 } else if (shellAction === "fitCanvas") {
                     resetViewport();
+                } else if (shellAction === "tidyCanvas") {
+                    tidyCanvas();
                 } else if (shellAction === "fitSelection") {
                     const selected = nodesRef.current.filter((node) => selectedNodeIdsRef.current.has(node.id));
                     if (selected.length) setViewport(fitViewportToNodes(selected, size));
@@ -2522,7 +2593,7 @@ function InfiniteCanvasPage() {
 
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [copySelectedNodes, deleteConnection, duplicateSelectedNodes, getCanvasCenter, groupSelection, mergeSelectedGroups, message, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, requestDeleteNodes, resetViewport, selectedConnectionId, setConnecting, setReconnect, size, startKeyboardConnect, t, undoCanvas, ungroupSelection]);
+    }, [copySelectedNodes, deleteConnection, duplicateSelectedNodes, getCanvasCenter, groupSelection, mergeSelectedGroups, message, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, requestDeleteNodes, resetViewport, selectedConnectionId, setConnecting, setReconnect, size, startKeyboardConnect, t, tidyCanvas, undoCanvas, ungroupSelection]);
 
     // Space 按住平移（第二批）：捕获阶段接管画布内左键拖动（含节点上方），不触发节点拖拽/框选；
     // 面板、菜单、输入控件内不接管。xhcy-canvas 的背景 Space 平移被 stopPropagation 挡住，不会双重平移。
@@ -3233,12 +3304,34 @@ function InfiniteCanvasPage() {
                 hdNodes.push(configNode);
                 hdConnections.push({ id: nanoid(), fromNodeId: cellNode.id, toNodeId: configNode.id });
             }
-            setNodes((prev) => [...prev, ...childNodes, ...hdNodes]);
+            // 宫格切分直创分镜组（LibTV 对照补齐）：整图切分勾选后，切片直接打组转宫格，
+            // 行列与切分一致、顺序为阅读序；转组失败保留散切片并显形，不假装已成组。
+            let storyboardGroupId: string | null = null;
+            let storyboardFailed = false;
+            if (params.createStoryboardGroup && !params.cell && childNodes.length > 1 && childNodes.length <= 25) {
+                const rect = getGroupWrapRect(childNodes);
+                const groupNode = { ...createCanvasNode(CanvasNodeType.Group, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }), position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height };
+                groupNode.title = t("canvas.storyboardGroup.splitGroupTitle", { name: node.title || t("assets.kinds.image"), defaultValue: "{{name}} 分镜组" });
+                const members = childNodes.map((child, index) => ({ ...child, metadata: { ...child.metadata, groupId: groupNode.id, groupOrder: index } }));
+                const converted = convertGroupToGrid([...nodesRef.current, groupNode, ...members], groupNode.id, { rows: params.rows, cols: params.columns, fillEmpty: false, showIndex: true }, () => nanoid(), t("canvas.groupTools.gridEmptyCell"));
+                if (converted.error) {
+                    storyboardFailed = true;
+                    setNodes((prev) => [...prev, ...childNodes, ...hdNodes]);
+                } else {
+                    storyboardGroupId = groupNode.id;
+                    const convertedById = new Map(converted.nodes.map((item) => [item.id, item]));
+                    setNodes((prev) => [...prev, convertedById.get(groupNode.id) || groupNode, ...members.map((member) => convertedById.get(member.id) || member), ...hdNodes]);
+                }
+            } else {
+                setNodes((prev) => [...prev, ...childNodes, ...hdNodes]);
+            }
             setConnections((prev) => [...prev, ...childNodes.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id })), ...hdConnections]);
-            setSelectedNodeIds(new Set(hdNodes.length ? hdNodes.map((item) => item.id) : childNodes.map((child) => child.id)));
+            setSelectedNodeIds(new Set(storyboardGroupId ? [storyboardGroupId] : hdNodes.length ? hdNodes.map((item) => item.id) : childNodes.map((child) => child.id)));
             setSelectedConnectionId(null);
             setDialogNodeId(hdNodes[0]?.id ?? null);
-            message.success(params.hdMultiplier ? t("canvas.projectPage.hdAssembled", { multiplier: params.hdMultiplier }) : t("canvas.projectPage.splitSuccess", { count: childNodes.length }));
+            if (storyboardFailed) message.warning(t("canvas.storyboardGroup.splitConvertFailed", { count: childNodes.length, defaultValue: "已切出 {{count}} 张，但直创分镜组失败，可多选后右键「转为分镜组」" }));
+            else if (storyboardGroupId) message.success(t("canvas.storyboardGroup.splitCreated", { count: childNodes.length, rows: params.rows, cols: params.columns, defaultValue: "已切分并创建分镜组（{{rows}}×{{cols}}，共 {{count}} 格）" }));
+            else message.success(params.hdMultiplier ? t("canvas.projectPage.hdAssembled", { multiplier: params.hdMultiplier }) : t("canvas.projectPage.splitSuccess", { count: childNodes.length }));
         },
         [effectiveConfig.imageModel, effectiveConfig.model, message, t],
     );
@@ -3348,7 +3441,7 @@ function InfiniteCanvasPage() {
             const childId = nanoid();
             const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
             const title = buildAngleLabel(params);
-            const prompt = buildAnglePrompt(params);
+            const prompt = params.camera ? appendCameraPrompt(buildAnglePrompt(params), params.camera) : buildAnglePrompt(params);
             const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, [
                 { id: node.id, name: `${node.title || node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey },
             ]);
@@ -3540,11 +3633,65 @@ function InfiniteCanvasPage() {
     );
 
     const outpaintImageNode = useCallback(
-        async (node: CanvasNodeData, targetRatio: string) => {
+        async (node: CanvasNodeData, payload: OutpaintDialogConfirm) => {
             setOutpaintNodeId(null);
-            await runImageToolOnNode(node, t("canvas.imageTools.outpaint"), (config, signal) => runOutpaint(config, imageToolSource(node), { targetRatio, signal }).then((result) => result.dataUrl));
+            // 单方向/自定义边距先在本地校验几何，非法（如全零边距）带原文报错、不发请求。
+            let pads: { left: number; top: number; right: number; bottom: number } | undefined;
+            try {
+                if (payload.kind === "custom") pads = validateCustomOutpaintPads(payload.pads);
+                if (payload.kind === "direction") {
+                    const meta = await readImageMeta(node.metadata?.content || "");
+                    pads = buildDirectionalOutpaintPads(meta.width, meta.height, payload.direction, payload.percent);
+                }
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : String(error));
+                return;
+            }
+            await runImageToolOnNode(node, t("canvas.imageTools.outpaint"), (config, signal) =>
+                runOutpaint(config, imageToolSource(node), payload.kind === "ratio" ? { targetRatio: payload.ratio, signal } : { pads, signal }).then((result) => result.dataUrl),
+            );
         },
-        [imageToolSource, runImageToolOnNode, t],
+        [imageToolSource, message, runImageToolOnNode, t],
+    );
+
+    // 焦点编辑 / 镜头聚焦（泳道 A）：本地档零调用落新节点；AI 档走 runImageToolOnNode 骨架。
+    const focusImageNode = useCallback(
+        async (node: CanvasNodeData, payload: FocusDialogConfirm) => {
+            setFocusDialog(null);
+            if (!node.metadata?.content) return;
+            const title = t(payload.kind === "focus" ? "canvas.laneA.focusResult" : "canvas.laneA.lensResult");
+            if (payload.execution === "ai") {
+                const prompt = payload.kind === "focus" ? buildFocusEditPrompt(payload.params) : buildLensFocusPrompt(payload.params, payload.subject);
+                await runImageToolOnNode(node, title, (config, signal) =>
+                    runImageToolEdit(config, { prompt, references: [toImageToolReference(imageToolSource(node), "source.png")], configOverrides: { count: "1", size: "auto" } }, { signal }),
+                );
+                return;
+            }
+            try {
+                const dataUrl = payload.kind === "focus" ? await applyLocalFocusEdit(node.metadata.content, payload.params) : await applyLocalLensFocus(node.metadata.content, payload.params);
+                const image = await uploadImage(dataUrl);
+                const size = fitNodeSize(image.width, image.height);
+                const childId = nanoid();
+                setNodes((prev) => [
+                    ...prev,
+                    {
+                        id: childId,
+                        type: CanvasNodeType.Image,
+                        title,
+                        position: { x: node.position.x + node.width + 96, y: node.position.y },
+                        width: size.width,
+                        height: size.height,
+                        metadata: { ...imageMetadata(image), prompt: node.metadata?.prompt },
+                    },
+                ]);
+                setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+                setSelectedNodeIds(new Set([childId]));
+                setDialogNodeId(childId);
+            } catch (error) {
+                message.error(t(payload.kind === "focus" ? "canvas.laneA.focusFailed" : "canvas.laneA.lensFailed", { error: error instanceof Error ? error.message : String(error) }));
+            }
+        },
+        [imageToolSource, message, runImageToolOnNode, t],
     );
 
     // 擦除：与局部编辑同一套节点骨架（标注图节点 + 结果节点），生成调用换成 image-tools 的 runErase（原图+标注图+擦除提示词）。
@@ -4524,6 +4671,9 @@ function InfiniteCanvasPage() {
                     onDisconnectReference={disconnectNodeReference}
                     onStartReferenceSelection={startNodeReferenceSelection}
                     onAddReference={(payload) => void addReferenceFromSource(panelNode.id, payload)}
+                    onAutoLinkReference={autoLinkReference}
+                    onAutoLinkRemove={autoLinkRemove}
+                    onSlashConfigPatch={(patch) => handleConfigNodeChange(panelNode.id, patch)}
                 />
             ) : (
                 <CanvasNodePromptPanel
@@ -4540,6 +4690,8 @@ function InfiniteCanvasPage() {
                     onDisconnectReference={disconnectNodeReference}
                     onStartReferenceSelection={startNodeReferenceSelection}
                     onAddReference={(payload) => void addReferenceFromSource(panelNode.id, payload)}
+                    onAutoLinkReference={autoLinkReference}
+                    onAutoLinkRemove={autoLinkRemove}
                     onFocusNode={focusNode}
                     modeOverride={getNodeDefinition(panelNode.type)?.useBuiltinPanel?.mode}
                     onImageSettingsOpenChange={(open) => {
@@ -4548,7 +4700,7 @@ function InfiniteCanvasPage() {
                     }}
                 />
             ),
-        [addReferenceFromSource, configInputsById, confirmStopGeneration, connectedNodesByNodeId, connections, disconnectNodeReference, focusNode, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
+        [addReferenceFromSource, autoLinkReference, autoLinkRemove, configInputsById, confirmStopGeneration, connectedNodesByNodeId, connections, disconnectNodeReference, focusNode, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
     );
 
     // AI 剪辑文本通道：与提示词优化同口径（text 能力模型 + requestImageQuestion），空返回占位文案拦截抛错。
@@ -4937,6 +5089,8 @@ function InfiniteCanvasPage() {
                     onSoundtrack={(node) => (node.metadata?.content ? setSoundtrackNodeId(node.id) : message.warning(t("canvas.soundtrack.noImage")))}
                     onLayerDecompose={(node) => void layerDecomposeImageNode(node)}
                     onVectorize={(node) => void vectorizeImageNode(node)}
+                    onFocusEdit={(node) => setFocusDialog({ nodeId: node.id, mode: "focus" })}
+                    onLensFocus={(node) => setFocusDialog({ nodeId: node.id, mode: "lens" })}
                     onViewImage={handleNodeViewImage}
                     onReversePrompt={createImageReversePromptNodes}
                     onRetry={(node) => void handleRetryNode(node)}
@@ -5073,6 +5227,8 @@ function InfiniteCanvasPage() {
                         canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
                         canCopyImage={Boolean(contextMenuNode && primaryImageSource(contextMenuNode))}
                         canGroup={contextMenu.type === "node" && canGroupSelection}
+                        canStoryboardGroup={contextMenu.type === "node" && canStoryboardGroupSelection}
+                        onStoryboardGroup={storyboardGroupSelection}
                         canUngroup={contextMenu.type === "node" && canUngroupSelection}
                         nodeLocked={contextMenuNode?.metadata?.locked === true}
                         nodeFinalized={contextMenuNode?.metadata?.finalized === true}
@@ -5275,16 +5431,19 @@ function InfiniteCanvasPage() {
                     <CanvasImageSoundtrackDialog node={nodeById.get(soundtrackNodeId)!} open onClose={() => setSoundtrackNodeId(null)} />
                 ) : null}
 
-                <Modal title={t("canvas.imageTools.outpaintDialogTitle")} open={Boolean(outpaintNode?.metadata?.content)} centered footer={null} onCancel={() => setOutpaintNodeId(null)}>
-                    <p className="pb-3 pt-2 text-sm text-stone-500">{t("canvas.imageTools.outpaintHint")}</p>
-                    <div className="flex flex-wrap gap-2 pb-2">
-                        {["16:9", "4:3", "1:1", "3:4", "9:16"].map((ratio) => (
-                            <Button key={ratio} onClick={() => outpaintNode && void outpaintImageNode(outpaintNode, ratio)}>
-                                {ratio}
-                            </Button>
-                        ))}
-                    </div>
-                </Modal>
+                {outpaintNode?.metadata?.content ? (
+                    <CanvasNodeOutpaintDialog dataUrl={outpaintNode.metadata.content} open={Boolean(outpaintNode)} onClose={() => setOutpaintNodeId(null)} onConfirm={(payload) => void outpaintImageNode(outpaintNode!, payload)} />
+                ) : null}
+
+                {focusDialog && nodeById.get(focusDialog.nodeId)?.metadata?.content ? (
+                    <CanvasNodeFocusDialog
+                        dataUrl={nodeById.get(focusDialog.nodeId)!.metadata!.content!}
+                        mode={focusDialog.mode}
+                        open
+                        onClose={() => setFocusDialog(null)}
+                        onConfirm={(payload) => void focusImageNode(nodeById.get(focusDialog.nodeId)!, payload)}
+                    />
+                ) : null}
 
                 {previewNode && previewContent ? (
                     <CanvasImageViewerDialog

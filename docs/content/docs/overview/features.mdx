@@ -65,3 +65,16 @@ See [Third-party Prompt Sources](/docs/overview/third-party-prompt-repositories)
 - The project is frontend-first and does not provide built-in cloud accounts or cloud storage.
 - API keys remain in browser storage and requests are sent directly to configured providers.
 - Production Docker static-resource paths still require broader deployment verification.
+
+### Platform model gating (no contract, no impersonation)
+
+The following wait on the platform registering the corresponding model/parameter contract. Entries state the gating explicitly or offer only an approximation; none is claimed as available:
+
+- Segment reshoot: no upstream segment-level regeneration contract (timestamp + description), no entry.
+- Subtitle removal (smart/boxed): no upstream video region-repair/subtitle-removal contract, no entry; image erase is not video subtitle removal.
+- Standalone sound-effect/BGM generation: no standalone audio/music generation model on the platform; video sound effects (pixverse-sound-effect) and soundtrack prompts are not standalone audio generation. Uploaded audio can still go on the timeline.
+- Precise relighting: prompt-level relight preset only (not physical lighting simulation); precise light control waits on an upstream relight model.
+- Video fps boost: the video upscale contract is fixed 4K output (pixverse-video-upscale), with no 2/4/6x multiplier tiers and no 30/60/90fps tiers.
+- Depth/skeleton extraction: motion control (pixverse-motion-control) only takes a motion reference; the contract has no strength parameter and no depth-map/skeleton output.
+- Image AI super resolution: no image AI super-resolution model in the platform public catalog; Upscale is local interpolation (2/3/4x, long edge capped at 4K), and 6x / AI mode tiers have no contract.
+- Layer decomposition: the Seedream layer models are registered in the public catalog but their parameter spec is unpublished; the canvas assembles per upstream spec and paid verification is pending.
