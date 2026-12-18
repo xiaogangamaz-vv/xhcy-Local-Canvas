@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { scrubCanvasNodeErrors, useCanvasStore, type CanvasProject } from "./use-canvas-store";
+import { flushPendingCanvasPersist, scrubCanvasNodeErrors, useCanvasStore, type CanvasProject } from "./use-canvas-store";
 import { useConfigStore, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
@@ -105,5 +105,44 @@ describe("canvas store node error scrubbing", () => {
         const id = store().createProject("t");
         store().updateProject(id, { nodes: [node] });
         expect(store().projects.find((project) => project.id === id)!.nodes[0]).toBe(node);
+    });
+});
+
+describe("canvas persist serialization debounce", () => {
+    // 用 metadata.toJSON 计数观测 JSON.stringify 时机：setItem 只存待写引用，
+    // 序列化必须推迟到 400ms 防抖回调（或显式 flush），连续编辑只序列化一次。
+    function countingNode(counter: { count: number }): CanvasNodeData {
+        const metadata = {
+            content: "hello",
+            toJSON: () => {
+                counter.count += 1;
+                return { content: "hello" };
+            },
+        } as unknown as CanvasNodeData["metadata"];
+        return { id: "node-count", type: CanvasNodeType.Text, title: "count", position: { x: 0, y: 0 }, width: 200, height: 100, metadata };
+    }
+
+    test("setItem does not stringify synchronously; explicit flush serializes the latest state once", async () => {
+        const counter = { count: 0 };
+        const id = store().createProject("t");
+        store().updateProject(id, { nodes: [countingNode(counter)] });
+        store().updateProject(id, { nodes: [countingNode(counter)] });
+        store().updateProject(id, { nodes: [countingNode(counter)] });
+        expect(counter.count).toBe(0);
+        await flushPendingCanvasPersist();
+        expect(counter.count).toBe(1);
+        // 无待写状态时重复 flush 不重写旧 payload（beforeunload 误触不覆盖其他标签页）。
+        await flushPendingCanvasPersist();
+        expect(counter.count).toBe(1);
+    });
+
+    test("debounce timer serializes once after rapid edits", async () => {
+        const counter = { count: 0 };
+        const id = store().createProject("t");
+        store().updateProject(id, { nodes: [countingNode(counter)] });
+        store().updateProject(id, { nodes: [countingNode(counter)] });
+        expect(counter.count).toBe(0);
+        await new Promise((resolve) => setTimeout(resolve, 550));
+        expect(counter.count).toBe(1);
     });
 });

@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { Compass, Focus, HelpCircle } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -18,7 +18,7 @@ type CanvasZoomControlsProps = {
     style?: CSSProperties;
 };
 
-export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpen, onToggleMiniMap, style }: CanvasZoomControlsProps) {
+export const CanvasZoomControls = memo(function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpen, onToggleMiniMap, style }: CanvasZoomControlsProps) {
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const { t } = useTranslation();
     const colorTheme = useThemeStore((state) => state.theme);
@@ -81,7 +81,7 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
             </Modal>
         </div>
     );
-}
+});
 
 function Shortcut({ label, value }: { label: ReactNode; value: string }) {
     return (

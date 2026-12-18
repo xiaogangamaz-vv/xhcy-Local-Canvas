@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { App } from "antd";
 import { Clapperboard, Globe, ImageDown } from "lucide-react";
@@ -21,6 +21,11 @@ import type { DirectorImageNodeRequest, DirectorVideoChainRequest } from "../dir
 const DirectorViewport = lazy(async () => ({ default: (await import("../director3d/director3d-viewport")).DirectorViewport }));
 const DirectorEditor = lazy(async () => ({ default: (await import("../director3d/director3d-editor")).DirectorEditor }));
 
+// 卡片预览无选中态：模块级空数组常量，避免每次渲染新引用打穿视口同步 effect。
+const EMPTY_SELECTED_OBJECT_IDS: readonly string[] = [];
+// 卡片预览不可点选，稳定空回调（内联箭头会让视口 props 每帧换新）。
+function ignoreSelectObject() {}
+
 /**
  * 3D 导演台节点：面上是当前机位的实时预览（摆位构图的出图口径），点「打开导演台」
  * 进全屏编辑器摆物体/机位；「截图到画布」把当前机位视角落成图片节点供生成参考，
@@ -35,7 +40,9 @@ export function Director3dNodeContent({ node, theme, pluginContext, onMetadataCh
     const viewportRef = useRef<DirectorViewportHandle | null>(null);
     const [editorOpen, setEditorOpen] = useState(false);
     const [capturing, setCapturing] = useState(false);
-    const scene = sanitizeDirectorScene(node.metadata?.directorScene);
+    // 消毒全量新建 scene 对象：metadata 未变时复用，避免页面每帧重渲染连带视口全量同步。
+    const rawScene = node.metadata?.directorScene;
+    const scene = useMemo(() => sanitizeDirectorScene(rawScene), [rawScene]);
     // 截图落账要读最新场景（编辑器内连续截图时 scene 闭包可能滞后一拍）。
     const sceneRef = useRef(scene);
     sceneRef.current = scene;
@@ -46,7 +53,8 @@ export function Director3dNodeContent({ node, theme, pluginContext, onMetadataCh
         if (!hasScene) onMetadataChange?.(node.id, { directorScene: createDefaultDirectorScene() });
     }, [hasScene, node.id, onMetadataChange]);
 
-    const commitScene = (next: DirectorSceneState) => onMetadataChange?.(node.id, { directorScene: next });
+    const commitScene = useCallback((next: DirectorSceneState) => onMetadataChange?.(node.id, { directorScene: next }), [node.id, onMetadataChange]);
+    const onModelLoadError = useCallback((_objectId: string, errorMessage: string) => message.error(errorMessage), [message]);
 
     const upstreamImage = pluginContext?.getUpstream().find((item) => item.type === CanvasNodeType.Image && item.metadata?.content);
     const upstreamImageUrl = upstreamImage?.metadata?.content;
@@ -197,7 +205,8 @@ export function Director3dNodeContent({ node, theme, pluginContext, onMetadataCh
         <div className="relative flex h-full w-full flex-col overflow-hidden">
             <div className="pointer-events-none min-h-0 flex-1">
                 <Suspense fallback={null}>
-                    <DirectorViewport ref={viewportRef} scene={scene} editable={false} followCamera transformMode="translate" selectedObjectIds={[]} onSelectObject={() => undefined} onCommitScene={commitScene} onModelLoadError={(_objectId, errorMessage) => message.error(errorMessage)} />
+                    {/* 卡片态：像素比上限 1.5 降缓冲；编辑器打开时暂停卡片渲染避免双循环，关闭恢复补画。 */}
+                    <DirectorViewport ref={viewportRef} scene={scene} editable={false} followCamera transformMode="translate" selectedObjectIds={EMPTY_SELECTED_OBJECT_IDS} onSelectObject={ignoreSelectObject} onCommitScene={commitScene} onModelLoadError={onModelLoadError} suspended={editorOpen} maxPixelRatio={1.5} />
                 </Suspense>
             </div>
             {upstreamImageUrl && !panoramaIsUpstream ? (

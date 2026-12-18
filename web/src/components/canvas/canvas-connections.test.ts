@@ -22,7 +22,7 @@ const CONNECTIONS = read("./canvas-connections.tsx");
 const CANVAS = read("./xhcy-canvas.tsx");
 
 // ConnectionPath 函数体（到 ActiveConnectionPath 之前）。
-const PATH_BODY = CONNECTIONS.slice(CONNECTIONS.indexOf("export function ConnectionPath"), CONNECTIONS.indexOf("export function ActiveConnectionPath"));
+const PATH_BODY = CONNECTIONS.slice(CONNECTIONS.indexOf("export const ConnectionPath = memo(function ConnectionPath"), CONNECTIONS.indexOf("export function ActiveConnectionPath"));
 // renderHandle 块：从定义到 return ( 之前，含两端共用的手柄命中圈。
 const HANDLE_BLOCK = PATH_BODY.slice(PATH_BODY.indexOf("const renderHandle"), PATH_BODY.indexOf("return ("));
 
@@ -34,7 +34,7 @@ describe("连线交互元素 data-connection-id 标记", () => {
     test("连线命中路径带标记（选中/右键删除入口）", () => {
         const hitPath = PATH_BODY.slice(PATH_BODY.indexOf("<path"), PATH_BODY.indexOf("/>", PATH_BODY.indexOf("<path")));
         expect(hitPath).toContain("data-connection-id={connection.id}");
-        expect(hitPath).toContain("onSelect()");
+        expect(hitPath).toContain("onSelect(connection.id)");
     });
 
     test("重连手柄命中圈带标记且两端共用同一渲染（源/目标都覆盖）", () => {

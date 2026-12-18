@@ -22,6 +22,100 @@ export function buildNodeMentionReferences(node: CanvasNodeData, nodes: CanvasNo
     return labelResourceNodes(getMentionResourceNodes(node.id, nodes, connections), true);
 }
 
+/**
+ * 全节点 mention 引用的单遍索引版（与逐节点 buildNodeMentionReferences 语义一致）：
+ * 先建 nodeById / 组子节点 / 入边 / 直连配置 四张索引再逐节点组装，O(N+C)，
+ * 替代每节点 filter connections + nodes.find 的 O(N·(C+N))。
+ * previous 传入上一次结果时，内容（逐字段）不变的节点复用旧数组引用，
+ * 编辑帧里未受影响节点不因 mentionReferences 新引用打穿 CanvasNode memo。
+ */
+export function buildAllNodeMentionReferences(nodes: CanvasNodeData[], connections: CanvasConnection[], previous?: Map<string, CanvasResourceReference[]>) {
+    const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    const groupChildren = new Map<string, CanvasNodeData[]>();
+    for (const node of nodes) {
+        const groupId = node.metadata?.groupId;
+        if (groupId && isResourceNode(node)) {
+            const children = groupChildren.get(groupId);
+            if (children) children.push(node);
+            else groupChildren.set(groupId, [node]);
+        }
+    }
+    const isReference = (node: CanvasNodeData) => isResourceNode(node) || (node.type === CanvasNodeType.Group && (groupChildren.get(node.id)?.length ?? 0) > 0);
+    // 入边索引：toNodeId -> 可作参考的上游节点（连线顺序，与 getContextInputNodes 一致）。
+    const inputsByNodeId = new Map<string, CanvasNodeData[]>();
+    // 直连配置索引：nodeId -> 第一条指向配置节点的连线的配置 id（与 getConnectedConfigInputNodes 的 find 一致）。
+    const configTargetByNodeId = new Map<string, string>();
+    for (const connection of connections) {
+        const source = nodeById.get(connection.fromNodeId);
+        if (source && isReference(source)) {
+            const inputs = inputsByNodeId.get(connection.toNodeId);
+            if (inputs) inputs.push(source);
+            else inputsByNodeId.set(connection.toNodeId, [source]);
+        }
+        if (!configTargetByNodeId.has(connection.fromNodeId) && nodeById.get(connection.toNodeId)?.type === CanvasNodeType.Config) {
+            configTargetByNodeId.set(connection.fromNodeId, connection.toNodeId);
+        }
+    }
+    const expand = (inputNodes: CanvasNodeData[]) => {
+        const seen = new Set<string>();
+        const resources: CanvasNodeData[] = [];
+        for (const node of inputNodes) {
+            const expanded = node.type === CanvasNodeType.Group ? groupChildren.get(node.id) || [] : [node];
+            for (const resource of expanded) {
+                if (!seen.has(resource.id)) {
+                    seen.add(resource.id);
+                    resources.push(resource);
+                }
+            }
+        }
+        return resources;
+    };
+    const result = new Map<string, CanvasResourceReference[]>();
+    for (const node of nodes) {
+        const configTargetId = configTargetByNodeId.get(node.id);
+        const configInputs = configTargetId ? expand((inputsByNodeId.get(configTargetId) || []).filter((input) => input.id !== node.id)) : [];
+        const ownInputs = configInputs.length ? [] : expand(inputsByNodeId.get(node.id) || []);
+        const resourceNodes = configInputs.length ? configInputs : ownInputs.length ? ownInputs : isResourceNode(node) ? [node] : [];
+        const references = labelResourceNodes(resourceNodes, true);
+        const prev = previous?.get(node.id);
+        result.set(node.id, prev && sameReferences(prev, references) ? prev : references);
+    }
+    return result;
+}
+
+function sameReferences(a: CanvasResourceReference[], b: CanvasResourceReference[]) {
+    return (
+        a.length === b.length &&
+        a.every((item, index) => {
+            const other = b[index];
+            return item.id === other.id && item.nodeId === other.nodeId && item.kind === other.kind && item.label === other.label && item.title === other.title && item.previewUrl === other.previewUrl && item.text === other.text && item.active === other.active;
+        })
+    );
+}
+
+/**
+ * 全节点上游连接节点的单遍索引版：toNodeId -> 上游节点数组（连线顺序）。
+ * 只依赖正式 nodes（不含拖动预览位置）；previous 内容不变（同节点引用序列）时复用旧数组。
+ */
+export function buildConnectedNodesByNodeId(nodes: CanvasNodeData[], connections: CanvasConnection[], previous?: Map<string, CanvasNodeData[]>) {
+    const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    const result = new Map<string, CanvasNodeData[]>();
+    for (const connection of connections) {
+        const source = nodeById.get(connection.fromNodeId);
+        if (!source) continue;
+        const connected = result.get(connection.toNodeId);
+        if (connected) connected.push(source);
+        else result.set(connection.toNodeId, [source]);
+    }
+    if (previous) {
+        for (const [nodeId, connected] of result) {
+            const prev = previous.get(nodeId);
+            if (prev && prev.length === connected.length && prev.every((node, index) => node === connected[index])) result.set(nodeId, prev);
+        }
+    }
+    return result;
+}
+
 export function buildCanvasResourceReferences(nodes: CanvasNodeData[]) {
     return labelResourceNodes(nodes, true);
 }

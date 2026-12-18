@@ -177,10 +177,16 @@ export function useAgentBridge(params: AgentBridgeParams) {
         [projectId, projectTitle],
     );
 
+    // 只在卸载时置 null：依赖变化（含平移每帧的 viewport 快照）直接覆盖新 context，
+    // 不做 cleanup 置 null → 再 set 的双写（zustand 每帧两次更新、面板消息每帧渲染两次）。
     useEffect(() => {
         setAgentCanvasContext({ snapshot: agentSnapshot, applyOps: applyAgentOps, validateOps: validateAgentOps, beginAgentTurn, undoOps: undoAgentOps, canUndo: Boolean(agentUndoSnapshot) });
-        return () => setAgentCanvasContext(null);
     }, [agentSnapshot, applyAgentOps, validateAgentOps, beginAgentTurn, agentUndoSnapshot, setAgentCanvasContext, undoAgentOps]);
+    useEffect(
+        () => () => setAgentCanvasContext(null),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [],
+    );
 
     return { applyAgentOps };
 }

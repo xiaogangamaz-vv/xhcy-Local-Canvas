@@ -64,6 +64,9 @@ const SAVE_RETRY_DELAY_MS = 2000;
 type PersistedCanvasState = Pick<CanvasStore, "projects" | "deletedProjects">;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistState: PersistedCanvasState | null = null;
+/** 待写状态（引用）：setItem 只存引用、不做序列化，400ms 防抖到期才 JSON.stringify，连续编辑只序列化一次。 */
+let pendingPersistValue: StorageValue<CanvasStore> | null = null;
+/** 已序列化 payload：最近一次真正序列化出的字符串（落盘/失败重试/冲突 held 的口径），与待写状态分开。 */
 let lastPersistPayload: string | null = null;
 let saveRetryCount = 0;
 let saveRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -114,8 +117,13 @@ function syncBaseRevisions(projects: { id: string; updatedAt: string }[]) {
 function flushCanvasPersist(name: string) {
     flushChain = flushChain
         .then(async () => {
-            const payload = lastPersistPayload;
-            if (!payload) return;
+            // 只在有待写状态时序列化+落盘：无待写（如已落盘后 beforeunload 误触）直接跳过，
+            // 绝不把旧 payload 重写一遍覆盖其他标签页的新版本。
+            const pending = pendingPersistValue;
+            if (!pending) return;
+            const payload = JSON.stringify(pending);
+            lastPersistPayload = payload;
+            if (pendingPersistValue === pending) pendingPersistValue = null;
             if (heldConflictPayload !== null) {
                 // 冲突未决：只把 held 更新为最新状态，仍不落盘。
                 heldConflictPayload = payload;
@@ -162,12 +170,13 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         const nextState = value.state as PersistedCanvasState;
         if (queuedPersistState && queuedPersistState.projects === nextState.projects && queuedPersistState.deletedProjects === nextState.deletedProjects) return;
         queuedPersistState = nextState;
-        lastPersistPayload = JSON.stringify(value);
+        // 只存待写引用：序列化推迟到防抖回调，编辑/resize/打字帧不再全量 stringify 全部项目。
+        pendingPersistValue = value;
         saveRetryCount = 0;
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
-            if (lastPersistPayload) void flushCanvasPersist(name);
+            void flushCanvasPersist(name);
         }, 400);
     },
     removeItem: (name) => localForageStorage.removeItem(name),
@@ -186,15 +195,41 @@ onStorageWriteResult((name, error) => {
         return;
     }
     useCanvasStore.setState({ saveError: error.message || String(error) });
-    if (saveRetryCount < SAVE_RETRY_MAX && lastPersistPayload && !saveRetryTimer) {
+    if (saveRetryCount < SAVE_RETRY_MAX && (pendingPersistValue || lastPersistPayload) && !saveRetryTimer) {
         saveRetryCount += 1;
-        const payload = lastPersistPayload;
         saveRetryTimer = setTimeout(() => {
             saveRetryTimer = null;
-            void localForageStorage.setItem(CANVAS_STORE_KEY, payload);
+            // 重试写最新状态而非失败当刻的旧 payload（期间的新编辑可能已落盘，旧 payload 回写会回滚）；
+            // 冲突 held 未决时不直写绕过裁决，等用户 resolveSaveConflict。
+            if (heldConflictPayload !== null) return;
+            if (pendingPersistValue) void flushCanvasPersist(CANVAS_STORE_KEY);
+            else if (lastPersistPayload) void localForageStorage.setItem(CANVAS_STORE_KEY, lastPersistPayload);
         }, SAVE_RETRY_DELAY_MS);
     }
 });
+
+/**
+ * 立即落盘待写状态（取消防抖等待）：页面隐藏/关闭前调用，缩短防抖窗口的丢失面；
+ * 无待写状态时为空操作。返回串行 flush 链，测试与调用方可 await 落盘完成。
+ */
+export function flushPendingCanvasPersist(): Promise<void> {
+    if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+    }
+    return flushCanvasPersist(CANVAS_STORE_KEY);
+}
+
+// 防抖窗口内关页面/切后台会丢最后 400ms 编辑：隐藏与卸载前主动 flush（IndexedDB 写入
+// 在 beforeunload 不保证完成，visibilitychange hidden 是主要防线，pagehide/beforeunload 兜底）。
+if (typeof window !== "undefined") {
+    const flushOnHide = () => void flushPendingCanvasPersist();
+    window.addEventListener("beforeunload", flushOnHide);
+    window.addEventListener("pagehide", flushOnHide);
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") flushOnHide();
+    });
+}
 
 export const useCanvasStore = create<CanvasStore>()(
     persist(
@@ -207,7 +242,9 @@ export const useCanvasStore = create<CanvasStore>()(
                     window.location.reload();
                     return;
                 }
-                const payload = heldConflictPayload;
+                // 裁决当刻若还有未到防抖的待写编辑，它比 held 更新：序列化待写状态一并覆盖，不丢最后 400ms。
+                const payload = pendingPersistValue ? JSON.stringify(pendingPersistValue) : heldConflictPayload;
+                pendingPersistValue = null;
                 heldConflictPayload = null;
                 set({ saveConflict: null });
                 if (payload) {

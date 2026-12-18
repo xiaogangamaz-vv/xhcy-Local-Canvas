@@ -7,6 +7,7 @@ import { applyAnimationAt } from "@/lib/canvas/director3d/animation";
 import { findExternalGltfReferences, loadModelAsset, modelPlaceholderColor, parsePlyPointCloud } from "@/lib/canvas/director3d/import-model";
 import { getDirectorProp, type DirectorPropPart } from "@/lib/canvas/director3d/props";
 import { renderDirectorPass, type DirectorRenderPass } from "@/lib/canvas/director3d/render-passes";
+import { createDirectorRenderScheduler, directorPixelRatio, type DirectorRenderScheduler } from "@/lib/canvas/director3d/render-scheduler";
 import { getActiveCamera, type DirectorSceneObject, type DirectorSceneState, type DirectorVec3 } from "@/lib/canvas/director3d/scene";
 import { moveDirectorObject, resolveDirectorCamera } from "@/lib/canvas/director3d/scene-ops";
 
@@ -42,7 +43,14 @@ type DirectorViewportProps = {
     /** true 时从当前机位出图（摆位预览）；false 为自由轨道视角。 */
     followCamera: boolean;
     transformMode: DirectorTransformMode;
-    selectedObjectIds: string[];
+    selectedObjectIds: readonly string[];
+    /**
+     * 暂停按需渲染（编辑器打开时的节点卡片视口传 true，避免与编辑器双循环同画）。
+     * 暂停期间场景变化只记 dirty，恢复时自动补画一帧；截图 handle 显式渲染不受影响。
+     */
+    suspended?: boolean;
+    /** 像素比上限：编辑器缺省 2，节点卡片预览传 1.5 降缓冲。 */
+    maxPixelRatio?: number;
     /** additive=true 为 Shift 多选切换。锁定/隐藏物体在视口不可选。 */
     onSelectObject: (id: string | null, additive: boolean) => void;
     /** 变换手柄松手时提交一次（不在拖动中逐帧写状态）。 */
@@ -64,12 +72,21 @@ type Runtime = {
     signatures: Map<string, string>;
     panoMesh: THREE.Mesh | null;
     panoUrl: string | null;
-    raf: number;
+    /** 按需渲染调度：失效点 invalidate，静态零帧（见 render-scheduler）。 */
+    scheduler: DirectorRenderScheduler;
+    /** 离屏渲染中（capture/capturePass/动画导出）：期间调度暂停，防普通帧串进导出画布。 */
+    offscreen: boolean;
+    pixelRatioCap: number;
     /** model 物体已加载/加载中的资产键（assetName），防重复加载。 */
     modelAssets: Map<string, string>;
     trajectory: THREE.Line | null;
     containerSize: { width: number; height: number };
 };
+
+/** 调度暂停 = 外部 suspended（编辑器打开时卡片）或离屏渲染中，任一成立即暂停、dirty 保留。 */
+function applySchedulerSuspended(runtime: Runtime, propSuspended: boolean) {
+    runtime.scheduler.setSuspended(propSuspended || runtime.offscreen);
+}
 
 const VIEWPORT_BACKGROUND = "#171512";
 const EDITOR_VIEW_HOME: DirectorEditorView = { position: [5, 3.5, 7], target: [0, 1, 0], fov: 50 };
@@ -422,6 +439,8 @@ async function loadModelInto(runtime: Runtime, object: DirectorSceneObject, onEr
                 (mesh.material as THREE.MeshStandardMaterial).color.set(modelPlaceholderColor(object.color, true));
             }
         });
+        // 红占位是异步加载完成后的画面变化，按需渲染须补画（暂停/不可见时 dirty 保留）。
+        runtime.scheduler.invalidate();
         onError?.(object.id, message);
     };
     try {
@@ -467,13 +486,15 @@ async function loadModelInto(runtime: Runtime, object: DirectorSceneObject, onEr
             }
         });
         root.add(loaded);
+        // 模型异步加载完成：静态卡片也要出现真模型，补画一帧。
+        runtime.scheduler.invalidate();
     } catch (error) {
         fail(`模型加载失败：${object.name}（${error instanceof Error ? error.message : String(error)}）`);
     }
 }
 
 /** 把场景物体集合与变换同步进 three 场景（编辑同步与离屏帧渲染共用，含 A 的签名重建/动态对齐）。 */
-function syncSceneObjects(runtime: Runtime, scene: DirectorSceneState, editable: boolean, selectedObjectIds: string[], onModelLoadError?: (objectId: string, message: string) => void) {
+function syncSceneObjects(runtime: Runtime, scene: DirectorSceneState, editable: boolean, selectedObjectIds: readonly string[], onModelLoadError?: (objectId: string, message: string) => void) {
     const alive = new Set(scene.objects.map((object) => object.id));
     for (const [id, mesh] of runtime.meshes) {
         if (!alive.has(id)) {
@@ -504,13 +525,15 @@ function syncSceneObjects(runtime: Runtime, scene: DirectorSceneState, editable:
             applyDynamic(mesh, object, editable && selected.has(object.id));
         }
     }
+    // 失效收口：scene/selection/editable 变化与离屏恢复都经此同步，统一补画一帧。
+    runtime.scheduler.invalidate();
 }
 
-export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewportProps>(function DirectorViewport({ scene, editable, followCamera, transformMode, selectedObjectIds, onSelectObject, onCommitScene, showThirds = false, onModelLoadError }, ref) {
+export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewportProps>(function DirectorViewport({ scene, editable, followCamera, transformMode, selectedObjectIds, onSelectObject, onCommitScene, showThirds = false, onModelLoadError, suspended = false, maxPixelRatio = 2 }, ref) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const runtimeRef = useRef<Runtime | null>(null);
-    const latestRef = useRef({ scene, editable, followCamera, selectedObjectIds, onSelectObject, onCommitScene, onModelLoadError });
-    latestRef.current = { scene, editable, followCamera, selectedObjectIds, onSelectObject, onCommitScene, onModelLoadError };
+    const latestRef = useRef({ scene, editable, followCamera, selectedObjectIds, onSelectObject, onCommitScene, onModelLoadError, suspended, maxPixelRatio });
+    latestRef.current = { scene, editable, followCamera, selectedObjectIds, onSelectObject, onCommitScene, onModelLoadError, suspended, maxPixelRatio };
 
     useImperativeHandle(ref, () => ({
         capture: async (width, height, cameraId) => {
@@ -526,21 +549,30 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
                 shotCamera.lookAt(...resolved.target);
                 shotCamera.fov = resolved.fov;
             }
-            // 编辑标记与变换手柄不入图。
+            // 编辑标记与变换手柄不入图。截图显式 render 后 toBlob，不依赖按需渲染循环；
+            // 期间挂起调度，防普通帧在 await 期间改掉画布尺寸/内容。
             const restoreEditorOnly = hideEditorOnly(runtime);
             const previous = new THREE.Vector2();
             renderer.getSize(previous);
             const previousAspect = camera.aspect;
-            renderer.setSize(width, height, false);
-            camera.aspect = width / height;
-            camera.updateProjectionMatrix();
-            renderer.render(glScene, camera);
-            const blob = await new Promise<Blob | null>((resolve) => renderer.domElement.toBlob(resolve, "image/png"));
-            renderer.setSize(previous.x, previous.y, false);
-            camera.aspect = previousAspect;
-            camera.updateProjectionMatrix();
-            restoreEditorOnly();
-            return blob;
+            runtime.offscreen = true;
+            applySchedulerSuspended(runtime, latestRef.current.suspended);
+            try {
+                renderer.setSize(width, height, false);
+                camera.aspect = width / height;
+                camera.updateProjectionMatrix();
+                renderer.render(glScene, camera);
+                return await new Promise<Blob | null>((resolve) => renderer.domElement.toBlob(resolve, "image/png"));
+            } finally {
+                renderer.setSize(previous.x, previous.y, false);
+                camera.aspect = previousAspect;
+                camera.updateProjectionMatrix();
+                restoreEditorOnly();
+                runtime.offscreen = false;
+                applySchedulerSuspended(runtime, latestRef.current.suspended);
+                // 恢复尺寸后画布内容已失效，补画一帧（卡片暂停中则 dirty 保留、恢复时补）。
+                runtime.scheduler.invalidate();
+            }
         },
         getEditorView: () => {
             const runtime = runtimeRef.current;
@@ -560,6 +592,7 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
             runtime.editorCamera.updateProjectionMatrix();
             runtime.orbit.target.set(...EDITOR_VIEW_HOME.target);
             runtime.orbit.update();
+            runtime.scheduler.invalidate();
         },
         drawAnimationFrame: (timeSec, width, height) => {
             const runtime = runtimeRef.current;
@@ -567,6 +600,10 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
             const animated = applyAnimationAt(latestRef.current.scene, timeSec);
             const shot = getActiveCamera(animated);
             if (!shot) return null;
+            // 导出期间挂起按需渲染：captureStream 按 fps 采样画布，普通帧（未动画场景）
+            // 串进去会污染成片；finishOffscreen 恢复并补画。
+            runtime.offscreen = true;
+            applySchedulerSuspended(runtime, latestRef.current.suspended);
             syncSceneObjects(runtime, animated, false, [], latestRef.current.onModelLoadError);
             hideEditorOnly(runtime);
             const { renderer, scene: glScene, shotCamera } = runtime;
@@ -593,27 +630,38 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
             if (runtime.trajectory) runtime.trajectory.visible = true;
             const latest = latestRef.current;
             syncSceneObjects(runtime, latest.scene, latest.editable, latest.selectedObjectIds, latest.onModelLoadError);
+            runtime.offscreen = false;
+            applySchedulerSuspended(runtime, latest.suspended);
+            // 恢复视口尺寸 + 当前场景后补画一帧，画面回到导出前状态。
+            runtime.scheduler.invalidate();
         },
         capturePass: async (pass, width, height, timeSec) => {
             const runtime = runtimeRef.current;
             if (!runtime) return null;
             const state = timeSec === undefined ? latestRef.current.scene : applyAnimationAt(latestRef.current.scene, timeSec);
             const shot = getActiveCamera(state);
-            syncSceneObjects(runtime, state, false, [], latestRef.current.onModelLoadError);
-            const camera = shot ? runtime.shotCamera : runtime.editorCamera;
-            if (shot) {
-                const resolved = resolveDirectorCamera(state, shot);
-                runtime.shotCamera.position.set(...resolved.position);
-                runtime.shotCamera.lookAt(...resolved.target);
-                runtime.shotCamera.fov = resolved.fov;
-            }
-            const restoreEditorOnly = hideEditorOnly(runtime);
+            runtime.offscreen = true;
+            applySchedulerSuspended(runtime, latestRef.current.suspended);
+            let restoreEditorOnly: (() => void) | null = null;
             try {
+                syncSceneObjects(runtime, state, false, [], latestRef.current.onModelLoadError);
+                const camera = shot ? runtime.shotCamera : runtime.editorCamera;
+                if (shot) {
+                    const resolved = resolveDirectorCamera(state, shot);
+                    runtime.shotCamera.position.set(...resolved.position);
+                    runtime.shotCamera.lookAt(...resolved.target);
+                    runtime.shotCamera.fov = resolved.fov;
+                }
+                restoreEditorOnly = hideEditorOnly(runtime);
                 return await renderDirectorPass({ renderer: runtime.renderer, scene: runtime.scene, camera }, pass, width, height);
             } finally {
-                restoreEditorOnly();
+                restoreEditorOnly?.();
                 const latest = latestRef.current;
                 syncSceneObjects(runtime, latest.scene, latest.editable, latest.selectedObjectIds, latest.onModelLoadError);
+                runtime.offscreen = false;
+                applySchedulerSuspended(runtime, latest.suspended);
+                // 通道渲染改过尺寸/材质，恢复后补画一帧。
+                runtime.scheduler.invalidate();
             }
         },
         setTrajectory: (points) => {
@@ -630,14 +678,16 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
                 runtime.trajectory = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: "#22d3ee" }));
                 runtime.scene.add(runtime.trajectory);
             }
+            runtime.scheduler.invalidate();
         },
     }));
 
     useEffect(() => {
         const container = containerRef.current;
         if (!container) return;
+        // preserveDrawingBuffer 保持不动：截图路径显式 render 后同任务 toBlob，关它属另一批 A/B。
         const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.setPixelRatio(directorPixelRatio(window.devicePixelRatio, latestRef.current.maxPixelRatio));
         container.appendChild(renderer.domElement);
 
         const glScene = new THREE.Scene();
@@ -656,14 +706,42 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
         const shotCamera = new THREE.PerspectiveCamera(40, 1, 0.1, 300);
         const orbit = new OrbitControls(editorCamera, renderer.domElement);
         orbit.target.set(...EDITOR_VIEW_HOME.target);
+        orbit.enabled = !latestRef.current.followCamera;
 
         const transform = new TransformControls(editorCamera, renderer.domElement);
         glScene.add(transform.getHelper());
+
+        // 按需渲染：无常驻 rAF 循环，失效点（syncSceneObjects/resize/controls change/
+        // 异步加载回调/离屏恢复）invalidate 后才画一帧，静态场景 WebGL 开销 ≈0。
+        const scheduler = createDirectorRenderScheduler({
+            requestFrame: (callback) => requestAnimationFrame(callback),
+            cancelFrame: (id) => cancelAnimationFrame(id),
+            render: () => {
+                const latest = latestRef.current;
+                const shot = getActiveCamera(latest.scene);
+                if (shot) {
+                    const resolved = resolveDirectorCamera(latest.scene, shot);
+                    shotCamera.position.set(...resolved.position);
+                    shotCamera.lookAt(...resolved.target);
+                    if (shotCamera.fov !== resolved.fov) {
+                        shotCamera.fov = resolved.fov;
+                        shotCamera.updateProjectionMatrix();
+                    }
+                }
+                renderer.render(glScene, latest.followCamera && shot ? shotCamera : editorCamera);
+            },
+        });
+        const onControlsChange = () => scheduler.invalidate();
+        orbit.addEventListener("change", onControlsChange);
+        transform.addEventListener("change", onControlsChange);
         transform.addEventListener("dragging-changed", (event) => {
-            orbit.enabled = !(event as unknown as { value: boolean }).value;
+            orbit.enabled = !(event as unknown as { value: boolean }).value && !latestRef.current.followCamera;
+            scheduler.invalidate();
         });
         transform.addEventListener("mouseUp", () => {
             const runtime = runtimeRef.current;
+            // 松手提交走 scene 变化再同步补画；锁定等不提交分支也要恢复手柄态画面。
+            scheduler.invalidate();
             const target = transform.object;
             if (!runtime || !target) return;
             const id = target.userData.objectId as string | undefined;
@@ -681,22 +759,48 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
             latestRef.current.onCommitScene(next);
         });
 
-        const runtime: Runtime = { renderer, scene: glScene, editorCamera, shotCamera, orbit, transform, meshes: new Map(), signatures: new Map(), panoMesh: null, panoUrl: null, raf: 0, modelAssets: new Map(), trajectory: null, containerSize: { width: 1, height: 1 } };
+        const runtime: Runtime = { renderer, scene: glScene, editorCamera, shotCamera, orbit, transform, meshes: new Map(), signatures: new Map(), panoMesh: null, panoUrl: null, scheduler, offscreen: false, pixelRatioCap: latestRef.current.maxPixelRatio, modelAssets: new Map(), trajectory: null, containerSize: { width: 1, height: 1 } };
         runtimeRef.current = runtime;
+        applySchedulerSuspended(runtime, latestRef.current.suspended);
 
         const resize = () => {
             const width = container.clientWidth || 1;
             const height = container.clientHeight || 1;
+            // 尺寸未变不 setSize（同值赋值也会清画布缓冲）也不补画；离屏改尺寸由离屏路径自恢复。
+            if (runtime.containerSize.width === width && runtime.containerSize.height === height) return;
             runtime.containerSize = { width, height };
-            renderer.setSize(width, height, false);
+            if (!runtime.offscreen) renderer.setSize(width, height, false);
             editorCamera.aspect = width / height;
             editorCamera.updateProjectionMatrix();
             shotCamera.aspect = width / height;
             shotCamera.updateProjectionMatrix();
+            scheduler.invalidate();
         };
         resize();
         const observer = new ResizeObserver(resize);
         observer.observe(container);
+
+        // 不可见暂停兜底：节点移出屏幕（仍在画布剔除边距内未卸载）或标签页隐藏时
+        // 不排帧，dirty 保留；重新可见补画一帧（移回视口/切回标签画面即恢复）。
+        let intersecting = true;
+        let visibleNow = true;
+        const applyVisible = () => {
+            const next = intersecting && !document.hidden;
+            if (next === visibleNow) return;
+            visibleNow = next;
+            scheduler.setVisible(next);
+            if (next) scheduler.invalidate();
+        };
+        const intersectionObserver =
+            typeof IntersectionObserver !== "undefined"
+                ? new IntersectionObserver((entries) => {
+                      intersecting = entries[entries.length - 1]?.isIntersecting ?? true;
+                      applyVisible();
+                  })
+                : null;
+        intersectionObserver?.observe(container);
+        document.addEventListener("visibilitychange", applyVisible);
+        applyVisible();
 
         let downAt: { x: number; y: number } | null = null;
         const onPointerDown = (event: PointerEvent) => {
@@ -724,27 +828,13 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
         renderer.domElement.addEventListener("pointerdown", onPointerDown);
         renderer.domElement.addEventListener("pointerup", onPointerUp);
 
-        const loop = () => {
-            runtime.raf = requestAnimationFrame(loop);
-            const latest = latestRef.current;
-            const shot = getActiveCamera(latest.scene);
-            if (shot) {
-                const resolved = resolveDirectorCamera(latest.scene, shot);
-                shotCamera.position.set(...resolved.position);
-                shotCamera.lookAt(...resolved.target);
-                if (shotCamera.fov !== resolved.fov) {
-                    shotCamera.fov = resolved.fov;
-                    shotCamera.updateProjectionMatrix();
-                }
-            }
-            orbit.enabled = !latest.followCamera && !(transform.dragging ?? false);
-            renderer.render(glScene, latest.followCamera && shot ? shotCamera : editorCamera);
-        };
-        loop();
-
         return () => {
-            cancelAnimationFrame(runtime.raf);
+            scheduler.dispose();
             observer.disconnect();
+            intersectionObserver?.disconnect();
+            document.removeEventListener("visibilitychange", applyVisible);
+            orbit.removeEventListener("change", onControlsChange);
+            transform.removeEventListener("change", onControlsChange);
             renderer.domElement.removeEventListener("pointerdown", onPointerDown);
             renderer.domElement.removeEventListener("pointerup", onPointerUp);
             transform.detach();
@@ -778,6 +868,7 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
         runtime.scene.background = new THREE.Color(panorama?.skyColor ?? VIEWPORT_BACKGROUND);
         if (!panorama) {
             if (runtime.panoMesh) runtime.panoMesh.visible = false;
+            runtime.scheduler.invalidate();
             return;
         }
         if (!runtime.panoMesh) {
@@ -813,14 +904,18 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
                         current.map = texture;
                         current.color.set("#ffffff");
                         current.needsUpdate = true;
+                        // 全景贴图异步加载完成：静态卡片也要出现全景，补画一帧。
+                        runtime.scheduler.invalidate();
                     },
                     undefined,
                     () => {
                         // 加载失败（CORS/404）保留天空色，不静默假装成功：编辑器侧有图源提示。
+                        runtime.scheduler.invalidate();
                     },
                 );
             }
         }
+        runtime.scheduler.invalidate();
     }, [scene.panorama]);
 
     // 变换手柄挂主选物体；锁定/隐藏不挂。
@@ -836,7 +931,34 @@ export const DirectorViewport = forwardRef<DirectorViewportHandle, DirectorViewp
         } else {
             runtime.transform.detach();
         }
+        runtime.scheduler.invalidate();
     }, [editable, followCamera, selectedObjectIds, transformMode, scene.objects]);
+
+    // 机位模式切换（自由/机位/动画预览）：轨道开关跟随 + 补画切换后的机位画面。
+    useEffect(() => {
+        const runtime = runtimeRef.current;
+        if (!runtime) return;
+        runtime.orbit.enabled = !followCamera && !(runtime.transform.dragging ?? false);
+        runtime.scheduler.invalidate();
+    }, [followCamera]);
+
+    // 外部暂停（编辑器打开时卡片视口）：暂停期间 dirty 保留，关闭编辑器恢复并补画。
+    useEffect(() => {
+        const runtime = runtimeRef.current;
+        if (!runtime) return;
+        applySchedulerSuspended(runtime, suspended);
+        if (!suspended) runtime.scheduler.invalidate();
+    }, [suspended]);
+
+    // 像素比上限变化（卡片 1.5 / 编辑器 2）：setPixelRatio 后须 setSize 才重分配缓冲。
+    useEffect(() => {
+        const runtime = runtimeRef.current;
+        if (!runtime || runtime.pixelRatioCap === maxPixelRatio) return;
+        runtime.pixelRatioCap = maxPixelRatio;
+        runtime.renderer.setPixelRatio(directorPixelRatio(window.devicePixelRatio, maxPixelRatio));
+        if (!runtime.offscreen) runtime.renderer.setSize(runtime.containerSize.width, runtime.containerSize.height, false);
+        runtime.scheduler.invalidate();
+    }, [maxPixelRatio]);
 
     return (
         <div className="relative h-full w-full">

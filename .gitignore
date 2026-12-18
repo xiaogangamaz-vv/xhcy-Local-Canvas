@@ -9,6 +9,8 @@ data/
 .DS_Store
 .idea
 web/dist
+web/dist-next
+web/dist-prev
 
 **/dist
 web/public/plugins

@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { summarizeBatchImages } from "@/lib/canvas/batch-summary";
 import { imageRetryPlan, pickImageSource } from "@/lib/image-thumbnail";
-import { getImageBlob, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
+import { getImageBlob, getImagePreviewKeyRevision, previewUrlFor, subscribeImagePreviewKey } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage } from "@/types/canvas";
 import type { CanvasNodeContentProps, CanvasNodeContext } from "@/types/canvas-plugin";
@@ -154,7 +154,6 @@ function ImageContent({
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const [mockupOpen, setMockupOpen] = useState(false);
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const images = node.metadata?.images || [];
     const batchCount = images.length;
     const isBatchRoot = batchCount > 1;
@@ -164,7 +163,12 @@ function ImageContent({
     const primaryImageId = node.metadata?.primaryImageId || images[0]?.id;
     const primaryImage = images.find((image) => image.id === primaryImageId);
     const primaryContent = primaryImage?.content || node.metadata?.content;
-    const primaryPreviewUrl = previewUrlFor(primaryImage?.storageKey || node.metadata?.storageKey);
+    const primaryStorageKey = primaryImage?.storageKey || node.metadata?.storageKey;
+    // 只订阅主图自己的预览 key：其他图片预览就绪不再广播重渲染本节点。
+    const subscribePrimaryPreview = useCallback((listener: () => void) => subscribeImagePreviewKey(primaryStorageKey, listener), [primaryStorageKey]);
+    const getPrimaryPreviewRevision = useCallback(() => getImagePreviewKeyRevision(primaryStorageKey), [primaryStorageKey]);
+    useSyncExternalStore(subscribePrimaryPreview, getPrimaryPreviewRevision);
+    const primaryPreviewUrl = previewUrlFor(primaryStorageKey);
     const primarySource = primaryContent
         ? pickImageSource({
               previewUrl: primaryPreviewUrl,
@@ -255,7 +259,9 @@ function ImageContent({
 function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, onDuplicate, onDownload, onRetry, onDelete }: { node: CanvasNodeData; image: CanvasNodeImage; index: number; scale: number; onView: () => void; onSetPrimary: () => void; onDuplicate: () => void; onDownload: () => void; onRetry: () => void; onDelete: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const subscribePreview = useCallback((listener: () => void) => subscribeImagePreviewKey(image.storageKey, listener), [image.storageKey]);
+    const getPreviewRevision = useCallback(() => getImagePreviewKeyRevision(image.storageKey), [image.storageKey]);
+    useSyncExternalStore(subscribePreview, getPreviewRevision);
     const count = node.metadata?.images?.length || 0;
     const columns = Math.min(count, 4);
     const rows = Math.ceil(count / columns);

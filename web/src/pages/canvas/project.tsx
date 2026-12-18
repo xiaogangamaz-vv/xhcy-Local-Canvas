@@ -58,7 +58,7 @@ import { CanvasImageSoundtrackDialog } from "@/components/canvas/canvas-image-so
 import { buildNodeGenerationInputs, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "@/components/canvas/canvas-node-hover-toolbar";
 import { CanvasSelectionToolbar } from "@/components/canvas/canvas-selection-toolbar";
-import { InfiniteCanvas } from "@/components/canvas/xhcy-canvas";
+import { beginCanvasInteraction, endCanvasInteraction, InfiniteCanvas } from "@/components/canvas/xhcy-canvas";
 import { Minimap } from "@/components/canvas/canvas-mini-map";
 import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
@@ -97,7 +97,7 @@ import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
 import { useGenerationDispatch } from "@/pages/canvas/hooks/use-generation-dispatch";
 import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
-import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { buildAllNodeMentionReferences, buildConnectedNodesByNodeId, buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasNodes, exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { fitGroupFrames, planGroupRun, planSelectionConnections, runGroupLayers } from "@/lib/canvas/group-actions";
 import { classifyShellShortcut, connectionTaskId, duplicateSelection, mergeGroups, nodeHasDeletableContent, planMentionRewriteAfterConnectionRemoval, portConnectCandidates, searchCanvasNodes } from "@/lib/canvas/canvas-shell-actions";
@@ -523,7 +523,10 @@ function InfiniteCanvasPage() {
     // 领养扫描的补跑触发口径：项目打开时跑一次；之后任一渠道的地址/密钥/模型名单实际变化时再补跑一次
     // （字符串签名只随这些内容变，不随配置对象身份抖动）。已在轮询或已完成的节点会被 pollVideoNodeTask
     // 的守卫跳过，补跑不会造成重复轮询；配置从未就绪变就绪时，先前静默跳过的节点在这里被重新领养。
-    const channelReadinessSignature = effectiveConfig.channels.map((channel) => `${channel.id}:${channel.baseUrl.trim() ? 1 : 0}:${channel.apiKey.trim() ? 1 : 0}:${channel.models.map((model) => model.name).join(",")}`).join("|");
+    const channelReadinessSignature = useMemo(
+        () => effectiveConfig.channels.map((channel) => `${channel.id}:${channel.baseUrl.trim() ? 1 : 0}:${channel.apiKey.trim() ? 1 : 0}:${channel.models.map((model) => model.name).join(",")}`).join("|"),
+        [effectiveConfig.channels],
+    );
     useEffect(() => {
         if (!projectLoaded) return;
         nodesRef.current.filter(hasResumableVideoTask).forEach((node) => void pollVideoNodeTask(node, true));
@@ -938,11 +941,15 @@ function InfiniteCanvasPage() {
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
     const previewContent = previewImageId ? previewNode?.metadata?.images?.find((image) => image.id === previewImageId)?.content : previewNode?.metadata?.content;
     // 全屏查看步进序列：画布上全部有内容图片节点（批量图展开为逐张），顺序即节点顺序。
-    const viewerItems: CanvasViewerItem[] = nodes.flatMap((node) => {
-        if (node.type !== CanvasNodeType.Image) return [];
-        if (node.metadata?.images?.length) return node.metadata.images.filter((image) => image.content).map((image) => ({ id: `${node.id}:${image.id}`, title: node.title, content: image.content }));
-        return node.metadata?.content ? [{ id: node.id, title: node.title, content: node.metadata.content }] : [];
-    });
+    const viewerItems = useMemo<CanvasViewerItem[]>(
+        () =>
+            nodes.flatMap((node) => {
+                if (node.type !== CanvasNodeType.Image) return [];
+                if (node.metadata?.images?.length) return node.metadata.images.filter((image) => image.content).map((image) => ({ id: `${node.id}:${image.id}`, title: node.title, content: image.content }));
+                return node.metadata?.content ? [{ id: node.id, title: node.title, content: node.metadata.content }] : [];
+            }),
+        [nodes],
+    );
     const viewerIndex = Math.max(0, viewerItems.findIndex((item) => item.id === (previewImageId ? `${previewNodeId}:${previewImageId}` : previewNodeId)));
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const selectedNodes = useMemo(() => nodes.filter((node) => selectedNodeIds.has(node.id)), [nodes, selectedNodeIds]);
@@ -991,22 +998,21 @@ function InfiniteCanvasPage() {
         });
         return map;
     }, [connections, nodes]);
+    // 单遍索引 + 引用复用（内容不变复用旧数组）：拖动/平移等不改 nodes 的帧不重算，
+    // 编辑帧里未受影响节点的 mentionReferences/connectedNodes 引用保持稳定，不打穿 CanvasNode memo。
+    // connected 只依赖正式状态 nodes（不含拖动预览位置）：面板不需要拖动中的实时位置。
+    const mentionReferencesPrevRef = useRef<Map<string, CanvasResourceReference[]> | undefined>(undefined);
     const mentionReferencesByNodeId = useMemo(() => {
-        const map = new Map<string, ReturnType<typeof buildNodeMentionReferences>>();
-        nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections)));
+        const map = buildAllNodeMentionReferences(nodes, connections, mentionReferencesPrevRef.current);
+        mentionReferencesPrevRef.current = map;
         return map;
     }, [connections, nodes]);
+    const connectedNodesPrevRef = useRef<Map<string, CanvasNodeData[]> | undefined>(undefined);
     const connectedNodesByNodeId = useMemo(() => {
-        const map = new Map<string, CanvasNodeData[]>();
-        connections.forEach((connection) => {
-            const source = nodeById.get(connection.fromNodeId);
-            if (!source) return;
-            const connected = map.get(connection.toNodeId);
-            if (connected) connected.push(source);
-            else map.set(connection.toNodeId, [source]);
-        });
+        const map = buildConnectedNodesByNodeId(nodes, connections, connectedNodesPrevRef.current);
+        connectedNodesPrevRef.current = map;
         return map;
-    }, [connections, nodeById]);
+    }, [connections, nodes]);
     const referenceConnectedNodeIds = useMemo(() => new Set([referencePickerNodeId, ...(referencePickerNodeId ? connectedNodesByNodeId.get(referencePickerNodeId)?.flatMap((node) => node.type === CanvasNodeType.Group ? [node.id, ...getGroupResourceNodes(node.id, nodes).map((child) => child.id)] : [node.id]) || [] : [])].filter((id): id is string => Boolean(id))), [connectedNodesByNodeId, nodes, referencePickerNodeId]);
     const { applyAgentOps } = useAgentBridge({
         projectId,
@@ -2598,6 +2604,19 @@ function InfiniteCanvasPage() {
     // Space 按住平移（第二批）：捕获阶段接管画布内左键拖动（含节点上方），不触发节点拖拽/框选；
     // 面板、菜单、输入控件内不接管。xhcy-canvas 的背景 Space 平移被 stopPropagation 挡住，不会双重平移。
     useEffect(() => {
+        // 空格平移的 rAF 合并：pointermove 只记最新 viewport，帧内多次移动只 setViewport 一次。
+        let panFrame: number | null = null;
+        let pendingViewport: ViewportTransform | null = null;
+        const flushPendingViewport = () => {
+            if (panFrame !== null) {
+                cancelAnimationFrame(panFrame);
+                panFrame = null;
+            }
+            if (pendingViewport) {
+                setViewport(pendingViewport);
+                pendingViewport = null;
+            }
+        };
         const isEditableTarget = (target: EventTarget | null) => {
             const element = target instanceof Element ? target : null;
             return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || Boolean(element?.closest("[contenteditable='true'],.ant-modal,.ant-popover,.ant-dropdown"));
@@ -2619,6 +2638,7 @@ function InfiniteCanvasPage() {
             event.preventDefault();
             event.stopPropagation();
             spacePanRef.current.panning = { startX: event.clientX, startY: event.clientY, viewportX: viewportRef.current.x, viewportY: viewportRef.current.y };
+            beginCanvasInteraction();
             setContextMenu(null);
             setBlankMenu(null);
             setConnectionMenu(null);
@@ -2630,11 +2650,23 @@ function InfiniteCanvasPage() {
             if (!panning) return;
             const next = { ...viewportRef.current, x: panning.viewportX + event.clientX - panning.startX, y: panning.viewportY + event.clientY - panning.startY };
             viewportRef.current = next;
-            setViewport(next);
+            pendingViewport = next;
+            if (panFrame === null) {
+                panFrame = requestAnimationFrame(() => {
+                    panFrame = null;
+                    if (pendingViewport) {
+                        setViewport(pendingViewport);
+                        pendingViewport = null;
+                    }
+                });
+            }
         };
         const endPan = () => {
             if (!spacePanRef.current.panning) return;
             spacePanRef.current.panning = null;
+            // 松手时同步落最后一帧位置，不等 rAF，避免平移终点丢一帧。
+            flushPendingViewport();
+            endCanvasInteraction();
             document.body.style.cursor = "";
         };
         const onBlur = () => {
@@ -2649,6 +2681,11 @@ function InfiniteCanvasPage() {
         window.addEventListener("pointercancel", endPan, true);
         window.addEventListener("blur", onBlur);
         return () => {
+            if (panFrame !== null) cancelAnimationFrame(panFrame);
+            if (spacePanRef.current.panning) {
+                spacePanRef.current.panning = null;
+                endCanvasInteraction();
+            }
             window.removeEventListener("keydown", onKeyDown);
             window.removeEventListener("keyup", onKeyUp);
             window.removeEventListener("pointerdown", onPointerDown, true);
@@ -2691,18 +2728,47 @@ function InfiniteCanvasPage() {
         [screenToCanvas, setConnecting, setReconnect],
     );
 
-    const handleNodeResize = useCallback((nodeId: string, width: number, height: number, position?: Position) => {
-        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, width, height, position: position || node.position } : node)));
+    // resize 的 rAF 合并：mousemove 只记最新尺寸，帧内多次移动只 setNodes 一次；
+    // 松手（handleNodeResizeEnd）同步落最后一帧再重算分组框，终点尺寸不丢。
+    const pendingResizeRef = useRef(new Map<string, { width: number; height: number; position?: Position }>());
+    const resizeFrameRef = useRef<number | null>(null);
+    const flushPendingResize = useCallback(() => {
+        if (resizeFrameRef.current !== null) {
+            cancelAnimationFrame(resizeFrameRef.current);
+            resizeFrameRef.current = null;
+        }
+        if (!pendingResizeRef.current.size) return;
+        const pending = new Map(pendingResizeRef.current);
+        pendingResizeRef.current.clear();
+        setNodes((prev) =>
+            prev.map((node) => {
+                const next = pending.get(node.id);
+                return next ? { ...node, width: next.width, height: next.height, position: next.position || node.position } : node;
+            }),
+        );
     }, []);
+    const handleNodeResize = useCallback(
+        (nodeId: string, width: number, height: number, position?: Position) => {
+            pendingResizeRef.current.set(nodeId, { width, height, position });
+            if (resizeFrameRef.current === null) {
+                resizeFrameRef.current = requestAnimationFrame(() => {
+                    resizeFrameRef.current = null;
+                    flushPendingResize();
+                });
+            }
+        },
+        [flushPendingResize],
+    );
 
     const handleNodeResizeStart = useCallback(() => {
         setIsNodeResizing(true);
     }, []);
     const handleNodeResizeEnd = useCallback(() => {
+        flushPendingResize();
         setIsNodeResizing(false);
         // 成员缩放后分组框随成员重算（#17）。
         setNodes((prev) => fitGroupFrames(prev));
-    }, []);
+    }, [flushPendingResize]);
 
     const toggleNodeFreeResize = useCallback((nodeId: string) => {
         setNodes((prev) =>
@@ -4642,6 +4708,62 @@ function InfiniteCanvasPage() {
         setContextMenu({ type: "node", x: event.clientX, y: event.clientY, nodeId });
     }, []);
 
+    // 壳层/画布层稳定回调：内联箭头会打穿 CanvasNode/ConnectionPath 的 memo，
+    // 并让 xhcy-canvas 的 window 监听 effect 每帧解绑重绑（onViewportChange/onCanvasDeselect）。
+    const handleAudioToolResult = useCallback((node: CanvasNodeData, results: CanvasAudioToolResult[]) => void landAudioToolResults(node, results), [landAudioToolResults]);
+    const handleCanvasViewportChange = useCallback((next: ViewportTransform) => {
+        setViewport(next);
+        setContextMenu(null);
+        setBlankMenu(null);
+        setConnectionMenu(null);
+        setPortMenu(null);
+    }, []);
+    const handleCanvasMouseDownShell = useCallback(
+        (event: ReactPointerEvent<HTMLDivElement>) => {
+            chromeClosePanel();
+            if (!referencePickerNodeId) handleCanvasMouseDown(event);
+        },
+        [chromeClosePanel, handleCanvasMouseDown, referencePickerNodeId],
+    );
+    const handleCanvasDeselectShell = useCallback(() => {
+        chromeClosePanel();
+        deselectCanvas();
+    }, [chromeClosePanel, deselectCanvas]);
+    const handleCanvasDoubleClickShell = useCallback(
+        (event: ReactMouseEvent<HTMLDivElement>) => {
+            if (referencePickerNodeId) return;
+            setContextMenu(null);
+            setNodeCreatePosition(screenToCanvas(event.clientX, event.clientY));
+        },
+        [referencePickerNodeId, screenToCanvas],
+    );
+    const handleConnectionSelect = useCallback((connectionId: string) => {
+        setSelectedConnectionId(connectionId);
+        setSelectedNodeIds(new Set());
+        setContextMenu(null);
+    }, []);
+    const handleConnectionContextMenu = useCallback((event: ReactMouseEvent<SVGPathElement>, connectionId: string) => {
+        setSelectedConnectionId(connectionId);
+        setSelectedNodeIds(new Set());
+        setContextMenu(null);
+        setBlankMenu(null);
+        setPortMenu(null);
+        setConnectionMenu({ x: event.clientX, y: event.clientY, connectionId });
+    }, []);
+    const handleCancelTitleEditing = useCallback(() => setTitleEditing(false), []);
+    const handleGoHome = useCallback(() => navigate("/"), [navigate]);
+    const handleGoProjects = useCallback(() => navigate("/canvas"), [navigate]);
+    const handleUploadFromShell = useCallback(() => handleUploadRequest(), [handleUploadRequest]);
+    const handleOpenPlugins = useCallback(() => setPluginManagerOpen(true), []);
+    const handleOpenTasks = useCallback(() => chromeTogglePanel("tasks"), [chromeTogglePanel]);
+    const compactAgentStatus = useMemo(
+        () => ({ connected: localAgentConnected, enabled: localAgentEnabled, activity: localAgentActivity }),
+        [localAgentActivity, localAgentConnected, localAgentEnabled],
+    );
+    const minimapStyle = useMemo(() => ({ left: 68, bottom: chromeTimelineOpen ? 252 : undefined }), [chromeTimelineOpen]);
+    const zoomControlsStyle = useMemo(() => ({ left: 64, bottom: chromeTimelineOpen ? 252 : undefined }), [chromeTimelineOpen]);
+    const handleToggleMiniMap = useCallback(() => setMiniMapManualOpen(!isMiniMapOpen), [isMiniMapOpen]);
+
     const renderNodePanel = useCallback(
         (panelNode: CanvasNodeData) =>
             getNodeDefinition(panelNode.type)?.Panel ? (
@@ -4786,27 +4908,27 @@ function InfiniteCanvasPage() {
                     onTitleDraftChange={setTitleDraft}
                     onStartTitleEditing={startTitleEditing}
                     onFinishTitleEditing={finishTitleEditing}
-                    onCancelTitleEditing={() => setTitleEditing(false)}
+                    onCancelTitleEditing={handleCancelTitleEditing}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
-                    onHome={() => navigate("/")}
-                    onProjects={() => navigate("/canvas")}
+                    onHome={handleGoHome}
+                    onProjects={handleGoProjects}
                     onCreateProject={createAndOpenProject}
                     onDeleteProject={deleteCurrentProject}
                     onExportProject={exportCurrentProject}
-                    onImportImage={() => handleUploadRequest()}
-                    onOpenPlugins={() => setPluginManagerOpen(true)}
+                    onImportImage={handleUploadFromShell}
+                    onOpenPlugins={handleOpenPlugins}
                     onUndo={undoCanvas}
                     onRedo={redoCanvas}
                     agentOpen={agentPanelOpen}
-                    compactAgentStatus={{ connected: localAgentConnected, enabled: localAgentEnabled, activity: localAgentActivity }}
+                    compactAgentStatus={compactAgentStatus}
                     onToggleAgent={toggleAgentPanel}
                     taskBadge={taskBadge}
                     tasksActive={chromeActivePanel === "tasks"}
-                    onOpenTasks={() => chromeTogglePanel("tasks")}
+                    onOpenTasks={handleOpenTasks}
                 />
 
-                <CanvasLeftRail activePanel={chromeActivePanel} onTogglePanel={chromeTogglePanel} timelineOpen={chromeTimelineOpen} onToggleTimeline={chromeToggleTimeline} onAddNode={(type) => createNode(type)} onUpload={() => handleUploadRequest()} onAddFromHistory={(entry) => addNodeFromHistory(entry)} onAddTemplate={addEmptyCanvasTemplate} />
+                <CanvasLeftRail activePanel={chromeActivePanel} onTogglePanel={chromeTogglePanel} timelineOpen={chromeTimelineOpen} onToggleTimeline={chromeToggleTimeline} onAddNode={createNode} onUpload={handleUploadFromShell} onAddFromHistory={addNodeFromHistory} onAddTemplate={addEmptyCanvasTemplate} />
                 <CanvasAgentFab />
 
                 <InfiniteCanvas
@@ -4814,30 +4936,10 @@ function InfiniteCanvasPage() {
                     viewport={viewport}
                     tool={canvasTool}
                     backgroundMode={backgroundMode}
-                    onViewportChange={(next) => {
-                        setViewport(next);
-                        setContextMenu(null);
-                        setBlankMenu(null);
-                        setConnectionMenu(null);
-                        setPortMenu(null);
-                    }}
-                    onCanvasMouseDown={(event) => {
-                        chromeClosePanel();
-                        if (!referencePickerNodeId) handleCanvasMouseDown(event);
-                    }}
-                    onCanvasDeselect={
-                        referencePickerNodeId
-                            ? undefined
-                            : () => {
-                                  chromeClosePanel();
-                                  deselectCanvas();
-                              }
-                    }
-                    onCanvasDoubleClick={(event) => {
-                        if (referencePickerNodeId) return;
-                        setContextMenu(null);
-                        setNodeCreatePosition(screenToCanvas(event.clientX, event.clientY));
-                    }}
+                    onViewportChange={handleCanvasViewportChange}
+                    onCanvasMouseDown={handleCanvasMouseDownShell}
+                    onCanvasDeselect={referencePickerNodeId ? undefined : handleCanvasDeselectShell}
+                    onCanvasDoubleClick={handleCanvasDoubleClickShell}
                     onContextMenu={handleCanvasBlankContextMenu}
                     onDrop={handleDrop}
                 >
@@ -4853,19 +4955,8 @@ function InfiniteCanvasPage() {
                                 reconnecting={reconnectParams?.connectionId === connection.id}
                                 endpointRadius={8 / viewport.k}
                                 onReconnectStart={handleReconnectStart}
-                                onSelect={() => {
-                                    setSelectedConnectionId(connection.id);
-                                    setSelectedNodeIds(new Set());
-                                    setContextMenu(null);
-                                }}
-                                onContextMenu={(event) => {
-                                    setSelectedConnectionId(connection.id);
-                                    setSelectedNodeIds(new Set());
-                                    setContextMenu(null);
-                                    setBlankMenu(null);
-                                    setPortMenu(null);
-                                    setConnectionMenu({ x: event.clientX, y: event.clientY, connectionId: connection.id });
-                                }}
+                                onSelect={handleConnectionSelect}
+                                onContextMenu={handleConnectionContextMenu}
                             />
                         ))}
                         {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} invalid={Boolean(connectionInvalidTarget)} /> : null}
@@ -4948,7 +5039,7 @@ function InfiniteCanvasPage() {
                             onEmptyImageAction={handleEmptyImageAction}
                             onEmptyTextAction={handleEmptyTextAction}
                             onEmptyAudioAction={handleEmptyAudioAction}
-                            onAudioToolResult={(node, results) => void landAudioToolResults(node, results)}
+                            onAudioToolResult={handleAudioToolResult}
                             emptyTextMusicAvailable={false}
                         />
                     ))}
@@ -5149,9 +5240,9 @@ function InfiniteCanvasPage() {
                     style={{ bottom: chromeTimelineOpen ? 252 : undefined }}
                 />
 
-                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} style={{ left: 68, bottom: chromeTimelineOpen ? 252 : undefined }} /> : null}
+                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} style={minimapStyle} /> : null}
 
-                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setMiniMapManualOpen(!isMiniMapOpen)} style={{ left: 64, bottom: chromeTimelineOpen ? 252 : undefined }} />
+                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={handleToggleMiniMap} style={zoomControlsStyle} />
                 <GenerationTaskPanel open={chromeActivePanel === "tasks"} onClose={chromeClosePanel} onFocusNode={focusNode} />
                 <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} connections={connections} onConnectionsChange={setConnections} onFocusNode={focusNode} open={chromeActivePanel === "stage"} onClose={chromeClosePanel} />
                 <StoryboardBoard nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} open={chromeActivePanel === "board"} onClose={chromeClosePanel} connections={connections} onConnectionsChange={setConnections} onGenerateNode={handleGenerateNodeChecked} />

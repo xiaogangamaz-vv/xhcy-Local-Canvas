@@ -4,6 +4,21 @@ import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ViewportTransform } from "@/types/canvas";
 
+/**
+ * 手势进行中标记（引用计数）：平移/滚轮缩放/空格平移期间给 body 加 canvas-interacting，
+ * globals.css 据此给画布层 will-change 并临时禁用 backdrop-filter，手势结束恢复。
+ * 多个手势源（本组件平移/滚轮、页面空格平移）共用计数，避免一方结束误清另一方的标记。
+ */
+let canvasInteractionCount = 0;
+export function beginCanvasInteraction() {
+    canvasInteractionCount += 1;
+    document.body.classList.add("canvas-interacting");
+}
+export function endCanvasInteraction() {
+    canvasInteractionCount = Math.max(0, canvasInteractionCount - 1);
+    if (!canvasInteractionCount) document.body.classList.remove("canvas-interacting");
+}
+
 type InfiniteCanvasProps = {
     containerRef: React.RefObject<HTMLDivElement | null>;
     viewport: ViewportTransform;
@@ -30,19 +45,36 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         startedOnBackground: false,
     });
     const scaleRef = useRef(viewport.k);
+    const viewportRef = useRef(viewport);
     const frameRef = useRef<number | null>(null);
     const nextViewportRef = useRef<ViewportTransform | null>(null);
+    // 滚轮缩放 rAF 合并：帧内多次 wheel 累乘缩放因子、锚点取最后一次，帧末只 setViewport 一次。
+    const wheelFrameRef = useRef<number | null>(null);
+    const wheelPendingRef = useRef<{ factor: number; clientX: number; clientY: number } | null>(null);
+    const wheelActiveRef = useRef(false);
+    const wheelIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [isSpacePressed, setIsSpacePressed] = useState(false);
     const [isControlPressed, setIsControlPressed] = useState(false);
     const [isPanning, setIsPanning] = useState(false);
 
     useEffect(() => {
         scaleRef.current = viewport.k;
-    }, [viewport.k]);
+        viewportRef.current = viewport;
+    }, [viewport]);
 
     useEffect(
         () => () => {
             if (frameRef.current) cancelAnimationFrame(frameRef.current);
+            if (wheelFrameRef.current) cancelAnimationFrame(wheelFrameRef.current);
+            if (wheelIdleTimerRef.current) clearTimeout(wheelIdleTimerRef.current);
+            if (wheelActiveRef.current) {
+                wheelActiveRef.current = false;
+                endCanvasInteraction();
+            }
+            if (panState.current.isPanning) {
+                panState.current.isPanning = false;
+                endCanvasInteraction();
+            }
         },
         [],
     );
@@ -69,7 +101,10 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         const handleBlur = () => {
             setIsSpacePressed(false);
             setIsControlPressed(false);
-            panState.current.isPanning = false;
+            if (panState.current.isPanning) {
+                panState.current.isPanning = false;
+                endCanvasInteraction();
+            }
             setIsPanning(false);
             document.body.style.cursor = "";
         };
@@ -88,21 +123,43 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest("[data-canvas-no-zoom],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
 
-        const delta = -event.deltaY;
-        const factor = Math.pow(1.1, delta / 100);
-        const newScale = Math.min(Math.max(viewport.k * factor, 0.05), 5);
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (!rect) return;
-
-        const mouseX = event.clientX - rect.left;
-        const mouseY = event.clientY - rect.top;
-        const worldX = (mouseX - viewport.x) / viewport.k;
-        const worldY = (mouseY - viewport.y) / viewport.k;
-
-        onViewportChange({
-            x: mouseX - worldX * newScale,
-            y: mouseY - worldY * newScale,
-            k: newScale,
+        const factor = Math.pow(1.1, -event.deltaY / 100);
+        const pending = wheelPendingRef.current;
+        wheelPendingRef.current = { factor: (pending?.factor ?? 1) * factor, clientX: event.clientX, clientY: event.clientY };
+        if (!wheelActiveRef.current) {
+            wheelActiveRef.current = true;
+            beginCanvasInteraction();
+        }
+        if (wheelIdleTimerRef.current) clearTimeout(wheelIdleTimerRef.current);
+        wheelIdleTimerRef.current = setTimeout(() => {
+            wheelIdleTimerRef.current = null;
+            if (wheelActiveRef.current) {
+                wheelActiveRef.current = false;
+                endCanvasInteraction();
+            }
+        }, 160);
+        if (wheelFrameRef.current) return;
+        wheelFrameRef.current = requestAnimationFrame(() => {
+            wheelFrameRef.current = null;
+            const next = wheelPendingRef.current;
+            wheelPendingRef.current = null;
+            if (!next) return;
+            const rect = containerRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            const current = viewportRef.current;
+            const newScale = Math.min(Math.max(current.k * next.factor, 0.05), 5);
+            const mouseX = next.clientX - rect.left;
+            const mouseY = next.clientY - rect.top;
+            const worldX = (mouseX - current.x) / current.k;
+            const worldY = (mouseY - current.y) / current.k;
+            const nextViewport = {
+                x: mouseX - worldX * newScale,
+                y: mouseY - worldY * newScale,
+                k: newScale,
+            };
+            // 同步回写 ref：下一帧滚轮若在 React 提交/effect 前到达，不读旧 viewport 丢缩放步。
+            viewportRef.current = nextViewport;
+            onViewportChange(nextViewport);
         });
     };
 
@@ -128,6 +185,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
                 startedOnBackground: isBackgroundClick,
             };
             setIsPanning(true);
+            beginCanvasInteraction();
             document.body.style.cursor = "grabbing";
             return;
         }
@@ -174,6 +232,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
                 onCanvasDeselect?.();
             }
             panState.current.isPanning = false;
+            endCanvasInteraction();
             setIsPanning(false);
             document.body.style.cursor = "";
         };
@@ -222,6 +281,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         >
             <CanvasGrid viewport={viewport} mode={backgroundMode} />
             <div
+                data-canvas-transform-layer
                 className="absolute origin-top-left"
                 style={{
                     transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`,
@@ -238,19 +298,27 @@ function CanvasGrid({ viewport, mode }: { viewport: ViewportTransform; mode: Can
     if (mode === "blank") return null;
 
     const gridSize = 48 * viewport.k;
-    const x = viewport.x % gridSize;
-    const y = viewport.y % gridSize;
+    // 平移只走 transform：超大平铺层背景只画一次，translate 取模对齐网格相位
+    // （层原点在 -gridSize，translate ∈ [0, gridSize)，图案集合与原 backgroundPosition 口径一致）。
+    // 缩放时 gridSize 变化仍需重绘背景（图案尺度变了），平移帧不再全屏重绘。
+    const x = ((viewport.x % gridSize) + gridSize) % gridSize;
+    const y = ((viewport.y % gridSize) + gridSize) % gridSize;
     const dotSize = viewport.k < 0.12 ? 0.8 : 1.15;
     const backgroundImage =
         mode === "dots" ? `radial-gradient(circle, ${theme.canvas.dot} ${dotSize}px, transparent ${dotSize + 0.2}px)` : `linear-gradient(${theme.canvas.line} 1px, transparent 1px), linear-gradient(90deg, ${theme.canvas.line} 1px, transparent 1px)`;
 
     return (
         <div
-            className="pointer-events-none absolute inset-0 opacity-40"
+            data-canvas-grid
+            className="pointer-events-none absolute opacity-40"
             style={{
+                left: -gridSize,
+                top: -gridSize,
+                width: `calc(100% + ${gridSize * 2}px)`,
+                height: `calc(100% + ${gridSize * 2}px)`,
                 backgroundImage,
                 backgroundSize: `${gridSize}px ${gridSize}px`,
-                backgroundPosition: `${x}px ${y}px`,
+                transform: `translate(${x}px, ${y}px)`,
             }}
         />
     );

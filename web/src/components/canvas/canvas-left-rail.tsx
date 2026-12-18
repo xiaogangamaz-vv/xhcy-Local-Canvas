@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Tooltip } from "antd";
 import { Box, Clapperboard, FileText, Globe, Group, History as HistoryIcon, Image as ImageIcon, LayoutGrid, ListVideo, Music2, Palette, Pin, Plus, Scissors, Search, Settings2, Type, Upload, User, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -23,7 +23,7 @@ const PANEL_BUTTONS: Array<{ id: CanvasChromePanelId; labelKey: string; icon: Re
     { id: "history", labelKey: "history.title", icon: <HistoryIcon className="size-[18px]" /> },
 ];
 
-export function CanvasLeftRail({
+export const CanvasLeftRail = memo(function CanvasLeftRail({
     activePanel,
     onTogglePanel,
     timelineOpen,
@@ -242,7 +242,7 @@ export function CanvasLeftRail({
             </div>
         </div>
     );
-}
+});
 
 function RailButton({ label, active, onClick, children }: { label: string; active?: boolean; onClick: () => void; children: ReactNode }) {
     const colorTheme = useThemeStore((state) => state.theme);

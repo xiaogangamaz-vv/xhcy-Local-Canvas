@@ -23,6 +23,17 @@ const objectUrls = new Map<string, string>();
 const previewUrls = new Map<string, string>();
 const previewListeners = new Set<() => void>();
 let previewRevision = 0;
+// 按 storageKey 分片的订阅：节点面只订阅自己那张图/封面的 key，任一预览就绪不再广播全部节点。
+// 全局订阅保留给侧栏/素材库等一次展示多张图的列表面。
+const previewKeyListeners = new Map<string, Set<() => void>>();
+const previewKeyRevisions = new Map<string, number>();
+
+function notifyPreviewChanged(storageKey: string) {
+    previewRevision += 1;
+    previewKeyRevisions.set(storageKey, (previewKeyRevisions.get(storageKey) || 0) + 1);
+    previewListeners.forEach((listener) => listener());
+    previewKeyListeners.get(storageKey)?.forEach((listener) => listener());
+}
 let previewQueue: Promise<unknown> = Promise.resolve();
 const IMAGE_PREVIEW_VERSION = 1;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -173,6 +184,25 @@ export function getImagePreviewRevision() {
     return previewRevision;
 }
 
+/** 按 key 订阅预览/封面就绪（图片 storageKey 或视频封面 key）；无 key 时订阅为空操作。 */
+export function subscribeImagePreviewKey(storageKey: string | undefined, listener: () => void) {
+    if (!storageKey) return () => undefined;
+    let listeners = previewKeyListeners.get(storageKey);
+    if (!listeners) {
+        listeners = new Set();
+        previewKeyListeners.set(storageKey, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+        if (!listeners.size) previewKeyListeners.delete(storageKey);
+    };
+}
+
+export function getImagePreviewKeyRevision(storageKey: string | undefined) {
+    return storageKey ? previewKeyRevisions.get(storageKey) || 0 : 0;
+}
+
 export async function ensureImagePreview(storageKey?: string) {
     if (!storageKey) return undefined;
     const cached = previewUrls.get(storageKey);
@@ -202,8 +232,7 @@ async function storeImagePreview(storageKey: string, original: Blob) {
 function cacheImagePreview(storageKey: string, preview: Blob) {
     const url = URL.createObjectURL(preview);
     previewUrls.set(storageKey, url);
-    previewRevision += 1;
-    previewListeners.forEach((listener) => listener());
+    notifyPreviewChanged(storageKey);
     return url;
 }
 
@@ -245,8 +274,7 @@ export function ensureVideoPoster(key?: string, sourceUrl?: string, cleanup?: ()
         })
         .catch(() => {
             posterFailures.add(key);
-            previewRevision += 1;
-            previewListeners.forEach((listener) => listener());
+            notifyPreviewChanged(key);
             return undefined;
         })
         .finally(() => cleanup?.());
@@ -255,8 +283,7 @@ export function ensureVideoPoster(key?: string, sourceUrl?: string, cleanup?: ()
 function cacheVideoPoster(key: string, poster: Blob) {
     const url = URL.createObjectURL(poster);
     posterUrls.set(key, url);
-    previewRevision += 1;
-    previewListeners.forEach((listener) => listener());
+    notifyPreviewChanged(key);
     return url;
 }
 

@@ -717,3 +717,18 @@ body {
     border-radius: 0.6rem;
     font-size: 0.75rem;
 }
+
+/* 画布手势（平移/滚轮缩放/空格平移）期间的合成降级：body.canvas-interacting 由
+   xhcy-canvas 的 begin/endCanvasInteraction 引用计数维护，手势结束即恢复。
+   will-change 只在手势期间挂，避免常驻显存；backdrop-filter 临时禁用，
+   避免平移每帧因模糊层参与重绘（节点按钮/信息条的 backdrop-blur）。 */
+body.canvas-interacting [data-canvas-transform-layer],
+body.canvas-interacting [data-canvas-grid] {
+    will-change: transform;
+}
+
+body.canvas-interacting [data-canvas-container],
+body.canvas-interacting [data-canvas-container] * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}

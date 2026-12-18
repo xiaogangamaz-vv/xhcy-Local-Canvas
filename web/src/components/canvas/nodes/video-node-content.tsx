@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Clapperboard, Image as ImageIcon, Images, Play, RefreshCw, Upload, Video, VideoOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -8,7 +8,7 @@ import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { clampRestorePosition, clampVolume, shouldApplyRestoreSeek, shouldSavePlaybackPosition, videoPlaybackFingerprint, type VideoPlaybackEntry } from "@/lib/canvas/video-playback";
 import { requestVideoPoster, videoPosterKey } from "@/lib/canvas/video-poster";
 import { getMediaBlob, uploadMediaFile } from "@/services/file-storage";
-import { getImagePreviewRevision, isVideoPosterFailed, subscribeImagePreviews, uploadImage, videoPosterUrlFor } from "@/services/image-storage";
+import { getImagePreviewKeyRevision, isVideoPosterFailed, subscribeImagePreviewKey, uploadImage, videoPosterUrlFor } from "@/services/image-storage";
 import { CanvasNodeType } from "@/types/canvas";
 import { loadVideoPlayback, saveVideoPlayback } from "@/services/video-playback-storage";
 import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
@@ -32,7 +32,11 @@ export function VideoNodeContent(props: CanvasNodeContentProps) {
 
 function VideoNodeFace({ node, theme, onRetry, pluginContext }: CanvasNodeContentProps) {
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    // 只订阅本节点封面 key：其他图片/封面就绪不再广播重渲染本节点（posterKey 在下方按 metadata 派生）。
+    const posterKeyForSubscription = videoPosterKey(node.metadata);
+    const subscribePoster = useCallback((listener: () => void) => subscribeImagePreviewKey(posterKeyForSubscription, listener), [posterKeyForSubscription]);
+    const getPosterRevision = useCallback(() => getImagePreviewKeyRevision(posterKeyForSubscription), [posterKeyForSubscription]);
+    useSyncExternalStore(subscribePoster, getPosterRevision);
     const hoverPlayEnabled = useCanvasPreferencesStore((state) => state.videoHoverPlay);
     const [playing, setPlaying] = useState(false);
     // 悬停预览态（偏好开启时）：海报态悬停挂静音播放器预览，移开暂停并回到海报；
