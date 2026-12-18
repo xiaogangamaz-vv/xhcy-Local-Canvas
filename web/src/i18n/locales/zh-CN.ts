@@ -589,10 +589,11 @@ export default {
                 storyboardGrid25: { name: "25 宫格分镜", description: "5×5 连贯分镜，动作小步推进。", boundary: "25 格连贯性最难，模型可能跳格或重复；当草稿分镜用，逐格核对。" },
                 lightingCorrection: { name: "光影校正", description: "修正曝光、色偏与死黑阴影，不改内容。", boundary: "提示词级校正，不是参数化调色；过曝丢掉的细节只能靠模型推断。" },
                 beforeAfter: { name: "推演前后", description: "左右分屏：原状态与推演后状态同机位对比。", boundary: "左右对齐与推演合理性以模型为准。" },
+                mockup: { name: "Mockup 样机", description: "把设计图贴合到包装盒、服装、手机壳、海报等载体表面出样机图。", boundary: "提示词级贴图合成，无真分割与透视贴图引擎；图案文字保持以模型为准，逐字核对。" },
             },
-            field: { focus: "精修重点", extra: "补充要求", emotion: "目标情绪", intensity: "强度", direction: "光源方向", colorTemperature: "色温", missingArea: "要补齐的区域", style: "补齐风格", originalText: "原文", newText: "新文字", target: "目标元素", action: "处理方式", instruction: "具体要求", subject: "主体说明", story: "剧情说明" },
+            field: { focus: "精修重点", extra: "补充要求", emotion: "目标情绪", intensity: "强度", direction: "光源方向", colorTemperature: "色温", missingArea: "要补齐的区域", style: "补齐风格", originalText: "原文", newText: "新文字", target: "目标元素", action: "处理方式", instruction: "具体要求", subject: "主体说明", story: "剧情说明", carrier: "载体" },
             placeholder: { extra: "可选，如：保留雀斑", emotion: "如：温暖治愈 / 冷峻高级", missingArea: "如：右下角被裁掉的手提包", style: "可选，如：与原图一致的电商白底风", originalText: "图里现在的文字", newText: "要换成的新文字", target: "如：左上角的红色标签", instruction: "如：改成蓝色 / 移到画面右侧", subject: "可选，如：图中的保温杯 / 穿红裙的女孩", story: "可选，一句话讲清四格/25 格的剧情" },
-            option: { overall: "整体精修", skin: "皮肤质感", features: "五官立体感", hair: "发型发质", subtle: "轻微", moderate: "适中", strong: "强烈", soft: "柔和", dramatic: "戏剧强对比", left: "左侧光", right: "右侧光", top: "顶光", front: "正面光", back: "逆光", warm: "暖色温", neutral: "中性色温", cool: "冷色温", modify: "修改", move: "移动", remove: "移除" },
+            option: { overall: "整体精修", skin: "皮肤质感", features: "五官立体感", hair: "发型发质", subtle: "轻微", moderate: "适中", strong: "强烈", soft: "柔和", dramatic: "戏剧强对比", left: "左侧光", right: "右侧光", top: "顶光", front: "正面光", back: "逆光", warm: "暖色温", neutral: "中性色温", cool: "冷色温", modify: "修改", move: "移动", remove: "移除", packaging: "包装盒", apparel: "服装印花", phoneCase: "手机壳", posterWall: "海报墙", custom: "自定义载体" },
         
             elementChainHint: "确认后先尝试图层分离候选链（额外一次计费调用）定位目标图层；失败或未命中将回退提示词预设，并明示非真分割。",
         },
