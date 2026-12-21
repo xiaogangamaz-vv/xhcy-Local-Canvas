@@ -426,7 +426,7 @@ function EmptyVideoContent({ node, theme, pluginContext }: Pick<CanvasNodeConten
 
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-3" style={{ color: theme.node.placeholder }}>
-            <Video className="size-7 opacity-35" />
+            <Video className="size-14 opacity-25" strokeWidth={1.25} />
             <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
             {actions.length ? (
                 <div className="flex flex-wrap items-center justify-center gap-1">

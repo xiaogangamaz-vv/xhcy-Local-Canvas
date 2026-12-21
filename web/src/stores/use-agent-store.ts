@@ -110,6 +110,12 @@ type AgentStore = {
     panelOpen: boolean;
     panelMounted: boolean;
     panelClosing: boolean;
+    /**
+     * 面板形态（UI 换新泳道 C）：false = 右上角胶囊唤起的浮层（默认，覆盖画布）；
+     * true = 钉住停靠右侧（占布局宽、挤压画布，即换新前的侧栏形态）。
+     * 钉住偏好持久化到 localStorage canvas-agent-panel-pinned。
+     */
+    panelPinned: boolean;
     canvasContext: AgentCanvasContext | null;
     url: string;
     token: string;
@@ -157,13 +163,16 @@ type AgentStore = {
     messageQueue: AgentMessageQueue;
     /** 本回合被 Agent 改过的节点 id（面板按 applyOps 回执写入，画布页渲染短时高亮、6 秒后清空）。 */
     agentTouchedNodeIds: string[];
-    setAgentState: (patch: Partial<Omit<AgentStore, "setAgentState" | "connectAgent" | "disconnectAgent" | "addMessage" | "addEventLog" | "clearEventLogs" | "openPanel" | "closePanel" | "togglePanel" | "setCanvasContext">>) => void;
+    setAgentState: (patch: Partial<Omit<AgentStore, "setAgentState" | "connectAgent" | "disconnectAgent" | "addMessage" | "addEventLog" | "clearEventLogs" | "openPanel" | "closePanel" | "togglePanel" | "setPanelPinned" | "togglePanelPinned" | "setCanvasContext">>) => void;
     openPanel: () => void;
     closePanel: () => void;
     togglePanel: () => void;
+    /** 钉住/取消钉住：只切形态不开关面板，浮层↔停靠之间内容与连接不重建。 */
+    setPanelPinned: (pinned: boolean) => void;
+    togglePanelPinned: () => void;
     setCanvasContext: (context: AgentCanvasContext | null) => void;
     connectAgent: (options?: { silent?: boolean }) => void;
-    disconnectAgent: (patch?: Partial<Omit<AgentStore, "setAgentState" | "connectAgent" | "disconnectAgent" | "addMessage" | "addEventLog" | "clearEventLogs" | "openPanel" | "closePanel" | "togglePanel" | "setCanvasContext">>) => void;
+    disconnectAgent: (patch?: Partial<Omit<AgentStore, "setAgentState" | "connectAgent" | "disconnectAgent" | "addMessage" | "addEventLog" | "clearEventLogs" | "openPanel" | "closePanel" | "togglePanel" | "setPanelPinned" | "togglePanelPinned" | "setCanvasContext">>) => void;
     addMessage: (item: AgentChatItem) => void;
     addEventLog: (item: AgentEventLog) => void;
     clearEventLogs: () => void;
@@ -176,6 +185,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     panelOpen: false,
     panelMounted: true,
     panelClosing: false,
+    panelPinned: typeof window === "undefined" ? false : localStorage.getItem("canvas-agent-panel-pinned") === "1",
     canvasContext: null,
     url: typeof window === "undefined" ? "http://127.0.0.1:17371" : localStorage.getItem("canvas-agent-url") || "http://127.0.0.1:17371",
     token: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-token") || "",
@@ -221,9 +231,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     setAgentState: (patch) => {
         // 页签选择持久化：下次打开面板回到上次停留页，不再每次落连接设置页。
         if (patch.activeTab && typeof window !== "undefined") localStorage.setItem("canvas-agent-active-tab", patch.activeTab);
+        if (patch.panelPinned !== undefined && typeof window !== "undefined") localStorage.setItem("canvas-agent-panel-pinned", patch.panelPinned ? "1" : "0");
         set(patch);
     },
-    openPanel: () => set({ panelOpen: true, panelMounted: true, panelClosing: false }),
+    // 打开即对话界面（UI 换新定版）：胶囊/顶栏唤起一律落对话页；连接设置仍是顶栏插头次级入口。
+    // 首次打开默认对话页的既有修复（initialAgentPanelTab）不回退，此处是「每次唤起」的落点。
+    openPanel: () => {
+        if (typeof window !== "undefined") localStorage.setItem("canvas-agent-active-tab", "chat");
+        set({ panelOpen: true, panelMounted: true, panelClosing: false, activeTab: "chat" });
+    },
     closePanel: () => {
         if (!get().panelMounted || get().panelClosing) return;
         set({ panelOpen: false, panelClosing: true });
@@ -232,6 +248,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         }, CANVAS_AGENT_PANEL_MOTION_MS);
     },
     togglePanel: () => (get().panelOpen ? get().closePanel() : get().openPanel()),
+    setPanelPinned: (pinned) => {
+        if (typeof window !== "undefined") localStorage.setItem("canvas-agent-panel-pinned", pinned ? "1" : "0");
+        set({ panelPinned: pinned });
+    },
+    togglePanelPinned: () => get().setPanelPinned(!get().panelPinned),
     setCanvasContext: (canvasContext) => set({ canvasContext }),
     connectAgent: (options) => {
         const silent = options?.silent ?? false;

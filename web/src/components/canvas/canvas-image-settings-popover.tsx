@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Settings2 } from "lucide-react";
 import { Button, Segmented } from "antd";
@@ -19,9 +19,13 @@ type CanvasImageSettingsPopoverProps = {
     getPopupContainer?: (triggerNode: HTMLElement) => HTMLElement;
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
     autoAdjustOverflow?: boolean;
+    /** UI 换新（泳道 B，图2/图3）：胶囊入口文案（如「模型 · 16:9 · 1K」），传入时按钮改胶囊形态。 */
+    capsuleLabel?: string;
+    /** 弹层顶部附加区（图3「模型与分辨率」行由面板注入 ModelPicker），缺省不渲染、原行为不变。 */
+    header?: ReactNode;
 };
 
-export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChange, buttonClassName, placement = "topLeft" }: CanvasImageSettingsPopoverProps) {
+export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChange, buttonClassName, placement = "topLeft", capsuleLabel, header }: CanvasImageSettingsPopoverProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
@@ -59,16 +63,31 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
         };
     }, [onOpenChange, open]);
 
-    const panel = open && buttonRect ? <ImageSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} /> : null;
+    const panel = open && buttonRect ? <ImageSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} header={header} /> : null;
 
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
-                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[180px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => updateOpen(!open)}>
-                    <span className="truncate">
-                        {imageQualityLabel(quality)} · {imageSizeLabel(activeSize)} · {t("canvas.controls.images", { count })}
-                    </span>
-                </Button>
+                {capsuleLabel ? (
+                    <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-expanded={open}
+                        className="flex h-10 min-w-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium transition hover:opacity-85"
+                        style={{ background: theme.toolbar.activeBg, color: theme.node.text }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={() => updateOpen(!open)}
+                    >
+                        <Settings2 className="size-3.5 shrink-0 opacity-70" />
+                        <span className="truncate">{capsuleLabel}</span>
+                    </button>
+                ) : (
+                    <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[180px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => updateOpen(!open)}>
+                        <span className="truncate">
+                            {imageQualityLabel(quality)} · {imageSizeLabel(activeSize)} · {t("canvas.controls.images", { count })}
+                        </span>
+                    </Button>
+                )}
             </span>
             {panel}
         </>
@@ -82,6 +101,7 @@ function ImageSettingsPortal({
     theme,
     config,
     onConfigChange,
+    header,
 }: {
     buttonRect: DOMRect;
     panelRef: RefObject<HTMLDivElement | null>;
@@ -89,8 +109,10 @@ function ImageSettingsPortal({
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
+    header?: ReactNode;
 }) {
-    const width = 356;
+    // 图3 形态：带模型行的弹层更宽（模型/分辨率双列的呼吸感）；无 header 维持原宽。
+    const width = header ? 420 : 356;
     const gap = 8;
     const margin = 12;
     const alignRight = placement?.endsWith("Right");
@@ -120,6 +142,7 @@ function ImageSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
+            {header ? <div className="mb-4">{header}</div> : null}
             <ImageSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" hideBackgroundSwitch />
             <BackgroundModeRow theme={theme} config={config} onConfigChange={onConfigChange} />
         </div>,

@@ -98,14 +98,14 @@ export const CanvasLeftRail = memo(function CanvasLeftRail({
     };
 
     return (
-        <div className="absolute bottom-0 left-0 top-0 z-40 flex w-[52px] flex-col items-center gap-1 border-r py-2" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
+        <div className="absolute bottom-3 left-1.5 top-[52px] z-40 flex w-12 flex-col items-center gap-1 rounded-2xl border py-2 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }}>
             <div ref={addRef} className="relative">
                 <button
                     type="button"
                     aria-label={t("canvas.sidePanel.add")}
                     aria-expanded={addOpen}
                     className="grid size-[38px] place-items-center rounded-[10px] transition hover:opacity-85"
-                    style={{ background: theme.node.text, color: theme.node.panel }}
+                    style={{ background: theme.primary.bg, color: theme.primary.text }}
                     onClick={() => setAddOpen((value) => !value)}
                 >
                     <Plus className="size-5" />
@@ -258,6 +258,7 @@ function RailButton({ label, active, onClick, children }: { label: string; activ
                 style={{
                     background: active ? theme.toolbar.activeBg : hovered ? theme.toolbar.itemHover : "transparent",
                     color: active ? theme.toolbar.activeText : theme.toolbar.item,
+                    boxShadow: active ? `inset 0 0 0 1px ${theme.node.activeStroke}` : undefined,
                 }}
                 onMouseEnter={() => setHovered(true)}
                 onMouseLeave={() => setHovered(false)}

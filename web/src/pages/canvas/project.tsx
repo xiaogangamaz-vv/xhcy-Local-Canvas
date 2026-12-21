@@ -105,6 +105,7 @@ import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
 import { applyNodeConfigPatch, audioMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, classifyConnectionTargets, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, fitViewportToNodes, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, resolveConnectionPair, snapNodesIntoGroup, stableFocusViewportForNode, validateConnection, viewportForContainerOriginChange, type ConnectionDragTargetState, type ConnectionRejectDetail, type ConnectionRejectReason, type ConnectionValidation } from "@/lib/canvas/canvas-node-geometry";
 import { applyDragOffset, shouldAutoShowMinimap } from "@/lib/canvas/canvas-drag-preview";
+import { applyTextAutoSizes, manualTextNodeResize } from "@/lib/canvas/text-node-size";
 import { resolveCanvasLodTier, type CanvasLodTier } from "@/lib/canvas/canvas-lod";
 import { buildNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
 import { currentInputFingerprints, generationModeForResultNode, isInputStale, resolveInputOwner } from "@/lib/canvas/input-fingerprint";
@@ -139,7 +140,9 @@ import { useCustomActionStore, useCustomActions, type CustomAction } from "@/lib
 import { CanvasRefreshShell } from "@/components/canvas/canvas-refresh-shell";
 import { CanvasTopBar } from "@/components/canvas/canvas-top-bar";
 import { CanvasLeftRail } from "@/components/canvas/canvas-left-rail";
-import { CanvasAgentFab } from "@/components/canvas/canvas-agent-fab";
+import { CanvasAgentCapsule } from "@/components/canvas/canvas-agent-fab";
+import { CanvasInspirationPanel } from "@/components/canvas/canvas-inspiration-panel";
+import { planInspirationApply, type InspirationApplyRequest } from "@/lib/canvas/inspiration";
 import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
 import { CANVAS_SIDE_PANEL_MOTION_MS } from "@/stores/use-canvas-side-panel-store";
 import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
@@ -271,6 +274,8 @@ function InfiniteCanvasPage() {
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const uploadTargetRef = useRef<{ nodeId?: string; position?: Position } | null>(null);
+    // 空图片节点「素材库」入口（UI 换新泳道 B）：选中的图片填入该节点而非新建；关弹窗即清。
+    const assetTargetRef = useRef<string | null>(null);
     const clipboardRef = useRef<CanvasClipboard | null>(null);
     const historyRef = useRef<{ past: CanvasHistoryEntry[]; future: CanvasHistoryEntry[] }>({ past: [], future: [] });
     const lastHistoryRef = useRef<CanvasHistoryEntry | null>(null);
@@ -623,6 +628,19 @@ function InfiniteCanvasPage() {
     useLayoutEffect(() => {
         selectionBoxRef.current = selectionBox;
     }, [selectionBox]);
+
+    // 文本节点自适应尺寸的统一收敛口（泳道 D）：尺寸由标题+正文派生，凡是改了节点数据
+    // 的路径（双击编辑、Agent 改文本、导入、版本翻页、字号、撤销重做、项目载入）都在
+    // 绘制前对齐一次，连线端点/连接点/下方编辑面板都读同一份 node.width/height 随之同步。
+    // 只测身份变化过的节点、无变化不 setNodes，不触发整画布重渲染；手动尺寸
+    // （metadata.textAutoSize=false）不接管。分组内成员变尺寸时分组框同批重算。
+    const textAutoSizePrevRef = useRef<CanvasNodeData[]>([]);
+    useLayoutEffect(() => {
+        const previous = textAutoSizePrevRef.current;
+        textAutoSizePrevRef.current = nodes;
+        const fitted = applyTextAutoSizes(nodes, previous);
+        if (fitted !== nodes) setNodes(fitGroupFrames(fitted));
+    }, [nodes]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -2730,7 +2748,10 @@ function InfiniteCanvasPage() {
         setNodes((prev) =>
             prev.map((node) => {
                 const next = pending.get(node.id);
-                return next ? { ...node, width: next.width, height: next.height, position: next.position || node.position } : node;
+                if (!next) return node;
+                // 文本节点手动拖拽 = 用户尺寸：关自适应，之后编辑/外部更新都不再改尺寸，
+                // 直到悬停工具栏「恢复自适应」（restoreTextAutoSize）。
+                return node.type === CanvasNodeType.Text ? manualTextNodeResize(node, next.width, next.height, next.position) : { ...node, width: next.width, height: next.height, position: next.position || node.position };
             }),
         );
     }, []);
@@ -2768,6 +2789,11 @@ function InfiniteCanvasPage() {
                 return { ...node, height, position: { x: node.position.x, y: node.position.y + node.height / 2 - height / 2 }, metadata: { ...node.metadata, freeResize } };
             }),
         );
+    }, []);
+
+    // 恢复文本自适应：只写回开关，尺寸由 textAutoSize 收敛 effect 按当前内容同帧对齐。
+    const restoreTextAutoSize = useCallback((nodeId: string) => {
+        setNodes((prev) => prev.map((node) => (node.id === nodeId && node.type === CanvasNodeType.Text ? { ...node, metadata: { ...node.metadata, textAutoSize: true } } : node)));
     }, []);
 
     const handleNodeContentChange = useCallback((nodeId: string, content: string) => {
@@ -3275,6 +3301,36 @@ function InfiniteCanvasPage() {
             setSelectedConnectionId(null);
         },
         [getCanvasCenter, t],
+    );
+
+    // 灵感面板落点（UI 换新泳道 C）：纯逻辑 planInspirationApply 决定填入/新建+避让+连线，
+    // 这里只把结果写回 state 并显形提示（成功/未连线原因/失败原因都不静默）。
+    const applyInspiration = useCallback(
+        (request: InspirationApplyRequest) => {
+            const selectedIds = selectedNodeIdsRef.current;
+            const result = planInspirationApply({
+                nodes: nodesRef.current,
+                connections: connectionsRef.current,
+                selectedNodeId: selectedIds.size === 1 ? Array.from(selectedIds)[0] : null,
+                center: getCanvasCenter(),
+                request,
+                createId: () => nanoid(),
+            });
+            if (!result.ok) {
+                message.warning(result.message);
+                return result;
+            }
+            setNodes(result.nodes);
+            setConnections(result.connections);
+            if (result.selectedNodeIds.length) {
+                setSelectedNodeIds(new Set(result.selectedNodeIds));
+                setSelectedConnectionId(null);
+            }
+            if (result.createdNodeId && !result.connected && selectedIds.size === 1) message.warning(result.message);
+            else message.success(result.message);
+            return result;
+        },
+        [getCanvasCenter, message],
     );
 
     // 音频工具产物落地（第二批泳道D）：WAV 落存储后旁建音频节点，切分多条纵向排开，源→结果连线。
@@ -4495,6 +4551,11 @@ function InfiniteCanvasPage() {
                 handleUploadRequest(node.id);
                 return;
             }
+            if (action === "assets") {
+                assetTargetRef.current = node.id;
+                setAssetPickerOpen(true);
+                return;
+            }
             if (action === "upscale") setEmptyActionPicker({ nodeId: node.id, action: "upscale" });
             startNodeReferenceSelection(node.id);
         },
@@ -4614,6 +4675,29 @@ function InfiniteCanvasPage() {
 
     const handleAssetInsert = useCallback(
         (payload: InsertAssetPayload) => {
+            // 空图片节点素材库入口：图片填入目标节点（中心保持、按原比例 fit，与上传替换同口径）；
+            // 选了非图片素材则不填入、走原新建逻辑并明示，避免素材落点与预期不符。
+            const assetTargetId = assetTargetRef.current;
+            assetTargetRef.current = null;
+            if (assetTargetId && payload.kind === "image") {
+                void (async () => {
+                    const storedImage = payload.storageKey ? { url: payload.dataUrl, storageKey: payload.storageKey, width: 1, height: 1, bytes: 0, mimeType: "image/png" } : await uploadImage(payload.dataUrl);
+                    await ensureImagePreview(storedImage.storageKey);
+                    const meta = storedImage.width === 1 && storedImage.height === 1 ? await readImageMeta(storedImage.url) : storedImage;
+                    const size = fitNodeSize(meta.width, meta.height);
+                    setNodes((prev) =>
+                        prev.map((node) =>
+                            node.id === assetTargetId
+                                ? { ...node, position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 }, width: size.width, height: size.height, metadata: { ...node.metadata, ...imageMetadata({ ...storedImage, width: meta.width, height: meta.height }) } }
+                                : node,
+                        ),
+                    );
+                    setSelectedNodeIds(new Set([assetTargetId]));
+                })();
+                setAssetPickerOpen(false);
+                return;
+            }
+            if (assetTargetId) message.info(t("canvas.node.emptyImageAssetsNonImage", { defaultValue: "所选素材不是图片，已按新建节点插入，未填入空图片节点" }));
             if (payload.kind === "text") {
                 insertAssistantText(payload.content, payload.title);
             } else if (payload.kind === "video") {
@@ -4656,7 +4740,7 @@ function InfiniteCanvasPage() {
             }
             setAssetPickerOpen(false);
         },
-        [insertAssistantImage, insertAssistantText, screenToCanvas, size.height, size.width],
+        [insertAssistantImage, insertAssistantText, message, screenToCanvas, size.height, size.width, t],
     );
 
     // Memoize every callback and render function passed to CanvasNode.
@@ -4802,6 +4886,8 @@ function InfiniteCanvasPage() {
                     onAutoLinkReference={autoLinkReference}
                     onAutoLinkRemove={autoLinkRemove}
                     onFocusNode={focusNode}
+                    onClose={() => setDialogNodeId(null)}
+                    onPanoramaView={panoramaViewNode}
                     modeOverride={getNodeDefinition(panelNode.type)?.useBuiltinPanel?.mode}
                     onImageSettingsOpenChange={(open) => {
                         setNodeImageSettingsOpen(open);
@@ -4809,7 +4895,7 @@ function InfiniteCanvasPage() {
                     }}
                 />
             ),
-        [addReferenceFromSource, autoLinkReference, autoLinkRemove, configInputsById, confirmStopGeneration, connectedNodesByNodeId, connections, disconnectNodeReference, focusNode, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
+        [addReferenceFromSource, autoLinkReference, autoLinkRemove, configInputsById, confirmStopGeneration, connectedNodesByNodeId, connections, disconnectNodeReference, focusNode, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, panoramaViewNode, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
     );
 
     // AI 剪辑文本通道：与提示词优化同口径（text 能力模型 + requestImageQuestion），空返回占位文案拦截抛错。
@@ -4916,7 +5002,18 @@ function InfiniteCanvasPage() {
                 />
 
                 <CanvasLeftRail activePanel={chromeActivePanel} onTogglePanel={chromeTogglePanel} timelineOpen={chromeTimelineOpen} onToggleTimeline={chromeToggleTimeline} onAddNode={createNode} onUpload={handleUploadFromShell} onAddFromHistory={addNodeFromHistory} onAddTemplate={addEmptyCanvasTemplate} />
-                <CanvasAgentFab />
+                {/* 右上角胶囊行（UI 换新泳道 C）：灵感灯泡 + Agent 胶囊；泳道 A 顶栏集成时可整行搬入顶栏，两组件均内联定位、状态走 store/props。 */}
+                <div className="absolute right-4 top-[52px] z-50 flex items-center gap-2">
+                    <CanvasInspirationPanel
+                        selectedNode={singleSelectedNodeId ? nodeById.get(singleSelectedNodeId) || null : null}
+                        onApply={applyInspiration}
+                        onInsertTemplate={(templateId) => {
+                            addEmptyCanvasTemplate(templateId);
+                            message.success(t("canvas.inspiration.templateInserted", { defaultValue: "已插入连线模板，节点已选中；不会自动生成，确认后手动生成" }));
+                        }}
+                    />
+                    <CanvasAgentCapsule />
+                </div>
 
                 <InfiniteCanvas
                     containerRef={containerRef}
@@ -5173,6 +5270,7 @@ function InfiniteCanvasPage() {
                     onReversePrompt={createImageReversePromptNodes}
                     onRetry={(node) => void handleRetryNode(node)}
                     onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
+                    onRestoreTextAutoSize={(node) => restoreTextAutoSize(node.id)}
                     onDelete={(node) => requestDeleteNodes(new Set([node.id]))}
                     onUngroup={(node) => ungroupSelection(new Set([node.id]))}
                     onGroupRun={handleGroupRun}
@@ -5560,7 +5658,14 @@ function InfiniteCanvasPage() {
                     <p className="text-sm opacity-60">{t("canvas.projectPage.clearDescription")}</p>
                 </Modal>
 
-                <AssetPickerModal open={assetPickerOpen} onInsert={handleAssetInsert} onClose={() => setAssetPickerOpen(false)} />
+                <AssetPickerModal
+                    open={assetPickerOpen}
+                    onInsert={handleAssetInsert}
+                    onClose={() => {
+                        assetTargetRef.current = null;
+                        setAssetPickerOpen(false);
+                    }}
+                />
             </section>
         </main>
     );

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Camera, Copy, Download, Ellipsis, FolderPlus, Grid2x2, Hash, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { Camera, Copy, Download, Ellipsis, FolderPlus, Frame, Grid2x2, Hash, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -56,6 +56,8 @@ type CanvasNodeHoverToolbarProps = {
     onLensFocus: (node: CanvasNodeData) => void;
     onRetry: (node: CanvasNodeData) => void;
     onToggleFreeResize: (node: CanvasNodeData) => void;
+    /** 文本节点手动尺寸后恢复自适应（泳道 D）；未接线时不渲染该项。 */
+    onRestoreTextAutoSize?: (node: CanvasNodeData) => void;
     onDelete: (node: CanvasNodeData) => void;
     onUngroup?: (node: CanvasNodeData) => void;
     onGroupRun?: (node: CanvasNodeData) => void;
@@ -117,6 +119,7 @@ export function CanvasNodeHoverToolbar({
     onLensFocus,
     onRetry,
     onToggleFreeResize,
+    onRestoreTextAutoSize,
     onDelete,
     onUngroup,
     onGroupRun,
@@ -271,6 +274,8 @@ export function CanvasNodeHoverToolbar({
         ...(isConfig ? [{ id: "config", title: t("canvas.configNode.title"), label: t("canvas.configNode.title"), icon: <Settings2 className="size-4" />, onClick: () => onToggleDialog(node) }] : []),
         ...(isText ? [{ id: "decreaseFont", title: t("canvas.nodeToolbar.decreaseFont"), label: t("canvas.nodeToolbar.zoomOut"), icon: <Minus className="size-4" />, onClick: () => onDecreaseFont(node) }] : []),
         ...(isText ? [{ id: "increaseFont", title: t("canvas.nodeToolbar.increaseFont"), label: t("canvas.nodeToolbar.zoomIn"), icon: <Plus className="size-4" />, onClick: () => onIncreaseFont(node) }] : []),
+        // 手动拖拽改过尺寸的文本节点才出现：点后尺寸重新按标题+正文自适应。
+        ...(isText && node.metadata?.textAutoSize === false && onRestoreTextAutoSize ? [{ id: "restoreTextAutoSize", title: t("canvas.nodeToolbar.restoreTextAutoSizeTitle", { defaultValue: "恢复自适应尺寸（按文字多少自动调整宽高）" }), label: t("canvas.nodeToolbar.restoreTextAutoSize", { defaultValue: "恢复自适应" }), icon: <Frame className="size-4" />, onClick: () => onRestoreTextAutoSize(node) }] : []),
         ...(isImage && !hasImage ? [{ id: "uploadImage", title: t("canvas.nodeToolbar.uploadImage"), label: t("canvas.nodeToolbar.uploadImage"), icon: <Upload className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(isVideo ? [{ id: "uploadVideo", title: t(hasVideo ? "canvas.nodeToolbar.replaceVideo" : "canvas.nodeToolbar.uploadVideo"), label: t(hasVideo ? "canvas.nodeToolbar.replaceVideo" : "canvas.nodeToolbar.uploadVideo"), icon: <Video className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(isAudio ? [{ id: "uploadAudio", title: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), label: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), icon: <Music2 className="size-4" />, onClick: () => onUpload(node) }] : []),

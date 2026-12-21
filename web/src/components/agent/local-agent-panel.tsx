@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button, Tooltip } from "antd";
 import dayjs from "dayjs";
-import { Bot, Brain, ChevronUp, Clapperboard, Cpu, History, MessageSquare, PanelRightClose, Play, PlugZap, Plus, ShoppingBag, Sparkles, Terminal, TriangleAlert, X } from "lucide-react";
+import { Bot, Brain, ChevronUp, Clapperboard, Cpu, History, MessageSquare, PanelRightClose, Pin, PinOff, Play, PlugZap, Plus, ShoppingBag, Sparkles, Terminal, TriangleAlert, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
@@ -207,6 +207,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const conversationReady = conversation.status === "ready" || conversation.status === "warning";
     const conversationBusy = conversation.status === "preparing" || conversation.status === "running";
     const closePanel = useAgentStore((state) => state.closePanel);
+    const panelPinned = useAgentStore((state) => state.panelPinned);
+    const togglePanelPinned = useAgentStore((state) => state.togglePanelPinned);
     const pushMessage = useAgentStore((state) => state.addMessage);
     const pushEventLog = useAgentStore((state) => state.addEventLog);
     const clearEventLogs = useAgentStore((state) => state.clearEventLogs);
@@ -2684,6 +2686,19 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                             <Button size="small" type="text" className="!h-8 !w-8 !min-w-8 !px-0 @min-[560px]:!w-auto @min-[560px]:!min-w-0 @min-[560px]:!px-[7px]" aria-label={t("agent.history.newThread")} disabled={!connected || loadingThreads || sending || waiting || conversationBusy} icon={<Plus className="size-3.5" />} onClick={startNewThread}>
                                 <span className="hidden @min-[560px]:inline">{t("agent.history.newThread")}</span>
                             </Button>
+                        </Tooltip>
+                        {/* 钉住停靠/取消钉住回浮层（UI 换新泳道 C） */}
+                        <Tooltip title={panelPinned ? t("agent.panel.unpin", { defaultValue: "取消钉住，回到浮层" }) : t("agent.panel.pin", { defaultValue: "钉住停靠右侧" })}>
+                            <Button
+                                type="text"
+                                shape="circle"
+                                className="!h-8 !w-8 !min-w-8"
+                                aria-label={panelPinned ? t("agent.panel.unpin", { defaultValue: "取消钉住，回到浮层" }) : t("agent.panel.pin", { defaultValue: "钉住停靠右侧" })}
+                                aria-pressed={panelPinned}
+                                style={{ color: panelPinned ? theme.node.text : theme.node.muted, background: panelPinned ? theme.toolbar.activeBg : undefined }}
+                                icon={panelPinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
+                                onClick={togglePanelPinned}
+                            />
                         </Tooltip>
                         <Tooltip title={t("agent.panel.collapse")}>
                             <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" aria-label={t("agent.panel.collapseLabel")} style={{ color: theme.node.muted }} icon={<PanelRightClose className="size-4" />} onClick={closePanel} />

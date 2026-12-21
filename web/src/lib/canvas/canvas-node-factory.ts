@@ -1,5 +1,6 @@
 import { getNodeSpec, NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
+import { deriveTextNodeSize } from "@/lib/canvas/text-node-size";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { UploadedImage } from "@/services/image-storage";
 import type { UploadedFile } from "@/services/file-storage";
@@ -9,18 +10,24 @@ import { CanvasNodeType, type CanvasImageGenerationType, type CanvasNodeData, ty
 export function createCanvasNode(type: CanvasNodeTypeId, position: Position, metadata?: CanvasNodeMetadata): CanvasNodeData {
     const spec = getNodeSpec(type);
     const id = `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const mergedMetadata = { ...spec.metadata, ...metadata };
+    // 文本节点建时即按标题+正文派生尺寸（空文本中档、短文小卡），中心对齐落点不跳动；
+    // 派生不了（生成中占位等）回落规格尺寸，之后由画布收敛 effect 接管。
+    const textSize = type === CanvasNodeType.Text ? deriveTextNodeSize({ id, type, title: spec.title, position, width: spec.width, height: spec.height, metadata: mergedMetadata }) : null;
+    const width = textSize?.width ?? spec.width;
+    const height = textSize?.height ?? spec.height;
 
     return {
         id,
         type,
         title: spec.title,
         position: {
-            x: position.x - spec.width / 2,
-            y: position.y - spec.height / 2,
+            x: position.x - width / 2,
+            y: position.y - height / 2,
         },
-        width: spec.width,
-        height: spec.height,
-        metadata: { ...spec.metadata, ...metadata },
+        width,
+        height,
+        metadata: mergedMetadata,
     };
 }
 

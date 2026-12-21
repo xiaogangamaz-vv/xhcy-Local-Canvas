@@ -14,6 +14,7 @@ import { postprocessStoryboardMirror, type StoryboardShotDraft } from "@/lib/can
 import { applyScriptAction, buildCreateScript, checkEpisode, type CreateScriptInput, type EpisodeCheckReport, type ScriptActionInput } from "@/lib/canvas/script-tools";
 import { applyDirectorSceneAction, summarizeDirectorScene, type DirectorSceneActionInput, type DirectorSceneSummary } from "@/lib/canvas/director3d/scene-agent";
 import { findStoryboardMirrorNodes } from "@/lib/canvas/storyboard-mirror";
+import { fitTextNode } from "@/lib/canvas/text-node-size";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type ViewportTransform } from "@/types/canvas";
 
 export type CanvasAgentOp =
@@ -231,7 +232,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 return;
             }
             const spec = getNodeSpec(CanvasNodeType.Text);
-            const node: CanvasNodeData = {
+            const node: CanvasNodeData = fitTextNode({
                 id: op.id || `script-${Date.now()}-${index}`,
                 type: CanvasNodeType.Text,
                 title: built.title,
@@ -239,7 +240,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 width: spec.width,
                 height: spec.height,
                 metadata: { content: built.content, status: "success", fontSize: 14, storyboard: built.mirror },
-            };
+            });
             nodes = [...nodes, node];
             selectedNodeIds = [node.id];
             receipt.applied += 1;
@@ -448,15 +449,16 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             }
             const nodeType = op.nodeType || CanvasNodeType.Text;
             const spec = getNodeSpec(nodeType);
-            const node: CanvasNodeData = {
+            // 文本节点未给显式宽高时按标题+正文自适应；给了显式宽高视为手动尺寸（textAutoSize=false）不被收敛改掉。
+            const node: CanvasNodeData = fitTextNode({
                 id: op.id || `${nodeType}-${Date.now()}-${index}`,
                 type: nodeType,
                 title: op.title || spec.title,
                 position: op.position || { x: op.x ?? index * 36, y: op.y ?? index * 36 },
                 width: op.width || spec.width,
                 height: op.height || spec.height,
-                metadata: { ...spec.metadata, ...postprocessStoryboardMetadata(undefined, op.metadata) },
-            };
+                metadata: { ...spec.metadata, ...postprocessStoryboardMetadata(undefined, op.metadata), ...(nodeType === CanvasNodeType.Text && (op.width || op.height) && op.metadata?.textAutoSize === undefined ? { textAutoSize: false } : {}) },
+            });
             nodes = [...nodes, node];
             selectedNodeIds = [node.id];
             receipt.applied += 1;
@@ -475,7 +477,13 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 fail(index, op.type, `节点已锁定，无法修改：${op.id}`);
                 return;
             }
-            nodes = nodes.map((node) => (node.id === op.id ? { ...node, ...op.patch, metadata: { ...node.metadata, ...postprocessStoryboardMetadata(node, op.patch?.metadata), ...postprocessStoryboardMetadata(node, op.metadata) } } : node));
+            nodes = nodes.map((node) => {
+                if (node.id !== op.id) return node;
+                const metadata = { ...node.metadata, ...postprocessStoryboardMetadata(node, op.patch?.metadata), ...postprocessStoryboardMetadata(node, op.metadata) };
+                // Agent 显式改宽高 = 手动尺寸；只改文本/标题/字号则按新内容自适应（手动尺寸节点 fitTextNode 不接管）。
+                const explicitSize = node.type === CanvasNodeType.Text && (op.patch?.width !== undefined || op.patch?.height !== undefined) && metadata.textAutoSize === node.metadata?.textAutoSize;
+                return fitTextNode({ ...node, ...op.patch, metadata: explicitSize ? { ...metadata, textAutoSize: false } : metadata });
+            });
             receipt.applied += 1;
             receipt.updatedNodeIds.push(op.id);
         }
@@ -565,15 +573,15 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             const width = op.width || spec.width;
             const height = op.height || spec.height;
             const gapStart = from.position.x + from.width;
-            const node: CanvasNodeData = {
+            const node: CanvasNodeData = fitTextNode({
                 id: op.id || `${nodeType}-${Date.now()}-${index}`,
                 type: nodeType,
                 title: op.title || spec.title,
                 position: op.position || { x: op.x ?? gapStart + Math.max(0, (to.position.x - gapStart - width) / 2), y: op.y ?? (from.position.y + to.position.y) / 2 },
                 width,
                 height,
-                metadata: { ...spec.metadata, ...postprocessStoryboardMetadata(undefined, op.metadata) },
-            };
+                metadata: { ...spec.metadata, ...postprocessStoryboardMetadata(undefined, op.metadata), ...(nodeType === CanvasNodeType.Text && (op.width || op.height) && op.metadata?.textAutoSize === undefined ? { textAutoSize: false } : {}) },
+            });
             nodes = [...nodes, node];
             const removed = connections[connIndex];
             connections = connections.filter((_, i) => i !== connIndex);

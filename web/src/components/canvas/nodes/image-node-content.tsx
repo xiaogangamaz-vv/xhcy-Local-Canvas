@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Image as ImageIcon, ImageOff, Images, RefreshCw, Shirt, Star, Trash2, Upload, ZoomIn } from "lucide-react";
+import { ChevronRight, Copy, Download, FolderOpen, Image as ImageIcon, ImageOff, Images, RefreshCw, Shirt, Star, Trash2, Upload, ZoomIn } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -40,43 +40,52 @@ export function EmptyImageContent({ node, theme, onEmptyImageAction }: CanvasNod
     // 直达动作行：宿主未接线（无回调）时不渲染，杜绝点了没反应。按钮扁平无底色，
     // 点击/按下全 stopPropagation（与失败态重试按钮同口径），不触发节点拖拽/选中/双击查看。
     // 本组件还被 Config 节点借作兜底面（builtin-nodes），动作行只对图片节点渲染。
-    const actions =
+    // UI 换新（泳道 B，图2）：大图标居中 + 「上传 / 素材库」双主入口；既有图生图/放大
+    // 入口保留为次行小按钮，一个不丢。
+    const primaryActions =
         onEmptyImageAction && node.type === CanvasNodeType.Image
             ? [
-                  { action: "upload" as const, icon: <Upload className="size-3.5" />, label: t("canvas.nodeToolbar.uploadImage"), title: t("canvas.nodeToolbar.uploadImage") },
+                  { action: "upload" as const, icon: <Upload className="size-4" />, label: t("canvas.nodeToolbar.uploadImage"), title: t("canvas.nodeToolbar.uploadImage") },
+                  { action: "assets" as const, icon: <FolderOpen className="size-4" />, label: t("canvas.node.emptyImageAssets", { defaultValue: "素材库" }), title: t("canvas.node.emptyImageAssetsTitle", { defaultValue: "从素材库选图填入本节点" }) },
+              ]
+            : [];
+    const secondaryActions =
+        onEmptyImageAction && node.type === CanvasNodeType.Image
+            ? [
                   { action: "imageToImage" as const, icon: <Images className="size-3.5" />, label: t("canvas.node.emptyImageToImage"), title: t("canvas.node.emptyImageToImageTitle") },
                   { action: "upscale" as const, icon: <ZoomIn className="size-3.5" />, label: t("canvas.node.emptyImageUpscale"), title: t("canvas.node.emptyImageUpscaleTitle") },
               ]
             : [];
+    const renderAction = (item: { action: "upload" | "assets" | "imageToImage" | "upscale"; icon: ReactNode; label: string; title: string }, primary: boolean) => (
+        <button
+            key={item.action}
+            type="button"
+            title={item.title}
+            className={`flex items-center gap-1.5 rounded-lg transition hover:bg-black/5 dark:hover:bg-white/10 ${primary ? "h-9 px-3 text-sm" : "h-7 px-2 text-xs opacity-80 hover:opacity-100"}`}
+            style={{ color: theme.node.text }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onClick={(event) => {
+                event.stopPropagation();
+                onEmptyImageAction?.(node, item.action);
+            }}
+        >
+            {item.icon}
+            {item.label}
+        </button>
+    );
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-3" style={{ color: theme.node.placeholder }}>
-            <div className="flex size-14 items-center justify-center rounded-2xl" style={{ background: theme.toolbar.activeBg }}>
-                <ImageIcon className="size-6 opacity-30" />
-            </div>
-            <span className="text-[10px] tracking-[0.18em] opacity-50">{t("canvas.node.emptyImage")}</span>
-            {actions.length ? (
-                <div className="flex flex-wrap items-center justify-center gap-1">
-                    {actions.map((item) => (
-                        <button
-                            key={item.action}
-                            type="button"
-                            title={item.title}
-                            className="flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
-                            style={{ color: theme.node.text }}
-                            onMouseDown={(event) => event.stopPropagation()}
-                            onPointerDown={(event) => event.stopPropagation()}
-                            onDoubleClick={(event) => event.stopPropagation()}
-                            onClick={(event) => {
-                                event.stopPropagation();
-                                onEmptyImageAction?.(node, item.action);
-                            }}
-                        >
-                            {item.icon}
-                            {item.label}
-                        </button>
-                    ))}
-                </div>
-            ) : null}
+        <div className="flex h-full w-full flex-col items-center justify-center gap-4 px-3" style={{ color: theme.node.placeholder }}>
+            <ImageIcon className="size-16 opacity-25" strokeWidth={1.25} />
+            {primaryActions.length ? (
+                <>
+                    <div className="flex flex-wrap items-center justify-center gap-2">{primaryActions.map((item) => renderAction(item, true))}</div>
+                    <div className="flex flex-wrap items-center justify-center gap-1">{secondaryActions.map((item) => renderAction(item, false))}</div>
+                </>
+            ) : (
+                <span className="text-[10px] tracking-[0.18em] opacity-50">{t("canvas.node.emptyImage")}</span>
+            )}
         </div>
     );
 }

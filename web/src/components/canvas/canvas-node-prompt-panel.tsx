@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowUp, ChevronDown, Clapperboard, Languages, LoaderCircle, Maximize2, Mic, PenLine, Sparkles, Square } from "lucide-react";
-import { App, Button, Dropdown, Modal, Tooltip } from "antd";
+import { ArrowUp, ChevronDown, Clapperboard, Globe, Grid3x3, Languages, LayoutGrid, LoaderCircle, Maximize2, Mic, Package, PenLine, SlidersHorizontal, Sparkles, Square, User, X } from "lucide-react";
+import { App, Dropdown, Modal } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -34,8 +34,12 @@ import { CanvasReferenceLimitBar } from "./canvas-reference-limit-bar";
 import { buildNodeGenerationContext } from "./canvas-node-generation";
 import { CanvasDubbingDialog } from "./canvas-dubbing-dialog";
 import { CanvasStyleTemplatesBar } from "./canvas-style-templates-bar";
+import { CanvasColorPresetsPopover } from "./canvas-color-presets-popover";
 import { AutoLinkBar, useAutoLink } from "./use-autolink";
 import { applySlashCommand, type SlashCommandId } from "@/lib/canvas/slash-commands";
+import { buildImagePresetPrompt, imagePresetDefaultValues } from "@/lib/canvas/image-presets";
+import { inferMediaRatio, inferMediaScale } from "@/lib/media-size";
+import { VIDEO_COUNT_MAX, clampVideoCount } from "@/lib/canvas/video-generation-params";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -70,9 +74,13 @@ type CanvasNodePromptPanelProps = {
     onAutoLinkReference?: (nodeId: string, sourceNodeId: string) => string | null;
     onAutoLinkRemove?: (nodeId: string, sourceNodeId: string) => void;
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
+    /** UI 换新（泳道 B）：面板右上关闭入口；未接线不渲染。 */
+    onClose?: () => void;
+    /** 快捷菜单「360° 全景查看」：接既有全景节点入口（右键菜单同源）；无图内容时菜单内禁用明示。 */
+    onPanoramaView?: (node: CanvasNodeData) => void;
 };
 
-export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onAddReference, onImageSettingsOpenChange, onFocusNode, onAutoLinkReference, onAutoLinkRemove, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onAddReference, onImageSettingsOpenChange, onFocusNode, onAutoLinkReference, onAutoLinkRemove, modeOverride, onClose, onPanoramaView }: CanvasNodePromptPanelProps) {
     const { t, i18n } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -87,6 +95,8 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const isEditingExistingContent = hasTextContent || hasImageContent;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
+    // UI 换新（泳道 B）：风格芯片/参数预设/风格模板收进工具行「风格」展开区，默认收起保面板干净。
+    const [styleOpen, setStyleOpen] = useState(false);
     // 生成面板可拉伸成窗（#14）：面板内编辑区高度、展开窗宽高均可拖拽调整（会话内记忆）。
     const [editorHeight, setEditorHeight] = useState(160);
     const [expandedSize, setExpandedSize] = useState({ width: 760, height: 520 });
@@ -295,10 +305,32 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         setExpanded(true);
     };
 
+    // 底部模型胶囊文案（图2「模型 · 16:9 · 1K」）：比例/档位取现有 size 口径，auto 段省略不编造。
+    const imageCapsuleLabel = (() => {
+        const ratio = inferMediaRatio(config.size || "auto");
+        const scale = inferMediaScale(config.size || "auto");
+        return [modelOptionLabel(globalConfig, config.model), ratio !== "auto" ? ratio : null, scale !== "auto" ? scale.toUpperCase() : null].filter(Boolean).join(" · ");
+    })();
+    // 底部数量（图2「1x」）：值域与各模式既有设置面一致——图片/文本弹层可到 15，底部快选 1–10；
+    // 视频 VIDEO_COUNT_MAX、音频既有 1–4。写回字段与原入口同口径。
+    const currentCount =
+        mode === "text"
+            ? Math.max(1, Math.min(15, node.metadata?.textCount || 1))
+            : mode === "video"
+              ? clampVideoCount(config.count)
+              : mode === "audio"
+                ? Math.max(1, Math.min(4, node.metadata?.count || 1))
+                : Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const countMax = mode === "video" ? VIDEO_COUNT_MAX : mode === "audio" ? 4 : 10;
+
+    // UI 换新（泳道 B，图2）：顶部工具图标行。既有工具全保留：放大编辑/提示词库/优化/翻译/
+    // 改写（text）/配音（text·audio）自底部上移；风格展开、色彩预设、快捷菜单为图片模式工具。
+    const toolButtonClass = "grid size-9 shrink-0 place-items-center rounded-xl transition hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40";
+    const toolButtonStyle = { background: theme.node.fill, color: theme.node.text } as const;
     return (
         <div
             data-canvas-no-zoom
-            className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
+            className="rounded-[20px] border p-3.5 shadow-2xl backdrop-blur"
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
@@ -307,6 +339,97 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
             {/* @ 提及排除只在配置节点 composer 路径生效，本面板不传 mentionText：直连条目按 mode 判定，
                 配置展开条目是上次输入（previous 置灰），与生成侧口径一致。 */}
             <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} onAddReference={onAddReference} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
+            <div className="mb-1 flex items-center gap-1.5">
+                <CanvasPromptLibrary onSelect={updatePrompt} />
+                {mode !== "audio" ? (
+                    <>
+                        <button
+                            type="button"
+                            className={toolButtonClass}
+                            style={toolButtonStyle}
+                            disabled={!prompt.trim() || Boolean(assistAction)}
+                            title={!prompt.trim() ? t("canvas.promptPanel.assistEmpty") : t("canvas.promptPanel.optimizeTitle")}
+                            aria-label={t("canvas.promptPanel.optimize")}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onClick={() => void runPromptAssist("optimize")}
+                        >
+                            {assistAction === "optimize" ? <LoaderCircle className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+                        </button>
+                        <button
+                            type="button"
+                            className={toolButtonClass}
+                            style={toolButtonStyle}
+                            disabled={!prompt.trim() || Boolean(assistAction)}
+                            title={!prompt.trim() ? t("canvas.promptPanel.assistEmpty") : t("canvas.promptPanel.translateTitle")}
+                            aria-label={t("canvas.promptPanel.translate")}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onClick={() => void runPromptAssist("translate")}
+                        >
+                            {assistAction === "translate" ? <LoaderCircle className="size-4 animate-spin" /> : <Languages className="size-4" />}
+                        </button>
+                    </>
+                ) : null}
+                {mode === "text" ? (
+                    <Dropdown
+                        trigger={["click"]}
+                        disabled={Boolean(assistAction)}
+                        menu={{
+                            items: REWRITE_PRESET_IDS.map((presetId) => ({
+                                key: presetId,
+                                label: t(`canvas.promptPanel.rewritePreset.${presetId}`),
+                                onClick: () => applyRewritePreset(presetId),
+                            })),
+                        }}
+                    >
+                        <button type="button" className={toolButtonClass} style={toolButtonStyle} title={t("canvas.promptPanel.rewriteTitle")} aria-label={t("canvas.promptPanel.rewrite")} onMouseDown={(event) => event.stopPropagation()}>
+                            <PenLine className="size-4" />
+                        </button>
+                    </Dropdown>
+                ) : null}
+                {canDub ? (
+                    <button type="button" className={toolButtonClass} style={toolButtonStyle} title={t("canvas.dubbing.button")} aria-label={t("canvas.dubbing.button")} onMouseDown={(event) => event.stopPropagation()} onClick={() => setDubbingOpen(true)}>
+                        <Mic className="size-4" />
+                    </button>
+                ) : null}
+                {mode === "image" ? (
+                    <>
+                        <button
+                            type="button"
+                            aria-pressed={styleOpen}
+                            className={toolButtonClass}
+                            style={{ background: styleOpen ? theme.toolbar.activeBg : theme.node.fill, color: theme.node.text }}
+                            title={t("canvas.promptPanel.styleTools", { defaultValue: "风格/特效与参数预设" })}
+                            aria-label={t("canvas.promptPanel.styleTools", { defaultValue: "风格/特效与参数预设" })}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onClick={() => setStyleOpen(!styleOpen)}
+                        >
+                            <SlidersHorizontal className="size-4" />
+                        </button>
+                        <CanvasColorPresetsPopover prompt={prompt} onApply={updatePrompt} />
+                        <CanvasQuickActionsMenu
+                            theme={theme}
+                            hasImageContent={hasImageContent}
+                            panoramaAvailable={Boolean(onPanoramaView)}
+                            onCharacterSheet={() => applySlash("characterTurnaround", prompt)}
+                            onProductSheet={() => {
+                                updatePrompt(buildImagePresetPrompt("productSheet", imagePresetDefaultValues("productSheet")));
+                                message.success(t("canvas.slash.applied", { defaultValue: "已预填指令提示词，核对后自行生成" }));
+                            }}
+                            onMultiAngleGrid={() => applySlash("multiAngleGrid", prompt)}
+                            onPanorama={() => onPanoramaView?.(node)}
+                        />
+                    </>
+                ) : null}
+                <span className="flex-1" />
+                <button type="button" className={toolButtonClass} style={toolButtonStyle} title={t("canvas.promptPanel.expandEditor")} aria-label={t("canvas.promptPanel.expandEditor")} onMouseDown={(event) => event.stopPropagation()} onClick={openExpandedEditor}>
+                    <Maximize2 className="size-4" />
+                </button>
+                {onClose ? (
+                    <button type="button" className={toolButtonClass} style={toolButtonStyle} title={t("common.close", { defaultValue: "关闭" })} aria-label={t("common.close", { defaultValue: "关闭" })} onMouseDown={(event) => event.stopPropagation()} onClick={onClose}>
+                        <X className="size-4" />
+                    </button>
+                ) : null}
+            </div>
             <div onKeyDownCapture={handlePromptKeyDownCapture}>
                 <CanvasPromptChipInput
                     value={prompt}
@@ -394,7 +517,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 </div>
             ) : null}
 
-            {mode === "image" ? (
+            {mode === "image" && styleOpen ? (
                 <div className="mt-2 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[11px]" style={{ color: theme.node.muted }}>{t("canvas.promptPanel.styleChips", { defaultValue: "风格/特效" })}</span>
@@ -434,85 +557,34 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                     </div>
                 </div>
             ) : null}
-            {mode === "image" ? (
+            {mode === "image" && styleOpen ? (
                 <div className="mt-1.5">
                     <CanvasStyleTemplatesBar prompt={prompt} onApply={updatePrompt} />
                 </div>
             ) : null}
             <GenerationConfigHint config={config} className="mt-2" />
-            <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
+            {/* 底部行（UI 换新泳道 B，图2）：左模型胶囊「模型 · 比例 · 档位」（图片点击开图3参数
+                弹层，模型选择在弹层顶部）；右数量 + 白色 Generate。画布无模型价格口径，
+                Generate 不显示价格（不编造）。运行中保留红色停止显形。 */}
+            <div className="mt-2.5 flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <Tooltip title={t("canvas.promptPanel.expandEditor")}>
-                        <Button type="text" className="!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={openExpandedEditor} aria-label={t("canvas.promptPanel.expandEditor")} />
-                    </Tooltip>
-                    <CanvasPromptLibrary onSelect={updatePrompt} />
-                    {mode !== "audio" ? (
-                        <>
-                            <Button
-                                type="text"
-                                className="!h-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !px-2"
-                                style={{ color: theme.node.text }}
-                                icon={assistAction === "optimize" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
-                                disabled={!prompt.trim() || Boolean(assistAction)}
-                                title={!prompt.trim() ? t("canvas.promptPanel.assistEmpty") : t("canvas.promptPanel.optimizeTitle")}
-                                aria-label={t("canvas.promptPanel.optimize")}
-                                onClick={() => void runPromptAssist("optimize")}
-                            >
-                                <span className="text-xs">{t("canvas.promptPanel.optimize")}</span>
-                            </Button>
-                            <Button
-                                type="text"
-                                className="!h-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !px-2"
-                                style={{ color: theme.node.text }}
-                                icon={assistAction === "translate" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Languages className="size-3.5" />}
-                                disabled={!prompt.trim() || Boolean(assistAction)}
-                                title={!prompt.trim() ? t("canvas.promptPanel.assistEmpty") : t("canvas.promptPanel.translateTitle")}
-                                aria-label={t("canvas.promptPanel.translate")}
-                                onClick={() => void runPromptAssist("translate")}
-                            >
-                                <span className="text-xs">{t("canvas.promptPanel.translate")}</span>
-                            </Button>
-                        </>
-                    ) : null}
-                    {mode === "text" ? (
-                        <Dropdown
-                            trigger={["click"]}
-                            disabled={Boolean(assistAction)}
-                            menu={{
-                                items: REWRITE_PRESET_IDS.map((presetId) => ({
-                                    key: presetId,
-                                    label: t(`canvas.promptPanel.rewritePreset.${presetId}`),
-                                    onClick: () => applyRewritePreset(presetId),
-                                })),
-                            }}
-                        >
-                            <Button type="text" className="!h-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !px-2" style={{ color: theme.node.text }} icon={<PenLine className="size-3.5" />} title={t("canvas.promptPanel.rewriteTitle")} aria-label={t("canvas.promptPanel.rewrite")}>
-                                <span className="flex items-center gap-0.5 text-xs">
-                                    {t("canvas.promptPanel.rewrite")}
-                                    <ChevronDown className="size-3" />
-                                </span>
-                            </Button>
-                        </Dropdown>
-                    ) : null}
-                    {canDub ? (
-                        <Tooltip title={t("canvas.dubbing.button")}>
-                            <Button type="text" className="!h-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !px-2" style={{ color: theme.node.text }} icon={<Mic className="size-3.5" />} onClick={() => setDubbingOpen(true)} aria-label={t("canvas.dubbing.button")}>
-                                <span className="text-xs">{t("canvas.dubbing.button")}</span>
-                            </Button>
-                        </Tooltip>
-                    ) : null}
                     {mode === "image" ? (
-                        <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasImageSettingsPopover
-                                config={config}
-                                placement="topLeft"
-                                buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3"
-                                onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
-                                onMissingConfig={() => openConfigDialog(true)}
-                                onOpenChange={onImageSettingsOpenChange}
-                            />
-                        </>
+                        <CanvasImageSettingsPopover
+                            config={config}
+                            placement="topLeft"
+                            capsuleLabel={imageCapsuleLabel}
+                            header={
+                                <div className="space-y-2.5">
+                                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                                        {t("canvas.promptPanel.modelAndResolution", { defaultValue: "模型与分辨率" })}
+                                    </div>
+                                    <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                                </div>
+                            }
+                            onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
+                            onMissingConfig={() => openConfigDialog(true)}
+                            onOpenChange={onImageSettingsOpenChange}
+                        />
                     ) : mode === "video" ? (
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
@@ -531,22 +603,6 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
-                            <span className="flex items-center gap-1" title={t("canvas.promptPanel.audioCountHint", { defaultValue: "一次生成多条，结果进同一节点堆叠翻页" })}>
-                                <span className="text-[11px]" style={{ color: theme.node.muted }}>{t("canvas.videoParams.count")}</span>
-                                {[1, 2, 3, 4].map((count) => (
-                                    <button
-                                        key={count}
-                                        type="button"
-                                        aria-pressed={(node.metadata?.count || 1) === count}
-                                        className="grid size-6 place-items-center rounded-full border text-[11px] transition hover:opacity-80"
-                                        style={{ borderColor: (node.metadata?.count || 1) === count ? theme.selection.stroke : theme.toolbar.border, color: theme.node.text, background: (node.metadata?.count || 1) === count ? theme.toolbar.activeBg : "transparent" }}
-                                        onMouseDown={(event) => event.stopPropagation()}
-                                        onClick={() => onConfigChange(node.id, { count })}
-                                    >
-                                        {count}
-                                    </button>
-                                ))}
-                            </span>
                         </>
                     ) : (
                         <>
@@ -555,27 +611,58 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                         </>
                     )}
                 </div>
-                <Button
-                    type="primary"
-                    className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
-                    danger={isRunning}
-                    disabled={!isRunning && (!prompt.trim() || Boolean(overLimit))}
-                    onClick={() => (isRunning ? onStop(node.id) : submit())}
-                    title={isRunning ? t("canvas.promptPanel.stopGeneration") : overLimit && referenceLimitState ? t("canvas.referenceLimit.generateBlocked", { count: referenceLimitState.referenceCount, limit: overLimit.limit }) : t("canvas.promptPanel.generateWithShortcut")}
-                    aria-label={isRunning ? t("canvas.promptPanel.stopGeneration") : overLimit && referenceLimitState ? t("canvas.referenceLimit.generateBlocked", { count: referenceLimitState.referenceCount, limit: overLimit.limit }) : t("canvas.promptPanel.generateWithShortcut")}
-                >
-                    <span className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-2">
+                    <Dropdown
+                        trigger={["click"]}
+                        menu={{
+                            items: Array.from({ length: countMax }, (_, index) => index + 1).map((count) => ({
+                                key: String(count),
+                                label: `${count}x`,
+                                onClick: () => onConfigChange(node.id, mode === "text" ? { textCount: count } : { count }),
+                            })),
+                            selectedKeys: [String(currentCount)],
+                        }}
+                    >
+                        <button
+                            type="button"
+                            className="flex h-10 items-center gap-0.5 rounded-full px-2.5 text-[13px] font-semibold transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: theme.node.text }}
+                            title={mode === "audio" ? t("canvas.promptPanel.audioCountHint", { defaultValue: "一次生成多条，结果进同一节点堆叠翻页" }) : t("canvas.videoParams.count")}
+                            aria-label={t("canvas.videoParams.count")}
+                            onMouseDown={(event) => event.stopPropagation()}
+                        >
+                            {currentCount}x
+                            <ChevronDown className="size-3.5 opacity-60" />
+                        </button>
+                    </Dropdown>
+                    <button
+                        type="button"
+                        className="flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13px] font-semibold transition enabled:hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
+                        style={
+                            isRunning
+                                ? { background: theme.error.strong, color: theme.node.panel }
+                                : { background: theme.node.activeStroke, color: theme.node.panel }
+                        }
+                        disabled={!isRunning && (!prompt.trim() || Boolean(overLimit))}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={() => (isRunning ? onStop(node.id) : submit())}
+                        title={isRunning ? t("canvas.promptPanel.stopGeneration") : overLimit && referenceLimitState ? t("canvas.referenceLimit.generateBlocked", { count: referenceLimitState.referenceCount, limit: overLimit.limit }) : t("canvas.promptPanel.generateWithShortcut")}
+                        aria-label={isRunning ? t("canvas.promptPanel.stopGeneration") : overLimit && referenceLimitState ? t("canvas.referenceLimit.generateBlocked", { count: referenceLimitState.referenceCount, limit: overLimit.limit }) : t("canvas.promptPanel.generateWithShortcut")}
+                    >
                         {isRunning ? (
                             <>
                                 <LoaderCircle className="size-4 animate-spin" />
                                 <Square className="size-3.5 fill-current" />
-                                <span className="text-xs font-medium">{t("canvas.promptPanel.stop")}</span>
+                                <span>{t("canvas.promptPanel.stop")}</span>
                             </>
                         ) : (
-                            <ArrowUp className="size-4" />
+                            <>
+                                <ArrowUp className="size-4" />
+                                <span>{t("canvas.promptPanel.generate", { defaultValue: "生成" })}</span>
+                            </>
                         )}
-                    </span>
-                </Button>
+                    </button>
+                </div>
             </div>
             {dubbingOpen ? <CanvasDubbingDialog node={node} open={dubbingOpen} onClose={() => setDubbingOpen(false)} /> : null}
             <Modal title={t("canvas.promptPanel.editorTitle")} open={expanded} centered width={expandedSize.width} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
@@ -681,4 +768,96 @@ function videoConfigPatch(key: keyof AiConfig, value: string) {
 function audioConfigPatch(key: CanvasAudioSettingKey, value: string) {
     // CanvasAudioSettingKey 与节点 metadata 字段同名（含 MiniMax 语音参数），直落同名字段。
     return { [key]: value };
+}
+
+/**
+ * 快捷菜单（UI 换新泳道 B，图5）：角色三视图 / 产品设定图 / 多机位九宫格 / 360° 全景查看。
+ * 前三项接既有能力（slash characterTurnaround、image-presets productSheet、slash
+ * multiAngleGrid），语义与 slash 一致：预填提示词供核对，不自动生成。全景接既有
+ * panoramaViewNode（右键菜单同源）；节点无图片内容或宿主未接线时禁用并明示原因，不做假入口。
+ */
+function CanvasQuickActionsMenu({
+    theme,
+    hasImageContent,
+    panoramaAvailable,
+    onCharacterSheet,
+    onProductSheet,
+    onMultiAngleGrid,
+    onPanorama,
+}: {
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    hasImageContent: boolean;
+    panoramaAvailable: boolean;
+    onCharacterSheet: () => void;
+    onProductSheet: () => void;
+    onMultiAngleGrid: () => void;
+    onPanorama: () => void;
+}) {
+    const { t } = useTranslation();
+    const [open, setOpen] = useState(false);
+    const items = [
+        { id: "character", icon: <User className="size-4" />, label: t("canvas.quickActions.characterSheet", { defaultValue: "角色三视图" }), disabled: false, title: undefined as string | undefined, onClick: onCharacterSheet },
+        { id: "product", icon: <Package className="size-4" />, label: t("canvas.quickActions.productSheet", { defaultValue: "产品/道具设定图" }), disabled: false, title: undefined as string | undefined, onClick: onProductSheet },
+        { id: "multiAngle", icon: <Grid3x3 className="size-4" />, label: t("canvas.quickActions.multiAngleGrid", { defaultValue: "多机位九宫格" }), disabled: false, title: undefined as string | undefined, onClick: onMultiAngleGrid },
+        {
+            id: "panorama",
+            icon: <Globe className="size-4" />,
+            label: t("canvas.contextMenu.panoramaView", { defaultValue: "全景查看" }),
+            disabled: !panoramaAvailable || !hasImageContent,
+            title: !panoramaAvailable
+                ? t("canvas.quickActions.panoramaUnavailable", { defaultValue: "全景查看入口未接线" })
+                : !hasImageContent
+                  ? t("canvas.quickActions.panoramaNeedsImage", { defaultValue: "节点有图片后才能全景查看" })
+                  : undefined,
+            onClick: onPanorama,
+        },
+    ];
+    return (
+        <span className="relative shrink-0">
+            <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={open}
+                className="grid size-9 place-items-center rounded-xl transition hover:opacity-85"
+                style={{ background: open ? theme.toolbar.activeBg : theme.node.fill, color: theme.node.text }}
+                title={t("canvas.quickActions.title", { defaultValue: "快捷生成" })}
+                aria-label={t("canvas.quickActions.title", { defaultValue: "快捷生成" })}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={() => setOpen(!open)}
+            >
+                <LayoutGrid className="size-4" />
+            </button>
+            {open ? (
+                <>
+                    <span className="fixed inset-0 z-[1190]" onMouseDown={(event) => (event.stopPropagation(), setOpen(false))} />
+                    <span
+                        role="menu"
+                        className="absolute bottom-full left-0 z-[1200] mb-2 block w-56 rounded-2xl border p-1.5 shadow-2xl"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                    >
+                        {items.map((item) => (
+                            <button
+                                key={item.id}
+                                type="button"
+                                role="menuitem"
+                                disabled={item.disabled}
+                                title={item.title}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left text-[13px] font-medium transition enabled:hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:enabled:hover:bg-white/10"
+                                onClick={() => {
+                                    setOpen(false);
+                                    item.onClick();
+                                }}
+                            >
+                                <span className="grid size-8 shrink-0 place-items-center rounded-lg" style={{ background: theme.node.fill }}>
+                                    {item.icon}
+                                </span>
+                                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                            </button>
+                        ))}
+                    </span>
+                </>
+            ) : null}
+        </span>
+    );
 }

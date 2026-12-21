@@ -1,10 +1,11 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { BookOpen, Bot, Download, Home, Images, ListChecks, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
-import { Button, Dropdown, Modal, Tooltip } from "antd";
+import { BookOpen, Bot, Download, Home, Images, LayoutGrid, ListChecks, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Scissors, Trash2, Undo2, Upload } from "lucide-react";
+import { Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
 import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { DOCS_URL } from "@/constant/env";
@@ -65,6 +66,8 @@ export const CanvasTopBar = memo(function CanvasTopBar({
     const theme = canvasThemes[colorTheme];
     const titleRef = useRef<HTMLDivElement>(null);
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
+    const timelineOpen = useCanvasChromeStore((state) => state.timelineOpen);
+    const setTimelineOpen = useCanvasChromeStore((state) => state.setTimelineOpen);
     const sidePanelOpen = useCanvasSidePanelStore((state) => state.panelOpen);
     const toggleSidePanel = useCanvasSidePanelStore((state) => state.togglePanel);
 
@@ -79,8 +82,8 @@ export const CanvasTopBar = memo(function CanvasTopBar({
 
     return (
         <>
-            <div className="absolute left-0 right-0 top-0 z-50 flex h-11 items-center justify-between border-b px-3" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
-                <div className="flex min-w-0 items-center gap-2">
+            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-11 items-center justify-between gap-2 px-2.5 pt-2">
+                <div className="pointer-events-auto flex min-w-0 items-center gap-1 rounded-full border py-1 pl-1 pr-2.5 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }}>
                     <Tooltip title={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}>
                         <button
                             type="button"
@@ -144,7 +147,32 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                     <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} />
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="pointer-events-auto absolute left-1/2 top-2 flex -translate-x-1/2 items-center gap-0.5 rounded-full border p-0.5 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }} role="tablist" aria-label={t("canvas.shell.viewSwitch", { defaultValue: "画布与时间线切换" })}>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={!timelineOpen}
+                        onClick={() => setTimelineOpen(false)}
+                        className="flex h-7 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition"
+                        style={!timelineOpen ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText, boxShadow: `inset 0 0 0 1px ${theme.node.activeStroke}` } : { color: theme.toolbar.item }}
+                    >
+                        <LayoutGrid className="size-3.5" />
+                        {t("canvas.shell.canvasTab", { defaultValue: "画布" })}
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={timelineOpen}
+                        onClick={() => setTimelineOpen(true)}
+                        className="flex h-7 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition"
+                        style={timelineOpen ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText, boxShadow: `inset 0 0 0 1px ${theme.node.activeStroke}` } : { color: theme.toolbar.item }}
+                    >
+                        <Scissors className="size-3.5" />
+                        {t("canvas.shell.timelineTab", { defaultValue: "时间线" })}
+                    </button>
+                </div>
+
+                <div className="pointer-events-auto flex items-center gap-1 rounded-full border py-1 pl-1.5 pr-1 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }}>
                     <button
                         type="button"
                         onClick={onOpenTasks}
@@ -161,15 +189,18 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                     </button>
                     <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} onOpenPlugins={onOpenPlugins} />
                     <span className="h-6 w-px" style={{ background: theme.toolbar.border }} />
-                    <Button
-                        type="text"
-                        className="!h-10 !rounded-xl !px-3 !font-medium"
-                        style={{ background: agentOpen ? theme.toolbar.activeBg : theme.toolbar.panel, color: theme.node.text, boxShadow: "0 10px 30px rgba(28,25,23,.10)" }}
-                        icon={<Bot className="size-4" />}
+                    <button
+                        type="button"
+                        aria-pressed={agentOpen}
+                        title={t("canvas.openAgent")}
+                        className="relative flex h-8 items-center gap-1.5 rounded-full px-3 text-sm font-medium transition hover:opacity-85"
+                        style={agentOpen ? { background: theme.primary.bg, color: theme.primary.text } : { background: theme.toolbar.activeBg, color: theme.toolbar.activeText }}
                         onClick={onToggleAgent}
                     >
+                        <Bot className="size-4" />
                         Agent
-                    </Button>
+                        <span className="size-1.5 rounded-full" style={{ background: compactAgentStatus.connected ? "#22c55e" : compactAgentStatus.enabled ? "#f59e0b" : theme.node.faint }} />
+                    </button>
                 </div>
             </div>
             <Modal title={t("canvas.shortcuts")} open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>

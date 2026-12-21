@@ -89,7 +89,7 @@ function AudioNodeFace({ node, theme, onRetry, onEmptyAudioAction, onAudioToolRe
         const btnClass = "flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition hover:bg-black/5 dark:hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40";
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-3" style={{ color: theme.node.placeholder }}>
-                <Music2 className="size-7 opacity-35" />
+                <Music2 className="size-14 opacity-25" strokeWidth={1.25} />
                 <span className="text-sm">{t("canvas.node.emptyAudio")}</span>
                 <div className="flex flex-wrap items-center justify-center gap-1">
                     {direct.map((item) => (

@@ -109,9 +109,10 @@ export type CanvasBuiltinPanelConfig = {
 };
 
 // 空状态直达动作（ComfyReel 第一批泳道4）：宿主（project.tsx）接线语义，内容渲染器只发动作。
-// 图片：upload=对本节点发起上传替换；imageToImage=进入参考选择模式，选中的已有图片连入本节点作参考；
+// 图片：upload=对本节点发起上传替换；assets=打开素材库，选中的图片填入本节点（UI 换新泳道 B）；
+// imageToImage=进入参考选择模式，选中的已有图片连入本节点作参考；
 // upscale=进入参考选择模式，选中图片先复制进本节点再对本节点打开高清放大（结果落在本节点旁，不留空孤儿节点）。
-export type CanvasEmptyImageAction = "upload" | "imageToImage" | "upscale";
+export type CanvasEmptyImageAction = "upload" | "assets" | "imageToImage" | "upscale";
 // 文本：textToVideo/music=在本节点下游建对应 generationMode 的配置节点并连线打开面板（不自动生成）；
 // reversePrompt=进入参考选择模式，选中图片后复用本节点作反推预设文本、建 text 配置连线；
 // importText=打开文本文件选择，读入内容填本节点。

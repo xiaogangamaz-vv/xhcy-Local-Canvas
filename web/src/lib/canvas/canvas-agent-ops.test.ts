@@ -299,3 +299,26 @@ describe("duplicate_nodes / group_nodes / director capture dispatch", () => {
         expect(result.nodes.length).toBe(1);
     });
 });
+
+describe("文本节点自适应尺寸（泳道 D）", () => {
+    test("add_node 未给宽高按内容派生且回执同尺寸；显式宽高视为手动尺寸", () => {
+        const auto = applyCanvasAgentOps(snapshot([]), [{ type: "add_node", id: "t", title: "文本", metadata: { content: "你好世界", status: "success" } }]);
+        expect([auto.nodes[0].width, auto.nodes[0].height]).toEqual([176, 96]);
+        expect(auto.receipt?.createdNodes[0]).toMatchObject({ width: 176, height: 96 });
+
+        const manual = applyCanvasAgentOps(snapshot([]), [{ type: "add_node", id: "t", title: "文本", width: 520, height: 400, metadata: { content: "你好世界", status: "success" } }]);
+        expect([manual.nodes[0].width, manual.nodes[0].height]).toEqual([520, 400]);
+        expect(manual.nodes[0].metadata?.textAutoSize).toBe(false);
+    });
+
+    test("update_node 改文本跟随尺寸；显式改宽高后不再跟随", () => {
+        const base = snapshot([{ ...node("t", 0, 0, 176, 96), title: "文本", metadata: { content: "你好", status: "success", fontSize: 14 } }]);
+        const grown = applyCanvasAgentOps(base, [{ type: "update_node", id: "t", metadata: { content: "字".repeat(120) } }]);
+        expect(grown.nodes[0].width).toBe(300);
+
+        const resized = applyCanvasAgentOps(grown, [{ type: "update_node", id: "t", patch: { width: 520, height: 400 } }]);
+        expect(resized.nodes[0].metadata?.textAutoSize).toBe(false);
+        const edited = applyCanvasAgentOps(resized, [{ type: "update_node", id: "t", metadata: { content: "短" } }]);
+        expect([edited.nodes[0].width, edited.nodes[0].height]).toEqual([520, 400]);
+    });
+});

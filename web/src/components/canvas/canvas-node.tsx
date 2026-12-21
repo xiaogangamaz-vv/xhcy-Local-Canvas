@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Hash, LoaderCircle, Lock, Puzzle, RefreshCw, Star, TriangleAlert, X } from "lucide-react";
+import { Hash, LoaderCircle, Lock, Plus, Puzzle, RefreshCw, Star, TriangleAlert, X } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
@@ -200,7 +200,10 @@ export const CanvasNode = React.memo(function CanvasNode({
     // 标题/内容编辑中、连线落点与参考图选择模式（这些状态下面板与反馈都依赖完整面）。
     const lodExempt = isSelected || isRelated || isFocusRelated || isConnectionTarget || hovered || isEditingContent || isEditingTitle || showPanel || Boolean(referenceSelectionState) || data.metadata?.status === "loading" || data.metadata?.status === "error";
     const effectiveLodTier: CanvasLodTier = lodExempt ? "full" : lodTier;
-    const imageBorderColor = isActive ? theme.selection.stroke : isRelated ? theme.node.muted : "transparent";
+    // UI 换新（泳道 B）：选中/焦点关联走细白边（activeStroke，深色白/浅色墨），
+    // 连线落点保留 selection 蓝区分连线语义；键盘焦点 outline 仍蓝（无障碍）。
+    const imageBorderColor = isConnectionTarget ? theme.selection.stroke : isSelected || isFocusRelated ? theme.node.activeStroke : isRelated ? theme.node.muted : "transparent";
+    const nodeRootRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
     const resizeRef = useRef({
@@ -283,8 +286,11 @@ export const CanvasNode = React.memo(function CanvasNode({
 
             const dx = (event.clientX - resizeRef.current.startX) / scale;
             const dy = (event.clientY - resizeRef.current.startY) / scale;
-            const minWidth = 220;
-            const minHeight = 160;
+            // 文本节点自适应小卡宽 176/高下限 96（text-node-size），手动拖拽下限与之对齐；
+            // dx/dy 已除以缩放，宽高全程世界坐标。
+            const isText = data.type === CanvasNodeType.Text;
+            const minWidth = isText ? 176 : 220;
+            const minHeight = isText ? 96 : 160;
             const startRight = resizeRef.current.startLeft + resizeRef.current.startWidth;
             const startBottom = resizeRef.current.startTop + resizeRef.current.startHeight;
             const fromLeft = resizeRef.current.corner.includes("left");
@@ -315,7 +321,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 y: fromTop ? startBottom - height : resizeRef.current.startTop,
             });
         },
-        [data.id, onResize, scale],
+        [data.id, data.type, onResize, scale],
     );
 
     const handleResizeUp = useCallback(() => {
@@ -445,6 +451,7 @@ export const CanvasNode = React.memo(function CanvasNode({
 
     return (
         <div
+            ref={nodeRootRef}
             data-node-id={data.id}
             data-connection-drag-state={connectionDragState}
             tabIndex={referenceSelectionState ? -1 : 0}
@@ -554,9 +561,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                 className="relative h-full w-full overflow-visible rounded-3xl border-2"
                 style={{
                     background: isGroup ? (groupColor ? `${groupColor}14` : "transparent") : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
-                    borderColor: isGroup ? (isGroupDropTarget || isActive ? theme.selection.stroke : groupColor || theme.node.stroke) : hasImageContent ? imageBorderColor : isActive ? theme.selection.stroke : connectionDragState === "connectable" ? theme.node.activeStroke : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
+                    borderColor: isGroup ? (isGroupDropTarget || isActive ? theme.selection.stroke : groupColor || theme.node.stroke) : hasImageContent ? imageBorderColor : isConnectionTarget ? theme.selection.stroke : isSelected || isFocusRelated ? theme.node.activeStroke : connectionDragState === "connectable" ? theme.node.activeStroke : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
                     borderStyle: isGroup ? "dashed" : "solid",
-                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${theme.selection.stroke}66, inset 0 0 0 999px ${theme.selection.stroke}10` : isActive ? `0 0 0 1px ${theme.selection.stroke}55` : connectionDragState === "connectable" ? `0 0 0 2px ${theme.node.activeStroke}66` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
+                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${theme.selection.stroke}66, inset 0 0 0 999px ${theme.selection.stroke}10` : isConnectionTarget ? `0 0 0 1px ${theme.selection.stroke}55` : isSelected || isFocusRelated ? `0 18px 48px rgba(0,0,0,.22)` : connectionDragState === "connectable" ? `0 0 0 2px ${theme.node.activeStroke}66` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
                 }}
                 onPointerDown={(event) => {
                     // 触摸/笔拖节点（#13）：兼容 mousedown 在触摸期不触发移动，转发同一入口并
@@ -758,11 +765,12 @@ export const CanvasNode = React.memo(function CanvasNode({
             {!referenceSelectionState && !isGroup ? <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} /> : null}
             {!referenceSelectionState && (definition?.hasSourceHandle ?? true) && data.type !== CanvasNodeType.Config ? <ConnectionHandleDot side="right" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
 
-            {/* Counter-scale the panel so its on-screen size stays constant while the canvas zooms. */}
+            {/* 下方宽参数面板（UI 换新泳道 B）：宽约节点 1.6 倍（钳 520–860），counter-scale 保持
+                屏幕尺寸恒定；视口钳制 flip/shift 在 NodePanelShell 内按实测 rect 修正，不跳出视口。 */}
             {showPanel && !isGroup && renderPanel ? (
-                <div className="absolute left-1/2 top-full z-[70] w-[600px] pt-4" style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: "top center" }} data-node-panel={data.id}>
+                <NodePanelShell nodeId={data.id} nodeWidth={data.width} scale={scale} positionKey={`${data.position.x},${data.position.y}`} nodeRootRef={nodeRootRef}>
                     {renderPanel(data)}
-                </div>
+                </NodePanelShell>
             ) : null}
         </div>
     );
@@ -932,6 +940,7 @@ function ResizeHandle({ corner, onMouseDown }: { corner: ResizeCorner; onMouseDo
 function ConnectionHandleDot({ side, visible, onMouseDown }: { side: "left" | "right"; visible: boolean; onMouseDown: (event: React.MouseEvent) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
+    // UI 换新（泳道 B，图2）：左右圆形 + 连接点，贴节点边外侧；拖线逻辑不变（onConnectStart）。
     return (
         <div
             className={`absolute top-1/2 z-30 flex size-12 -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity duration-150 ${
@@ -944,7 +953,72 @@ function ConnectionHandleDot({ side, visible, onMouseDown }: { side: "left" | "r
                 onMouseDown(event);
             }}
         >
-            <div className="size-3 rounded-full border-2 transition-all hover:scale-125" style={{ background: theme.node.panel, borderColor: theme.node.muted }} />
+            <div
+                className="grid size-7 place-items-center rounded-full border shadow-sm transition-transform hover:scale-110"
+                style={{ background: theme.toolbar.activeBg, borderColor: theme.toolbar.border, color: theme.node.text }}
+                aria-hidden="true"
+            >
+                <Plus className="size-4" />
+            </div>
+        </div>
+    );
+}
+
+/**
+ * 节点下方宽参数面板壳（UI 换新泳道 B）：宽约节点 1.6 倍（钳 520–860 屏幕 px），
+ * counter-scale 保持屏幕尺寸恒定。视口钳制：下方空间不足且上方更大时 flip 到节点上方；
+ * 横向溢出时 shift 回视口内（边距 12px）。判定用节点 rect 的两侧可用空间（防 flip 振荡），
+ * shift 用面板实测 rect 增量修正（已含当前 shift，收敛到目标）。面板内容高度变化
+ * （展开风格区/警告条）经 ResizeObserver 重测；缩放/节点移动经 scale 与位置依赖重测。
+ */
+function NodePanelShell({ nodeId, nodeWidth, scale, positionKey, nodeRootRef, children }: { nodeId: string; nodeWidth: number; scale: number; positionKey: string; nodeRootRef: React.RefObject<HTMLDivElement | null>; children: ReactNode }) {
+    const panelRef = useRef<HTMLDivElement>(null);
+    const [placement, setPlacement] = useState<{ flip: boolean; shiftX: number }>({ flip: false, shiftX: 0 });
+    const placementRef = useRef(placement);
+    placementRef.current = placement;
+    const panelWidth = Math.round(Math.min(860, Math.max(520, nodeWidth * 1.6)));
+
+    useEffect(() => {
+        const panel = panelRef.current;
+        if (!panel) return;
+        const measure = () => {
+            const nodeRect = nodeRootRef.current?.getBoundingClientRect();
+            const panelRect = panel.getBoundingClientRect();
+            if (!nodeRect || !panelRect.height) return;
+            const margin = 12;
+            const spaceBelow = window.innerHeight - nodeRect.bottom - margin;
+            const spaceAbove = nodeRect.top - margin;
+            const flip = panelRect.height > spaceBelow && spaceAbove > spaceBelow;
+            let shiftX = placementRef.current.shiftX;
+            if (panelRect.left < margin) shiftX += margin - panelRect.left;
+            else if (panelRect.right > window.innerWidth - margin) shiftX -= panelRect.right - (window.innerWidth - margin);
+            // 面板比视口还宽时左对齐边距，避免左右来回修正。
+            if (panelRect.width > window.innerWidth - margin * 2) shiftX += margin - panelRect.left;
+            if (flip !== placementRef.current.flip || Math.abs(shiftX - placementRef.current.shiftX) > 0.5) setPlacement({ flip, shiftX });
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(panel);
+        window.addEventListener("resize", measure);
+        return () => {
+            observer.disconnect();
+            window.removeEventListener("resize", measure);
+        };
+    }, [nodeRootRef, scale, panelWidth, positionKey]);
+
+    return (
+        <div
+            ref={panelRef}
+            className={`absolute left-1/2 z-[70] ${placement.flip ? "bottom-full pb-4" : "top-full pt-4"}`}
+            style={{
+                width: panelWidth,
+                transform: `translateX(calc(-50% + ${placement.shiftX / scale}px)) scale(${1 / scale})`,
+                transformOrigin: placement.flip ? "bottom center" : "top center",
+            }}
+            data-node-panel={nodeId}
+            data-panel-flip={placement.flip || undefined}
+        >
+            {children}
         </div>
     );
 }

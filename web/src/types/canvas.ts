@@ -100,6 +100,9 @@ export type CanvasNodeMetadata = {
     // 上传占位（ComfyReel #8）：文件选定即落节点 status=loading，uploading 区分「上传中」与「生成中」文案；上传完成/失败后清除。
     uploading?: boolean;
     fontSize?: number;
+    // 文本节点尺寸自适应开关（见 lib/canvas/text-node-size）：缺省/true = 按标题+正文派生宽高；
+    // 用户手动拖拽改尺寸后写 false 并尊重该尺寸，悬停工具栏「恢复自适应」写回 true。
+    textAutoSize?: boolean;
     generationMode?: CanvasGenerationMode;
     generationType?: CanvasImageGenerationType;
     model?: string;
