@@ -646,6 +646,8 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         videoTtsContent: node.metadata?.videoTtsContent ?? globalConfig.videoTtsContent,
         videoRestyleId: node.metadata?.videoRestyleId ?? globalConfig.videoRestyleId,
         videoOriginalSound: node.metadata?.videoOriginalSound ?? globalConfig.videoOriginalSound,
+        videoKeyframeId: node.metadata?.videoKeyframeId ?? globalConfig.videoKeyframeId,
+        videoMaskId: node.metadata?.videoMaskId ?? globalConfig.videoMaskId,
         audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
         audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,

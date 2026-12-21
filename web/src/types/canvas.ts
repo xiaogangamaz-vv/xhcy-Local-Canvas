@@ -138,6 +138,8 @@ export type CanvasNodeMetadata = {
     videoTtsContent?: string;
     videoRestyleId?: string;
     videoOriginalSound?: string;
+    videoKeyframeId?: string;
+    videoMaskId?: string;
     audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: string;

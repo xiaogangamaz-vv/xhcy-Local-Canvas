@@ -71,6 +71,8 @@ export type AiConfig = {
     videoTtsContent?: string;
     videoRestyleId?: string;
     videoOriginalSound?: string;
+    videoKeyframeId?: string;
+    videoMaskId?: string;
     systemPrompt: string;
     reasoningEffort: ReasoningEffort;
     models: string[];

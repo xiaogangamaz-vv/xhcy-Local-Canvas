@@ -276,7 +276,9 @@ export function supportsExtremeImageRatio(input: { model: string; baseUrl: strin
  *   output_format 只控制底图、各图层恒为透明 PNG；输出 1 张底图（z_index=0）+
  *   最多 16 张透明图层（z_index≥1，带 name/description/bounding_box）。
  *   5.5 的 layer_decomposition_options.max_images/text_recognition 在 5.0 两档不支持，不发。
- * - 平台侧参数登记（size 档位/n 是否照收）无公开规格、真调用未做：请求体只发
+ * - 平台侧参数登记无公开图像规格接口（/api/image/models 实查 404）：size 档位
+ *   auto/1K/1.5K/2K 与最多 16 层出处为广场文案登记（2026-12-21 复核，与上游公开规格一致），
+ *   平台是否照收无机器可读契约、真调用未做：请求体只发
  *   model/prompt/image/response_format/n=1 与用户显式选的 size 档位，失败原文显形。
  */
 export const LAYER_DECOMPOSITION_MODEL_IDS = ["seedream-v5-flash/layer-decomposition", "seedream-v5-pro/layer-decomposition"] as const;

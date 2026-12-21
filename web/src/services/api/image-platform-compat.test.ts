@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { AxiosError, CanceledError } from "axios";
 
-import { buildLayerDecompositionBody, buildPlatformGenerationBody, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, isPlatformImageChannel, parseLayerDecompositionPayload, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformRequestRuns, supportsExtremeImageRatio } from "./image-platform-compat";
+import { buildLayerDecompositionBody, buildPlatformGenerationBody, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, isPlatformImageChannel, LAYER_DECOMPOSITION_MAX_LAYERS, LAYER_DECOMPOSITION_SIZE_TIERS, parseLayerDecompositionPayload, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformRequestRuns, supportsExtremeImageRatio } from "./image-platform-compat";
 
 describe("isPlatformImageChannel", () => {
     test("matches the exact host with or without path and scheme variants", () => {
@@ -268,6 +268,14 @@ describe("extreme ratio matrix（泳道 E）", () => {
 });
 
 describe("layer decomposition contract（泳道 E）", () => {
+    test("size 档位与层数上限登记（出处：广场文案 auto/1K/1.5K/2K、最多 16 层；无公开图像规格接口）", () => {
+        expect([...LAYER_DECOMPOSITION_SIZE_TIERS]).toEqual(["auto", "1K", "1.5K", "2K"]);
+        expect(LAYER_DECOMPOSITION_MAX_LAYERS).toBe(16);
+        for (const tier of ["1K", "1.5K", "2K"] as const) {
+            expect(buildLayerDecompositionBody({ model: "seedream-v5-flash/layer-decomposition", image: "u", sizeTier: tier }).size).toBe(tier);
+        }
+        expect(() => buildLayerDecompositionBody({ model: "seedream-v5-flash/layer-decomposition", image: "u", sizeTier: "4K" as never })).toThrow("size 只支持");
+    });
     test("模型 id 判定与请求体：不发 background/layer_decomposition/options", () => {
         expect(isLayerDecompositionModel("seedream-v5-flash/layer-decomposition")).toBe(true);
         expect(isLayerDecompositionModel("seedream-v5.5")).toBe(false);

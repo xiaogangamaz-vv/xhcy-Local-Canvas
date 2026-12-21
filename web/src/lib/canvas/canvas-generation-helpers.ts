@@ -178,6 +178,8 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         videoTtsContent: node?.metadata?.videoTtsContent ?? config.videoTtsContent,
         videoRestyleId: node?.metadata?.videoRestyleId ?? config.videoRestyleId,
         videoOriginalSound: node?.metadata?.videoOriginalSound ?? config.videoOriginalSound,
+        videoKeyframeId: node?.metadata?.videoKeyframeId ?? config.videoKeyframeId,
+        videoMaskId: node?.metadata?.videoMaskId ?? config.videoMaskId,
         audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,

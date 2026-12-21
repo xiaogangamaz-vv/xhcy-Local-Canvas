@@ -1,18 +1,24 @@
 /**
- * 平台渠道（ai.xhcyai.org）PixVerse / Kling 视频模型能力声明与请求体组装（ComfyReel 收尾泳道 D）。
+ * 平台渠道（ai.xhcyai.org）视频模型能力声明与请求体组装（ComfyReel 收尾泳道 D + 参数漂移修复批）。
  *
- * 契约出处（2026-12-18 只读核查，零付费）：
+ * 契约出处（只读核查，零付费）：
  * - GET /api/video/models：PixVerse 11 模型全带 contract 字段（required/optional/exactly_one_of/
  *   enums/defaults/lookup/notes），resolutions/min_duration/max_duration/ratios/prompt_max/limits
  *   与下表逐项对齐；catalog_only 只表示平台 Studio 无卡片，规格公开给 API/节点使用。
  * - lookup 接口实测 200：GET /v1/video/pixverse/tts-speakers（33 个说话人）、
  *   GET /v1/video/pixverse/restyle-list（8 个预设风格）。
- * - Kling 三模型（kling-4.5-preview / kling-video-4.0 / kling-video-4.0-flash）规格已在
- *   /api/video/models 登记（2026-12-18 集成泳道按登记口径更新）：preview 3–45 秒、480P/1080P、
- *   text/first_last_frame、参考图≤2；4.0 3–30 秒、720P/1080P/4K、含 reference、参考图≤10；
- *   flash 3–20 秒、720P、text/reference（参考图上限登记未给，暂沿用 2）。参数面按登记规格出
- *   时长/分辨率档，音频/水印开关仍无契约字段不下发；组装字段契约未随规格给出，contractVerified
- *   保持 false、请求仍走通用组装，真调用验收未做，不凭登记文案发明字段名。
+ * - Kling 三模型 / HappyWan 两模型 / Wan 3.0 两模型（2026-12-21 复查现网规格 + contract 字段）：
+ *   规格已登记，组装按登记字段对齐（content.text/image_url/video_url/audio_url + role、
+ *   resolution/duration/ratio/watermark/generate_audio/seed 等 optional 字段），contractVerified
+ *   表示「规格已登记且组装按登记字段」，不表示付费真调用验证过——付费实测未做，参数面文案明示。
+ *   登记口径：preview 3–45 秒、480P/1080P、文生/首尾帧、图≤2、画幅含 adaptive、prompt≤2500、
+ *   不收参考图/参考视频；4.0 3–30 秒、720P/1080P/4K、参考图≤10、参考视频≤5；flash 3–20 秒、
+ *   720P、文生/首帧/参考、参考图≤10（旧写死 2 已修正）、参考视频≤5、不收尾帧；
+ *   happywan(/prime) 2–45 秒（可智能时长 -1）、480P/720P/1080P、画幅含 adaptive、prompt≤25000、
+ *   参考图≤50/视频≤10/音频≤10；wan3.0-video(/prime) 2–30 秒（可智能时长 -1）、480P/720P/1080P、
+ *   画幅含 adaptive 且无 21:9、prompt≤20000、参考图≤10/视频≤5/音频≤5。
+ *   未接的登记字段（元素/音色/HDR/prompt_mode/draft_id、参考任务类型/输出格式/返回尾帧、
+ *   文件/链接/prompt_extend）一律不下发，参数面明示，不发明字段值。
  *
  * 纪律：契约明确的才接线；契约拒绝的字段（prompt/ratio/size/seed 等）一律不发；
  * 输入组合不满足契约时发送前抛错（带模型名与缺什么），不发出去撞 400、不静默丢弃用户输入
@@ -20,13 +26,18 @@
  * 本模块为纯函数（不 import axios/i18n），错误以 key + 中文兜底 + 参数返回，服务层本地化。
  */
 
-export type VideoModelFamily = "pixverse" | "kling";
+export type VideoModelFamily = "pixverse" | "kling" | "happywan" | "wan";
 
 export type VideoModelCapability = {
     id: string;
     family: VideoModelFamily;
-    /** 组装契约是否已核实并按契约组装（Kling 规格已登记、参数面按登记规格，但组装字段契约未给，为 false 走通用组装）。 */
+    /**
+     * 规格是否已在公开规格接口登记且组装按登记 contract 字段对齐（true 走契约组装）。
+     * 注意：规格已登记 ≠ 付费真调用验证；Kling/HappyWan/Wan 付费实测未做，文案须区分明示。
+     */
     contractVerified: boolean;
+    /** 是否支持智能时长（duration=-1，HappyWan/Wan 登记字段）。 */
+    smartDuration?: boolean;
     /** 画布入口是否已接线（false = 明示门控，发送前拦截说明缺什么）。 */
     entryWired: boolean;
     /** 合法分辨率档（大写 P 口径）；空数组 = 契约未登记，不限制。 */
@@ -136,7 +147,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
         seed: false, generateAudio: false, watermark: false,
         modelVersions: [],
         hintKey: "pixverseSubjectSwap",
-        hintDefault: "主体替换：连 1 个视频 + 1 张替换图，平台自动检测可替换主体。当前只接自动检测，不支持手动指定区域/蒙版（不是区域编辑）；提示词/音频/画幅不参与。源视频上限 100MB、长边 1920px。",
+        hintDefault: "主体替换：连 1 个视频 + 1 张替换图。遮罩 ID 留空时平台自动检测可替换主体；填 keyframe_id + mask_id 则指定遮罩（mask_id 必须与同一次遮罩选择流程的 keyframe_id 成对，画布内遮罩选择流程未接，ID 需先经平台 mask-selection 接口取得）。提示词/音频/画幅不参与。源视频上限 100MB、长边 1920px。",
     },
     "pixverse-video-restyle": {
         id: "pixverse-video-restyle", family: "pixverse", contractVerified: true, entryWired: true,
@@ -185,26 +196,95 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     },
 };
 
-const KLING_HINT = "Kling 三模型规格已在平台公开规格接口登记，参数面按登记规格：kling-4.5-preview 3–45 秒、480P/1080P、文生/首尾帧、参考图≤2；kling-video-4.0 3–30 秒、720P/1080P/4K、含参考图模式、参考图≤10；kling-video-4.0-flash 3–20 秒、720P、文生/参考图。音频/水印开关仍无契约字段，不下发；请求走通用组装，真调用验收未做，不承诺参数全对齐。";
-const KLING_SPECS: Record<string, { resolutions: string[]; maxDuration: number; imageMax: number }> = {
-    "kling-4.5-preview": { resolutions: ["480P", "1080P"], maxDuration: 45, imageMax: 2 },
-    "kling-video-4.0": { resolutions: ["720P", "1080P", "4K"], maxDuration: 30, imageMax: 10 },
-    "kling-video-4.0-flash": { resolutions: ["720P"], maxDuration: 20, imageMax: 2 },
-};
-for (const [id, spec] of Object.entries(KLING_SPECS)) {
-    VIDEO_MODEL_CAPABILITIES[id] = {
-        id, family: "kling", contractVerified: false, entryWired: true,
-        resolutions: spec.resolutions, minDuration: 3, maxDuration: spec.maxDuration,
-        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
-        promptMax: 0, prompt: "required",
-        imageInput: { min: 0, max: spec.imageMax }, videoInput: { min: 0, max: 0 }, audioInput: { min: 0, max: 0 },
+// Kling / HappyWan / Wan 3.0 能力声明（2026-12-21 现网 /api/video/models 实查登记值）。
+// 组装按登记 contract 字段（见 buildContentContractBody）；付费真调用未做，hint 明示区分。
+const KLING_RATIOS = ["21:9", "16:9", "9:16", "1:1", "4:3", "3:4", "adaptive"];
+Object.assign(VIDEO_MODEL_CAPABILITIES, {
+    "kling-4.5-preview": {
+        id: "kling-4.5-preview", family: "kling", contractVerified: true, entryWired: true,
+        resolutions: ["480P", "1080P"], minDuration: 3, maxDuration: 45,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive"],
+        promptMax: 2500, prompt: "optional",
+        imageInput: { min: 0, max: 2 }, videoInput: { min: 0, max: 0 }, audioInput: { min: 0, max: 0 },
         sourceVideoMaxMb: 0, sourceVideoMaxLongEdgePx: 0,
-        seed: false, generateAudio: false, watermark: false,
+        seed: false, generateAudio: false, watermark: true,
         modelVersions: [],
-        hintKey: "klingUnverified",
-        hintDefault: KLING_HINT,
-    };
-}
+        hintKey: "klingPreview",
+        hintDefault: "规格已登记、组装按登记字段（付费实测未做）：文生/首尾帧，480P/1080P，3–45 秒，画幅含 adaptive，提示词≤2500 字，首尾帧图≤2；不收参考图/参考视频/音频/seed，草稿转正片与 prompt_mode 未接。文生必填提示词，连首尾帧时可省略。",
+    },
+    "kling-video-4.0": {
+        id: "kling-video-4.0", family: "kling", contractVerified: true, entryWired: true,
+        resolutions: ["720P", "1080P", "4K"], minDuration: 3, maxDuration: 30,
+        ratios: KLING_RATIOS,
+        promptMax: 2500, prompt: "optional",
+        imageInput: { min: 0, max: 10 }, videoInput: { min: 0, max: 5 }, audioInput: { min: 0, max: 0 },
+        sourceVideoMaxMb: 0, sourceVideoMaxLongEdgePx: 0,
+        seed: false, generateAudio: false, watermark: true,
+        modelVersions: [],
+        hintKey: "kling40",
+        hintDefault: "规格已登记、组装按登记字段（付费实测未做）：文生/首尾帧/全能参考，720P/1080P/4K，3–30 秒，画幅含 adaptive，提示词≤2500 字，参考图≤10、参考视频≤5；首尾帧模式只连首尾 2 张，参考素材请切全能参考模式。元素/音色/HDR/原生音频开关未接，seed 不收。文生与全能参考必填提示词。",
+    },
+    "kling-video-4.0-flash": {
+        id: "kling-video-4.0-flash", family: "kling", contractVerified: true, entryWired: true,
+        resolutions: ["720P"], minDuration: 3, maxDuration: 20,
+        ratios: KLING_RATIOS,
+        promptMax: 2500, prompt: "optional",
+        imageInput: { min: 0, max: 10 }, videoInput: { min: 0, max: 5 }, audioInput: { min: 0, max: 0 },
+        sourceVideoMaxMb: 0, sourceVideoMaxLongEdgePx: 0,
+        seed: false, generateAudio: false, watermark: true,
+        modelVersions: [],
+        hintKey: "klingFlash",
+        hintDefault: "规格已登记、组装按登记字段（付费实测未做）：文生/首帧/全能参考，仅 720P，3–20 秒，画幅含 adaptive，提示词≤2500 字，参考图≤10、参考视频≤5；不收尾帧/中间帧/音色/HDR，元素与原生音频开关未接，seed 不收。文生与全能参考必填提示词。",
+    },
+    happywan: {
+        id: "happywan", family: "happywan", contractVerified: true, entryWired: true, smartDuration: true,
+        resolutions: ["480P", "720P", "1080P"], minDuration: 2, maxDuration: 45,
+        ratios: ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        promptMax: 25000, prompt: "optional",
+        imageInput: { min: 0, max: 50 }, videoInput: { min: 0, max: 10 }, audioInput: { min: 0, max: 10 },
+        sourceVideoMaxMb: 0, sourceVideoMaxLongEdgePx: 0,
+        seed: false, generateAudio: true, watermark: true,
+        modelVersions: [],
+        hintKey: "happywan",
+        hintDefault: "规格已登记、组装按登记字段（付费实测未做）：文生/首尾帧/全能参考，480P/720P/1080P，2–45 秒或智能时长，画幅含 adaptive（默认），提示词≤25000 字，参考图≤50、参考视频≤10、参考音频≤10；首尾帧不能与参考素材混连。参考任务类型/输出格式/返回尾帧开关未接（走平台默认），seed 不收。",
+    },
+    "happywan-prime": {
+        id: "happywan-prime", family: "happywan", contractVerified: true, entryWired: true, smartDuration: true,
+        resolutions: ["480P", "720P", "1080P"], minDuration: 2, maxDuration: 45,
+        ratios: ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        promptMax: 25000, prompt: "optional",
+        imageInput: { min: 0, max: 50 }, videoInput: { min: 0, max: 10 }, audioInput: { min: 0, max: 10 },
+        sourceVideoMaxMb: 0, sourceVideoMaxLongEdgePx: 0,
+        seed: false, generateAudio: true, watermark: true,
+        modelVersions: [],
+        hintKey: "happywanPrime",
+        hintDefault: "规格已登记、组装按登记字段（付费实测未做）：文生/首尾帧/全能参考，480P/720P/1080P，2–45 秒或智能时长，画幅含 adaptive（默认），提示词≤25000 字，参考图≤50、参考视频≤10、参考音频≤10；首尾帧不能与参考素材混连，参考视频另行计费。参考任务类型/输出格式/返回尾帧开关未接（走平台默认），seed 不收。",
+    },
+    "wan3.0-video": {
+        id: "wan3.0-video", family: "wan", contractVerified: true, entryWired: true, smartDuration: true,
+        resolutions: ["480P", "720P", "1080P"], minDuration: 2, maxDuration: 30,
+        ratios: ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        promptMax: 20000, prompt: "optional",
+        imageInput: { min: 0, max: 10 }, videoInput: { min: 0, max: 5 }, audioInput: { min: 0, max: 5 },
+        sourceVideoMaxMb: 0, sourceVideoMaxLongEdgePx: 0,
+        seed: true, generateAudio: true, watermark: true,
+        modelVersions: [],
+        hintKey: "wan30",
+        hintDefault: "规格已登记、组装按登记字段（付费实测未做）：文生/首尾帧/全能参考，480P/720P/1080P，2–30 秒或智能时长，画幅含 adaptive（默认，无 21:9），提示词≤20000 字，参考图≤10、参考视频≤5、参考音频≤5；首尾帧不能与参考素材混连。文件/链接输入与 prompt_extend 开关未接。",
+    },
+    "wan3.0-video-prime": {
+        id: "wan3.0-video-prime", family: "wan", contractVerified: true, entryWired: true, smartDuration: true,
+        resolutions: ["480P", "720P", "1080P"], minDuration: 2, maxDuration: 30,
+        ratios: ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        promptMax: 20000, prompt: "optional",
+        imageInput: { min: 0, max: 10 }, videoInput: { min: 0, max: 5 }, audioInput: { min: 0, max: 5 },
+        sourceVideoMaxMb: 0, sourceVideoMaxLongEdgePx: 0,
+        seed: true, generateAudio: true, watermark: true,
+        modelVersions: [],
+        hintKey: "wan30Prime",
+        hintDefault: "规格已登记、组装按登记字段（付费实测未做）：文生/首尾帧/全能参考，480P/720P/1080P，2–30 秒或智能时长，画幅含 adaptive（默认，无 21:9），提示词≤20000 字，参考图≤10、参考视频≤5、参考音频≤5；首尾帧不能与参考素材混连。文件/链接输入与 prompt_extend 开关未接。",
+    },
+} satisfies Record<string, VideoModelCapability>);
 
 /** 按模型 id 查能力声明（大小写不敏感、去空白）；未登记返回 undefined，走通用组装。 */
 export function videoModelCapability(model: string): VideoModelCapability | undefined {
@@ -235,6 +315,11 @@ export type VideoContractInput = {
     videoMode: string;
     seed?: number;
     generateAudio: boolean;
+    /** 水印开关（契约登记 watermark 的模型才下发 true；关/未登记不下发）。 */
+    watermark?: boolean;
+    /** pixverse-subject-swap 指定遮罩（contract optional keyframe_id/mask_id，成对语义见组装校验）。 */
+    keyframeId?: string;
+    maskId?: string;
     /** pixverse-video 子模式手动选择：空/auto = 按输入判定。 */
     subMode?: string;
     modelVersion?: string;
@@ -337,8 +422,8 @@ function checkPromptLength(capability: VideoModelCapability, prompt: string): Vi
 }
 
 /**
- * 按契约组装平台视频创建请求体。只对 contractVerified 的 PixVerse 模型调用；
- * Kling（规格已登记、组装字段契约未给）与未登记模型由服务层走通用组装，不进这里。
+ * 按契约组装平台视频创建请求体。只对 contractVerified 模型调用（PixVerse 11 +
+ * Kling/HappyWan/Wan 7，规格已登记、组装按登记字段，付费实测未做）；未登记模型由服务层走通用组装。
  */
 export function buildContractVideoBody(input: VideoContractInput): VideoContractResult {
     const capability = videoModelCapability(input.model);
@@ -355,6 +440,7 @@ export function buildContractVideoBody(input: VideoContractInput): VideoContract
     const base: Record<string, unknown> = { model: capability.id };
     if (resolution) base.resolution = resolution;
 
+    if (capability.family !== "pixverse") return buildContentContractBody(capability, input, base, prompt);
     if (capability.id === "pixverse-video") return buildPixverseVideoBody(capability, input, base, prompt);
     if (capability.id === "pixverse-multi-transition") return buildMultiTransitionBody(capability, input, base, prompt);
 
@@ -407,6 +493,17 @@ export function buildContractVideoBody(input: VideoContractInput): VideoContract
         case "pixverse-motion-control":
         case "pixverse-subject-swap": {
             content.push(imageItem(input.imageUrls[0]), videoItem(input.videoUrls[0]));
+            if (capability.id === "pixverse-subject-swap") {
+                // contract optional keyframe_id/mask_id：留空 = 自动检测；mask_id 必须带同一次
+                // mask-selection 流程的 keyframe_id，单独填 mask_id 发送前拦截明示，不发出去撞错。
+                const keyframeId = (input.keyframeId || "").trim();
+                const maskId = (input.maskId || "").trim();
+                if (maskId && !keyframeId) {
+                    return fail("videoContractMaskRequiresKeyframe", "模型 {{model}} 指定遮罩时 mask_id 必须与同一次遮罩选择流程的 keyframe_id 成对填写；当前只填了 mask_id，请补 keyframe_id 或清空两者改自动检测（未提交、未计费）。", { model: capability.id });
+                }
+                if (keyframeId) base.keyframe_id = keyframeId;
+                if (maskId) base.mask_id = maskId;
+            }
             break;
         }
         case "pixverse-sound-effect": {
@@ -582,4 +679,114 @@ function buildMultiTransitionBody(capability: VideoModelCapability, input: Video
         ...(index === 0 && prompt ? { prompt } : {}),
     }));
     return { ok: true, body: base, mode: "multi_transition" };
+}
+
+/**
+ * Kling / HappyWan / Wan 3.0 组装（2026-12-21 现网 contract 登记字段）：
+ * - 路由由 content 推断（登记 notes）：只有提示词 = 文生，帧图 = 图生，参考素材 = 全能参考；
+ *   画布 videoMode 决定图片角色（frames → first_frame/last_frame，reference → reference_image），
+ *   角色显式下发（Kling 默认 first_frame、HappyWan/Wan 默认 reference_image，不靠默认值猜）。
+ * - 参考视频/音频按登记上限拦截；视频不带 role（Kling 登记默认 reference_video，base_video 未接）。
+ * - 画幅只下发登记枚举内取值（含 adaptive）；auto/未选不下发走平台默认（Kling 16:9、HappyWan/Wan adaptive）；
+ *   枚举外画幅（如 Wan 的 21:9）发送前拦截明示，不静默换画幅。
+ * - generate_audio 只对登记该字段的 HappyWan/Wan 下发布尔值（平台默认 true，关时必须显式 false）；
+ *   watermark 登记为 optional，开时下发 true、关时不下发；seed 只对 Wan 下发并校验登记值域。
+ * - 未接登记字段（元素/音色/HDR/prompt_mode/draft_id、参考任务类型/输出格式/返回尾帧、
+ *   文件/链接/prompt_extend）不下发，参数面 hint 明示。付费真调用未做。
+ */
+function buildContentContractBody(capability: VideoModelCapability, input: VideoContractInput, base: Record<string, unknown>, prompt: string): VideoContractResult {
+    const smartDuration = Boolean(capability.smartDuration) && input.duration === -1;
+    if (!smartDuration) {
+        const durationError = checkDuration(capability, input.duration);
+        if (durationError) return durationError;
+    }
+    for (const [kind, count] of [["image", input.imageUrls.length], ["video", input.videoUrls.length], ["audio", input.audioUrls.length]] as const) {
+        const countError = checkCount(capability, kind, count);
+        if (countError) return countError;
+    }
+    const lengthError = checkPromptLength(capability, prompt);
+    if (lengthError) return lengthError;
+
+    const ratio = input.ratio.trim();
+    if (ratio && ratio !== "auto") {
+        if (!capability.ratios.includes(ratio)) {
+            return fail("videoContractRatioUnsupported", "模型 {{model}} 不支持 {{ratio}} 画幅（登记画幅：{{ratios}}）；请在视频参数里改选后再生成（未提交、未计费）。", {
+                model: capability.id, ratio, ratios: capability.ratios.join(" / "),
+            });
+        }
+        base.ratio = ratio;
+    }
+
+    const mode = input.videoMode === "reference" ? "reference" : "frames";
+    const images = input.imageUrls.length;
+    const videos = input.videoUrls.length;
+    const audios = input.audioUrls.length;
+    let imageRoles: string[];
+    let promptRequired: boolean;
+
+    if (capability.id === "kling-4.5-preview") {
+        // 登记：reference_image / video_url / element / voice / audio 均被拒，只收文生与首尾帧。
+        if (mode === "reference" && images > 0) {
+            return fail("videoContractReferenceImagesRejected", "模型 {{model}} 不收参考图（当前全能参考模式连了 {{count}} 张）；请切首尾帧模式连首/尾帧图，或断开图片走文生（未提交、未计费）。", {
+                model: capability.id, count: images,
+            });
+        }
+        imageRoles = images === 0 ? [] : images === 1 ? ["first_frame"] : ["first_frame", "last_frame"];
+        promptRequired = images === 0;
+    } else if (capability.id === "kling-video-4.0-flash") {
+        // 登记：单张首帧可收，last_frame / middle_frame 被拒；参考素材走全能参考。
+        if (mode === "frames" && images > 1) {
+            return fail("videoContractLastFrameRejected", "模型 {{model}} 不收尾帧（首尾帧模式当前连了 {{count}} 张图）；只连 1 张首帧，或切全能参考模式把图片作参考图（未提交、未计费）。", {
+                model: capability.id, count: images,
+            });
+        }
+        imageRoles = mode === "reference" ? input.imageUrls.map(() => "reference_image") : images === 1 ? ["first_frame"] : [];
+        promptRequired = mode === "reference" || images === 0;
+    } else if (capability.family === "kling") {
+        // kling-video-4.0：首尾帧模式只收首/尾 2 张，更多图片必须切全能参考，不静默丢图。
+        if (mode === "frames" && images > 2) {
+            return fail("videoContractFrameImagesTooMany", "模型 {{model}} 首尾帧模式只收首/尾 2 张图，当前连了 {{count}} 张；请切全能参考模式作参考图，或断开多余图片（未提交、未计费）。", {
+                model: capability.id, count: images,
+            });
+        }
+        imageRoles = mode === "reference" ? input.imageUrls.map(() => "reference_image") : images === 0 ? [] : images === 1 ? ["first_frame"] : ["first_frame", "last_frame"];
+        promptRequired = mode === "reference" || images === 0;
+    } else {
+        // HappyWan / Wan：首尾帧不能与参考素材混连（登记 notes）；提示词与素材至少给一样。
+        if (mode === "frames" && images > 2) {
+            return fail("videoContractFrameImagesTooMany", "模型 {{model}} 首尾帧模式只收首/尾 2 张图，当前连了 {{count}} 张；请切全能参考模式作参考图，或断开多余图片（未提交、未计费）。", {
+                model: capability.id, count: images,
+            });
+        }
+        if (mode === "frames" && images > 0 && (videos > 0 || audios > 0)) {
+            return fail("videoContractFramesMixedReference", "模型 {{model}} 首尾帧不能与参考视频/音频混连；请切全能参考模式，或断开参考素材只留首尾帧（未提交、未计费）。", { model: capability.id });
+        }
+        imageRoles = mode === "reference" ? input.imageUrls.map(() => "reference_image") : images === 0 ? [] : images === 1 ? ["first_frame"] : ["first_frame", "last_frame"];
+        promptRequired = false;
+        if (!prompt && images + videos + audios === 0) {
+            return fail("videoContractPromptOrMediaRequired", "模型 {{model}} 需要提示词或参考素材至少一样，当前两者都没有；请填写提示词或连接参考图/视频/音频后再生成（未提交、未计费）。", { model: capability.id });
+        }
+    }
+    if (promptRequired && !prompt) {
+        return fail("videoContractPromptRequired", "模型 {{model}} 的 {{mode}} 模式需要填写提示词；请补齐后再生成（未提交、未计费）。", {
+            model: capability.id, mode: mode === "reference" ? "reference" : "text",
+        });
+    }
+
+    base.duration = input.duration;
+    if (capability.generateAudio) base.generate_audio = input.generateAudio;
+    if (capability.watermark && input.watermark) base.watermark = true;
+    if (capability.family === "wan" && input.seed !== undefined) {
+        if (input.seed !== -1 && (input.seed < 0 || input.seed > 2147483647)) {
+            return fail("videoContractWanSeedRange", "模型 {{model}} 的 seed 须为 -1 或 0–2147483647 之间，当前 {{seed}}；请调整后再生成（未提交、未计费）。", { model: capability.id, seed: input.seed });
+        }
+        base.seed = input.seed;
+    }
+    const content: Array<Record<string, unknown>> = [];
+    if (prompt) content.push(textItem(prompt));
+    input.imageUrls.forEach((url, index) => content.push({ type: "image_url", image_url: { url }, role: imageRoles[index] }));
+    input.videoUrls.forEach((url) => content.push(videoItem(url)));
+    input.audioUrls.forEach((url) => content.push(audioItem(url)));
+    base.content = content;
+    return { ok: true, body: base, mode: mode === "reference" ? "reference" : images > 0 ? "frames" : "text" };
 }

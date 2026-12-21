@@ -57,23 +57,29 @@ describe("capability table", () => {
         expect(pixverse.filter((item) => !item.entryWired).map((item) => item.id).sort()).toEqual(["pixverse-real-estate-agent", "pixverse-vibemv-agent"]);
     });
 
-    test("kling three models registered specs, generic assembly (no contract fields for audio/watermark)", () => {
-        // 登记口径（/api/video/models，2026-12-18）：参数面按登记规格，组装仍通用、真调用未验收。
-        const expected: Record<string, { resolutions: string[]; maxDuration: number; imageMax: number }> = {
-            "kling-4.5-preview": { resolutions: ["480P", "1080P"], maxDuration: 45, imageMax: 2 },
-            "kling-video-4.0": { resolutions: ["720P", "1080P", "4K"], maxDuration: 30, imageMax: 10 },
-            "kling-video-4.0-flash": { resolutions: ["720P"], maxDuration: 20, imageMax: 2 },
+    test("kling three models: registered specs, assembly per registered fields (flash ref images 10, adaptive, prompt 2500)", () => {
+        // 登记口径（/api/video/models，2026-12-21 实查）：规格已登记、组装按登记字段，付费实测未做。
+        const expected: Record<string, { resolutions: string[]; maxDuration: number; imageMax: number; videoMax: number }> = {
+            "kling-4.5-preview": { resolutions: ["480P", "1080P"], maxDuration: 45, imageMax: 2, videoMax: 0 },
+            "kling-video-4.0": { resolutions: ["720P", "1080P", "4K"], maxDuration: 30, imageMax: 10, videoMax: 5 },
+            "kling-video-4.0-flash": { resolutions: ["720P"], maxDuration: 20, imageMax: 10, videoMax: 5 },
         };
         for (const [id, spec] of Object.entries(expected)) {
             const capability = videoModelCapability(id);
-            expect(capability?.contractVerified).toBe(false);
+            expect(capability?.contractVerified).toBe(true);
+            expect(capability?.entryWired).toBe(true);
             expect(capability?.minDuration).toBe(3);
             expect(capability?.maxDuration).toBe(spec.maxDuration);
             expect(capability?.resolutions).toEqual(spec.resolutions);
             expect(capability?.imageInput.max).toBe(spec.imageMax);
+            expect(capability?.videoInput.max).toBe(spec.videoMax);
+            expect(capability?.audioInput.max).toBe(0);
+            expect(capability?.ratios).toContain("adaptive");
+            expect(capability?.promptMax).toBe(2500);
             expect(capability?.generateAudio).toBe(false);
-            expect(capability?.watermark).toBe(false);
-            expect(capability?.hintDefault).toContain("规格已在平台公开规格接口登记");
+            expect(capability?.watermark).toBe(true);
+            expect(capability?.seed).toBe(false);
+            expect(capability?.hintDefault).toContain("规格已登记、组装按登记字段（付费实测未做）");
         }
         // 登记档位换算不静默升档：preview 选 720 落 480P，4.0 选 4K 保持 4K，flash 恒 720P。
         expect(resolveContractResolution(videoModelCapability("kling-4.5-preview")!, "720")).toBe("480P");
@@ -224,11 +230,15 @@ describe("motion control / subject swap / restyle / upscale / sound effect", () 
         );
     });
 
-    test("subject swap: auto-detect only, no mask fields invented", () => {
-        const { body } = okBody({ model: "pixverse-subject-swap", imageUrls: [IMG], videoUrls: [VID] });
-        expect("mask_id" in body).toBe(false);
-        expect("keyframe_id" in body).toBe(false);
-        expect(body.content).toHaveLength(2);
+    test("subject swap: empty mask ids auto-detect; paired ids sent; mask without keyframe blocked", () => {
+        const auto = okBody({ model: "pixverse-subject-swap", imageUrls: [IMG], videoUrls: [VID] });
+        expect("mask_id" in auto.body).toBe(false);
+        expect("keyframe_id" in auto.body).toBe(false);
+        expect(auto.body.content).toHaveLength(2);
+        const specified = okBody({ model: "pixverse-subject-swap", imageUrls: [IMG], videoUrls: [VID], keyframeId: "kf-1", maskId: "mask-2" });
+        expect(specified.body.keyframe_id).toBe("kf-1");
+        expect(specified.body.mask_id).toBe("mask-2");
+        expect(errKey({ model: "pixverse-subject-swap", imageUrls: [IMG], videoUrls: [VID], maskId: "mask-2" })).toBe("videoContractMaskRequiresKeyframe");
     });
 
     test("restyle: preset xor text, 16s cap, seed range", () => {
@@ -260,6 +270,126 @@ describe("motion control / subject swap / restyle / upscale / sound effect", () 
     test("agent models gated with explicit reason, unknown model refused", () => {
         expect(errKey({ model: "pixverse-vibemv-agent", audioUrls: [AUD], duration: 30 })).toBe("videoContractEntryGated");
         expect(errKey({ model: "pixverse-real-estate-agent", imageUrls: [IMG, IMG, IMG, IMG, IMG] })).toBe("videoContractEntryGated");
-        expect(errKey({ model: "kling-4.5-preview" })).toBe("videoContractUnknownModel");
+        expect(errKey({ model: "grok-imagine-video" })).toBe("videoContractUnknownModel");
+    });
+});
+
+describe("kling assembly per registered contract fields", () => {
+    test("preview text mode: adaptive ratio sent, no top-level prompt/size/seed/generate_audio", () => {
+        const { body, mode } = okBody({ model: "kling-4.5-preview", ratio: "adaptive", duration: 10, vquality: "1080", seed: 7 });
+        expect(mode).toBe("text");
+        expect(body).toMatchObject({ model: "kling-4.5-preview", resolution: "1080P", duration: 10, ratio: "adaptive" });
+        expect("prompt" in body).toBe(false);
+        expect("size" in body).toBe(false);
+        expect("seed" in body).toBe(false);
+        expect("generate_audio" in body).toBe(false);
+        expect(body.content).toEqual([{ type: "text", text: "一只猫在草地上跑" }]);
+    });
+
+    test("preview frames: first/last roles, prompt optional; reference images and videos blocked", () => {
+        const frames = okBody({ model: "kling-4.5-preview", prompt: "", imageUrls: [IMG, IMG], ratio: "auto" });
+        expect(frames.mode).toBe("frames");
+        expect("ratio" in frames.body).toBe(false);
+        expect(frames.body.content).toEqual([
+            { type: "image_url", image_url: { url: IMG }, role: "first_frame" },
+            { type: "image_url", image_url: { url: IMG }, role: "last_frame" },
+        ]);
+        expect(errKey({ model: "kling-4.5-preview", imageUrls: [IMG], videoMode: "reference" })).toBe("videoContractReferenceImagesRejected");
+        expect(errKey({ model: "kling-4.5-preview", videoUrls: [VID] })).toBe("videoContractInputCount");
+        expect(errKey({ model: "kling-4.5-preview", prompt: "" })).toBe("videoContractPromptRequired");
+    });
+
+    test("kling 4.0 reference: 10 images + 5 videos ok, 11th image / 6th video blocked; watermark opt-in", () => {
+        const many = Array.from({ length: 10 }, () => IMG);
+        const videos = Array.from({ length: 5 }, () => VID);
+        const { body, mode } = okBody({ model: "kling-video-4.0", imageUrls: many, videoUrls: videos, videoMode: "reference", ratio: "adaptive", watermark: true });
+        expect(mode).toBe("reference");
+        expect(body.watermark).toBe(true);
+        expect((body.content as unknown[]).length).toBe(16);
+        expect((body.content as Array<Record<string, unknown>>)[1]).toMatchObject({ role: "reference_image" });
+        expect(errKey({ model: "kling-video-4.0", imageUrls: [...many, IMG], videoMode: "reference" })).toBe("videoContractInputCount");
+        expect(errKey({ model: "kling-video-4.0", videoUrls: [...videos, VID], videoMode: "reference" })).toBe("videoContractInputCount");
+        expect(errKey({ model: "kling-video-4.0", imageUrls: [IMG, IMG, IMG] })).toBe("videoContractFrameImagesTooMany");
+        const noWatermark = okBody({ model: "kling-video-4.0" });
+        expect("watermark" in noWatermark.body).toBe(false);
+    });
+
+    test("flash: 10 reference images (drift fix), lone first frame ok, last frame blocked, prompt cap 2500", () => {
+        const many = Array.from({ length: 10 }, () => IMG);
+        expect(okBody({ model: "kling-video-4.0-flash", imageUrls: many, videoMode: "reference" }).mode).toBe("reference");
+        const first = okBody({ model: "kling-video-4.0-flash", prompt: "", imageUrls: [IMG] });
+        expect(first.body.content).toEqual([{ type: "image_url", image_url: { url: IMG }, role: "first_frame" }]);
+        expect(errKey({ model: "kling-video-4.0-flash", imageUrls: [IMG, IMG] })).toBe("videoContractLastFrameRejected");
+        expect(errKey({ model: "kling-video-4.0-flash", prompt: "x".repeat(2501) })).toBe("videoContractPromptTooLong");
+        expect(okBody({ model: "kling-video-4.0-flash", prompt: "x".repeat(2500) }).mode).toBe("text");
+        expect(errKey({ model: "kling-video-4.0-flash", duration: 21 })).toBe("videoContractDuration");
+        expect(errKey({ model: "kling-video-4.0-flash", audioUrls: [AUD] })).toBe("videoContractInputCount");
+    });
+});
+
+describe("happywan / wan capability + assembly", () => {
+    test("capability declarations match registered specs", () => {
+        for (const id of ["happywan", "happywan-prime"]) {
+            const capability = videoModelCapability(id);
+            expect(capability?.contractVerified).toBe(true);
+            expect(capability?.smartDuration).toBe(true);
+            expect(capability?.resolutions).toEqual(["480P", "720P", "1080P"]);
+            expect(capability?.minDuration).toBe(2);
+            expect(capability?.maxDuration).toBe(45);
+            expect(capability?.ratios).toContain("adaptive");
+            expect(capability?.promptMax).toBe(25000);
+            expect(capability?.imageInput.max).toBe(50);
+            expect(capability?.videoInput.max).toBe(10);
+            expect(capability?.audioInput.max).toBe(10);
+            expect(capability?.generateAudio).toBe(true);
+            expect(capability?.seed).toBe(false);
+            expect(capability?.hintDefault).toContain("付费实测未做");
+        }
+        for (const id of ["wan3.0-video", "wan3.0-video-prime"]) {
+            const capability = videoModelCapability(id);
+            expect(capability?.contractVerified).toBe(true);
+            expect(capability?.smartDuration).toBe(true);
+            expect(capability?.resolutions).toEqual(["480P", "720P", "1080P"]);
+            expect(capability?.minDuration).toBe(2);
+            expect(capability?.maxDuration).toBe(30);
+            expect(capability?.ratios).toContain("adaptive");
+            expect(capability?.ratios).not.toContain("21:9");
+            expect(capability?.promptMax).toBe(20000);
+            expect(capability?.imageInput.max).toBe(10);
+            expect(capability?.videoInput.max).toBe(5);
+            expect(capability?.audioInput.max).toBe(5);
+            expect(capability?.generateAudio).toBe(true);
+            expect(capability?.seed).toBe(true);
+        }
+    });
+
+    test("happywan reference assembly: roles, generate_audio explicit, smart duration -1", () => {
+        const { body, mode } = okBody({
+            model: "happywan", prompt: "", imageUrls: [IMG], videoUrls: [VID], audioUrls: [AUD],
+            videoMode: "reference", ratio: "adaptive", duration: -1, generateAudio: false,
+        });
+        expect(mode).toBe("reference");
+        expect(body).toMatchObject({ model: "happywan", duration: -1, ratio: "adaptive", generate_audio: false, resolution: "720P" });
+        expect(body.content).toEqual([
+            { type: "image_url", image_url: { url: IMG }, role: "reference_image" },
+            { type: "video_url", video_url: { url: VID } },
+            { type: "audio_url", audio_url: { url: AUD } },
+        ]);
+        expect(errKey({ model: "happywan", prompt: "" })).toBe("videoContractPromptOrMediaRequired");
+        expect(errKey({ model: "happywan", imageUrls: [IMG], videoUrls: [VID] })).toBe("videoContractFramesMixedReference");
+        expect(errKey({ model: "happywan-prime", duration: 46 })).toBe("videoContractDuration");
+        expect(errKey({ model: "happywan", prompt: "x".repeat(25001) })).toBe("videoContractPromptTooLong");
+    });
+
+    test("wan assembly: seed range, 21:9 blocked, frames roles, reference caps", () => {
+        const frames = okBody({ model: "wan3.0-video", prompt: "", imageUrls: [IMG, IMG], seed: -1, ratio: "16:9" });
+        expect(frames.body.seed).toBe(-1);
+        expect(frames.body.generate_audio).toBe(true);
+        expect((frames.body.content as Array<Record<string, unknown>>).map((item) => item.role)).toEqual(["first_frame", "last_frame"]);
+        expect(errKey({ model: "wan3.0-video", seed: -2 })).toBe("videoContractWanSeedRange");
+        expect(errKey({ model: "wan3.0-video-prime", ratio: "21:9" })).toBe("videoContractRatioUnsupported");
+        expect(errKey({ model: "wan3.0-video", imageUrls: Array.from({ length: 11 }, () => IMG), videoMode: "reference" })).toBe("videoContractInputCount");
+        expect(errKey({ model: "wan3.0-video", prompt: "x".repeat(20001) })).toBe("videoContractPromptTooLong");
+        expect(okBody({ model: "wan3.0-video-prime", duration: -1 }).body.duration).toBe(-1);
     });
 });

@@ -39,7 +39,7 @@ export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MA
 
 export type VideoSettingKey =
     | "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "seed"
-    | "videoSubMode" | "videoModelVersion" | "videoMotionMode" | "videoTtsSpeakerId" | "videoTtsContent" | "videoRestyleId" | "videoOriginalSound";
+    | "videoSubMode" | "videoModelVersion" | "videoMotionMode" | "videoTtsSpeakerId" | "videoTtsContent" | "videoRestyleId" | "videoOriginalSound" | "videoKeyframeId" | "videoMaskId";
 
 type VideoSettingsPanelProps = {
     config: AiConfig;
@@ -50,15 +50,15 @@ type VideoSettingsPanelProps = {
 };
 
 /**
- * 视频参数面。已登记契约的模型（PixVerse 11）与 Kling 只出契约内参数：
- * 不支持的分辨率/画幅/模式/音频/水印/seed 不展示或禁用明示，契约拒绝的输入组合
+ * 视频参数面。规格已登记的模型（PixVerse 11 + Kling/HappyWan/Wan 7）只出登记参数：
+ * 不支持的分辨率/画幅/音频/水印/seed 不展示或禁用明示，登记上限外的输入组合
  * 在服务层发送前拦截（见 services/api/video-model-contract）。通用模型保持原参数面。
+ * Kling/HappyWan/Wan 为「规格已登记、组装按登记字段」，付费实测未做（hint 明示）。
  */
 export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const { t } = useTranslation();
     const capability = videoModelCapability(modelOptionName(config.model || ""));
     const contractModel = capability?.contractVerified ? capability : undefined;
-    // 规格已登记但组装走通用的模型（Kling）：分辨率/画幅参数面按登记规格，模式选择与组装保持通用。
     const specModel = contractModel ?? (capability && capability.resolutions.length ? capability : undefined);
     const secondsMin = capability ? capability.minDuration : VIDEO_SECONDS_MIN;
     const secondsMax = capability ? capability.maxDuration : VIDEO_SECONDS_MAX;
@@ -77,7 +77,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
           ? resolveMinimaxVideoResolution(config.vquality) ?? "768P"
           : parseVideoResolution(config.vquality);
     const fixedResolution = Boolean(specModel && specModel.resolutions.length === 1);
-    const selectedRatio = inferVideoRatio(config.size || "auto");
+    // adaptive 是登记画幅枚举值（Kling/HappyWan/Wan），选中态原样识别，不推断成 16:9。
+    const selectedRatio = (config.size || "").trim() === "adaptive" ? "adaptive" : inferVideoRatio(config.size || "auto");
     const dimensions = readVideoDimensions(config.size || "auto", resolution, selectedRatio);
     const applySize = (nextResolution: string, ratio: string) => {
         onConfigChange("vquality", nextResolution);
@@ -93,7 +94,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         else applySize(nextResolution, selectedRatio);
     };
     const showRatio = !specModel || specModel.ratios.length > 0;
-    const showMode = !contractModel;
+    // PixVerse 用专属子模式选择；Kling/HappyWan/Wan 的首尾帧/全能参考决定图片角色，保留模式选择。
+    const showMode = !contractModel || contractModel.family !== "pixverse";
+    const smartDurationSelected = Boolean(capability?.smartDuration) && String(config.videoSeconds).trim() === "-1";
     const audioSupported = !capability || capability.generateAudio;
     const watermarkSupported = !capability || capability.watermark;
     const seedSupported = !capability || capability.seed;
@@ -137,7 +140,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             <div className="grid grid-cols-4 gap-2.5">
                                 {specModel.ratios.map((ratio) => (
                                     <OptionPill key={ratio} selected={selectedRatio === ratio} theme={theme} onClick={() => onConfigChange("size", ratio)}>
-                                        {ratio}
+                                        {ratio === "adaptive" ? t("settingsPanels.video.adaptive") : ratio}
                                     </OptionPill>
                                 ))}
                             </div>
@@ -170,6 +173,16 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
                             {t("settingsPanels.video.contractDurationRange", { defaultValue: "该模型时长范围 {{min}}–{{max}} 秒。", min: secondsMin, max: secondsMax })}
                         </p>
+                    ) : null}
+                    {capability?.smartDuration ? (
+                        <div className="flex items-center gap-2.5">
+                            <OptionPill selected={smartDurationSelected} theme={theme} onClick={() => onConfigChange("videoSeconds", "-1")}>
+                                {t("settingsPanels.video.contractSmartDuration", { defaultValue: "智能时长" })}
+                            </OptionPill>
+                            <span className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                                {t("settingsPanels.video.contractSmartDurationHint", { defaultValue: "平台按内容决定时长；拖动滑杆改回固定秒数。" })}
+                            </span>
+                        </div>
                     ) : null}
                 </SettingGroup>
                 {showMode ? (
@@ -347,6 +360,29 @@ function ContractModelFields({ capability, config, onConfigChange, theme }: { ca
                     )}
                 </SettingGroup>
             ) : null}
+            {capability.id === "pixverse-subject-swap" ? (
+                <SettingGroup title={t("settingsPanels.video.contractMask", { defaultValue: "指定遮罩（留空 = 自动检测）" })} color={theme.node.muted}>
+                    <input
+                        className="h-9 w-full rounded-full border bg-transparent px-3 text-sm outline-none"
+                        style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                        value={config.videoKeyframeId || ""}
+                        placeholder={t("settingsPanels.video.contractKeyframeIdPlaceholder", { defaultValue: "keyframe_id（遮罩选择流程返回）" })}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onChange={(event) => onConfigChange("videoKeyframeId", event.target.value)}
+                    />
+                    <input
+                        className="h-9 w-full rounded-full border bg-transparent px-3 text-sm outline-none"
+                        style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                        value={config.videoMaskId || ""}
+                        placeholder={t("settingsPanels.video.contractMaskIdPlaceholder", { defaultValue: "mask_id（必须与 keyframe_id 成对）" })}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onChange={(event) => onConfigChange("videoMaskId", event.target.value)}
+                    />
+                    <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                        {t("settingsPanels.video.contractMaskHint", { defaultValue: "画布内遮罩选择流程未接；ID 需先经平台 mask-selection 接口取得，成对填入。" })}
+                    </p>
+                </SettingGroup>
+            ) : null}
             {capability.id === "pixverse-sound-effect" ? (
                 <div className="flex items-center justify-between gap-3">
                     <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
@@ -366,6 +402,7 @@ export function videoResolutionLabel(value: string) {
 }
 
 export function videoSizeLabel(value: string) {
+    if ((value || "").trim() === "adaptive") return i18n.t("settingsPanels.video.adaptive");
     const ratio = inferVideoRatio(value);
     return ratio === "auto" ? i18n.t("settingsPanels.video.adaptive") : ratio;
 }

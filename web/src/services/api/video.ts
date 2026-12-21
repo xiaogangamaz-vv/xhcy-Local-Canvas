@@ -248,9 +248,10 @@ async function buildOpenAIVideoContent(references: ReferenceImage[], options: Vi
 }
 
 /**
- * 组装 OpenAI 格式视频创建请求体。平台渠道 + 已核实契约的模型（PixVerse 11，见
- * video-model-contract）按契约组装：契约拒绝的字段（顶层 prompt/size/ratio/seed 等）不发，
- * 输入组合不满足契约时发送前抛错（未提交、未计费）；其余模型（含 Kling：规格已登记、组装字段契约未给）走通用组装，时长按登记规格钳制。
+ * 组装 OpenAI 格式视频创建请求体。平台渠道 + 规格已登记模型（PixVerse 11 + Kling/HappyWan/Wan 7，
+ * 见 video-model-contract）按登记 contract 字段组装：契约拒绝的字段（顶层 prompt/size 等）不发，
+ * 输入组合不满足登记上限时发送前抛错（未提交、未计费）；其余模型走通用组装。
+ * Kling/HappyWan/Wan 为「规格已登记、组装按登记字段」，付费真调用未做。
  */
 async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<Record<string, unknown>> {
     const sentModel = modelOptionName(model);
@@ -268,13 +269,17 @@ async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: str
             videoUrls,
             audioUrls,
             sourceVideos: (options?.videos || []).map((video) => ({ bytes: video.bytes, width: video.width, height: video.height })),
-            // 契约时长不走通用 4–30 钳制（PixVerse 有 1–3 秒与 16 秒上限等档位），原值交契约校验，越界发送前明示。
+            // 契约时长不走通用 4–30 钳制（PixVerse 有 1–3 秒与 16 秒上限等档位，HappyWan/Wan 有智能时长 -1），原值交契约校验，越界发送前明示。
             duration: Math.floor(Number(config.videoSeconds)) || 6,
             vquality: config.vquality,
-            ratio: inferVideoRatio(config.size || "auto"),
+            // adaptive 是登记画幅枚举值（Kling/HappyWan/Wan），原样透传；其余尺寸串推断比例。
+            ratio: (config.size || "").trim() === "adaptive" ? "adaptive" : inferVideoRatio(config.size || "auto"),
             videoMode: config.videoMode,
             seed: parseImageSeed(config.seed),
             generateAudio: boolConfig(config.videoGenerateAudio, true),
+            watermark: boolConfig(config.videoWatermark, false),
+            keyframeId: config.videoKeyframeId,
+            maskId: config.videoMaskId,
             subMode: config.videoSubMode,
             modelVersion: config.videoModelVersion,
             motionMode: config.videoMotionMode,
@@ -293,7 +298,7 @@ async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: str
         model: sentModel,
         prompt,
         resolution: resolveVideoResolutionForCreate(config, model),
-        // 登记规格模型（Kling）时长按登记范围钳制（preview 至 45 秒、flash 至 20 秒），不走通用 4–30。
+        // 有能力声明但未走契约组装的模型（当前无）时长按登记范围钳制，不走通用 4–30。
         duration: capability
             ? Math.max(capability.minDuration, Math.min(capability.maxDuration, Math.floor(Number(config.videoSeconds)) || 6))
             : Number(normalizeVideoSeconds(config.videoSeconds)) || 6,
