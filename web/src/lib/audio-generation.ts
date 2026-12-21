@@ -144,7 +144,13 @@ export function hasMinimaxVoiceModify(params: MinimaxVoiceParams): boolean {
  * 固定非流式（画布音频管线要一次性 Blob）；instructions 无对应字段，不发送。
  * params 缺省/全默认时与旧版请求体完全一致。
  */
+export const MINIMAX_SPEECH_TEXT_LIMIT = 10000;
+
 export function buildMinimaxSpeechBody(input: { model: string; text: string; voiceId: string; speed: number; format: string; params?: MinimaxVoiceParams }) {
+    // speech-2.8 同步文本须 <10000 字符（登记口径）：组装层拦截，不发出去吃上游拒绝/计费。
+    if (isDedicatedMinimaxSpeechModel(input.model) && input.text.length >= MINIMAX_SPEECH_TEXT_LIMIT) {
+        throw new Error(`模型 ${input.model} 同步文本须少于 ${MINIMAX_SPEECH_TEXT_LIMIT} 字符，当前 ${input.text.length} 字符；请删减或分段后再生成（未提交、未计费）。`);
+    }
     const { modify, ...voiceParams } = normalizeMinimaxVoiceParams(input.params ?? {});
     return {
         model: input.model,

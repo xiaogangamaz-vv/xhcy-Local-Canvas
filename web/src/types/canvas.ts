@@ -140,6 +140,8 @@ export type CanvasNodeMetadata = {
     videoOriginalSound?: string;
     videoKeyframeId?: string;
     videoMaskId?: string;
+    // 图层分离 size 档位（auto/1K/1.5K/2K）：空/缺省 = auto。
+    layerSizeTier?: string;
     audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: string;

@@ -78,7 +78,7 @@ import { SequenceNodeCard } from "@/components/canvas/nodes/sequence-node-card";
 import { requestImageQuestion, requestLayerDecomposition } from "@/services/api/image";
 import { checkDataUrlAlpha, checkLayerDecompositionInput, decideElementEditChain } from "@/lib/canvas/image-layer-tools";
 import { vectorizeDataUrl } from "@/lib/canvas/image-vectorize";
-import { isLayerDecompositionModel, LAYER_DECOMPOSITION_MODEL_IDS } from "@/services/api/image-platform-compat";
+import { isLayerDecompositionModel, LAYER_DECOMPOSITION_MODEL_IDS, normalizeLayerSizeTier } from "@/services/api/image-platform-compat";
 import { resolveModelForCapability } from "@/stores/use-config-store";
 import { DocumentWorkspacePanel } from "@/components/canvas/document-workspace-panel";
 import { assembleFilmSequence, sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
@@ -3659,7 +3659,7 @@ function InfiniteCanvasPage() {
             setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: placeholderId }]);
             const controller = startGenerationRequest(placeholderId, node.id, placeholderId);
             try {
-                const layers = await requestLayerDecomposition(generationConfig, node.metadata.content, { model: layerModel, signal: controller.signal });
+                const layers = await requestLayerDecomposition(generationConfig, node.metadata.content, { model: layerModel, sizeTier: normalizeLayerSizeTier(generationConfig.layerSizeTier), signal: controller.signal });
                 const startX = node.position.x + node.width + 96;
                 const columns = Math.min(4, layers.length);
                 const childNodes: CanvasNodeData[] = [];
@@ -3906,7 +3906,7 @@ function InfiniteCanvasPage() {
                 const target = typeof values?.target === "string" ? values.target : undefined;
                 let decision;
                 try {
-                    const layers = await requestLayerDecomposition(generationConfig, node.metadata.content, { model: layerModel, prompt: target ? `把「${target}」单独拆为一个透明图层，其余内容保留在底图。` : undefined });
+                    const layers = await requestLayerDecomposition(generationConfig, node.metadata.content, { model: layerModel, sizeTier: normalizeLayerSizeTier(generationConfig.layerSizeTier), prompt: target ? `把「${target}」单独拆为一个透明图层，其余内容保留在底图。` : undefined });
                     decision = decideElementEditChain({ target, layers });
                 } catch (layerError) {
                     decision = decideElementEditChain({ target, layerError: layerError instanceof Error ? layerError.message : String(layerError) });

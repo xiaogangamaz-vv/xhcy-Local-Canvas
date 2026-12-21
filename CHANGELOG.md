@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [新增] 模型能力对齐 P1 集成批（视频/图像双泳道合并 + P2 小修，零付费、付费实测未做）：magi-2 与 MiniMax H3 家族（H3/H3-Lite/H3-Manju）补规格声明与参数面收窄（分辨率/时长/画幅/参考上限/提示词上限按现网登记，H3 混合素材≤12、Lite 音频须带图、Manju 音频口径冲突按保守 0 拦截并明示，regeneration_768p_to_2k/context_ir 无 contract 入口不摆控件），组装走通用口径且不下发未登记字段（seed/音频开关/水印/像素尺寸），超规格发送前拦截；模态推断补精确 ID 表（magi-2/H3 家族/happywan/nano-banana 家族等不再误判文本）；通用组装路径音频/水印假控件禁用明示，视频参数面渠道门控与组装对齐（非平台渠道不承诺登记规格）；verification 三档（契约对齐/登记对齐·付费未验/规格已登记·通用组装·付费未验）机器可读并在面板明示。图像侧：gemini-nano-banana-3 入 aspect 家族（比例+1K/2K/4K 档位整形，8K/自定义像素/思考/遮罩/透明/分层未接明示）、grok-imagine-image-2.0 quality 四档+五组精确分辨率直选、seedream-v5-flash/pro 参考图≤10 与档位 1K/1.5K/2K（4K 隐藏且发送前拦截）、gpt-image-2-vip 按 gpt-image 家族 extra 声明+参考图≤16、gpt-image-2.5-flare quality 按文案收窄 low/medium/high；以上图像参数为广场文案口径、未核实，面板逐模型明示，web 与 canvas-agent 双份 extra 声明表对账同步（Agent 需重建）。P2：wan3.0-video/prime 移除未登记的智能时长 -1（现网 defaults duration=5；happywan 已登记保留），存档 -1 发送前按时长范围拦截；speech-2.8-hd/turbo 同步文本 ≥10000 字符组装层拦截+音频面板明示；图层分离 size 档位选择器接线（auto/1K/1.5K/2K，默认 auto，存全局配置/节点 metadata，拆图层与元素编辑两入口同传）；视频存档分辨率超出登记档位时面板明示降档发送。本批新增文案双语 locales 同步补齐。
+- [修复] 上条 P1 批的双语 locales 缺口在集成时补齐（contractHints magi2/minimaxH3/minimaxH3Lite/minimaxH3Manju、verification 三档、modelNotes 六项、exactSize 与两条 videoSpec 错误文案等），中文与代码内 defaultValue 逐字一致。
 - [修复] Kling 参数漂移对齐现网登记规格：kling-video-4.0-flash 参考图上限 2→10（4.0 同为 10、preview 首尾帧图≤2），三模型画幅补 adaptive、提示词上限 2500 发送前校验、4.0/flash 参考视频上限 5；组装改按登记 contract 字段（content 角色/画幅/水印），规格已登记与付费实测未做在参数面明示区分。
 - [新增] HappyWan（happywan/happywan-prime）与 Wan 3.0（wan3.0-video/wan3.0-video-prime）能力声明与参数面：时长（含智能时长）/分辨率/画幅（含 adaptive）/参考图·视频·音频上限/提示词上限按现网登记，组装按登记字段、越界发送前拦截明示；付费实测未做。
 - [新增] PixVerse 主体替换指定遮罩参数面：keyframe_id + mask_id 成对填入下发，单独填 mask_id 发送前拦截；留空保持自动检测，画布内遮罩选择流程未接已明示。

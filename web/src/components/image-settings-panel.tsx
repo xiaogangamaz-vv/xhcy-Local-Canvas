@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { computeMediaSize, extremeMediaRatioOptions, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, readMediaDimensions } from "@/lib/media-size";
-import { imageRatioSupport, isPlatformImageChannel, platformDeclaredQualityValues, platformDeclaresBackground } from "@/services/api/image-platform-compat";
+import { GROK_IMAGINE_EXACT_SIZES, GROK_IMAGINE_IMAGE_MODEL_ID, imageRatioSupport, isLayerDecompositionModel, isPlatformImageChannel, isSeedreamV5SizeTierModel, LAYER_DECOMPOSITION_SIZE_TIERS, platformDeclaredQualityValues, platformDeclaresBackground, platformImageModelNote } from "@/services/api/image-platform-compat";
 import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
@@ -24,7 +24,7 @@ export const imageScaleOptions = mediaScaleOptions.map((value) => ({ value, labe
 
 type ImageSettingsPanelProps = {
     config: AiConfig;
-    onConfigChange: (key: "quality" | "size" | "count" | "background" | "seed" | "negativePrompt", value: string) => void;
+    onConfigChange: (key: "quality" | "size" | "count" | "background" | "seed" | "negativePrompt" | "layerSizeTier", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
@@ -42,7 +42,15 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     // xhigh / max；未声明 quality 的平台模型只剩 auto（不设置）——选了也不会下发，不摆假控件。
     // 非平台渠道维持全部选项不变。
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
-    const platformQualityValues = isPlatformImageChannel(requestConfig.baseUrl) ? platformDeclaredQualityValues(requestConfig.model) : undefined;
+    const isPlatform = isPlatformImageChannel(requestConfig.baseUrl);
+    const platformQualityValues = isPlatform ? platformDeclaredQualityValues(requestConfig.model) : undefined;
+    // 平台模型明示（文案口径、入口未接/付费未验）：只出说明文字，不摆假控件。
+    const modelNote = isPlatform ? platformImageModelNote(requestConfig.model) : undefined;
+    // grok 平台渠道只支持五组精确分辨率（文案口径）：尺寸区换成五档直选，通用
+    // W/H/档位/比例控件隐藏，避免选出必被发送前拦截的尺寸。
+    const isGrokExactSize = isPlatform && requestConfig.model === GROK_IMAGINE_IMAGE_MODEL_ID;
+    // seedream-v5-flash/pro 档位文案 1K/1.5K/2K：隐藏 4K 档（1.5K 入口未接见明示）。
+    const visibleScaleOptions = isPlatform && isSeedreamV5SizeTierModel(requestConfig.model) ? mediaScaleOptions.filter((value) => value !== "4k") : mediaScaleOptions;
     const visibleQualityOptions = platformQualityValues ? qualityOptions.filter((item) => item.value === "auto" || platformQualityValues.includes(item.value)) : qualityOptions;
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
@@ -72,6 +80,23 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 }}
             >
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.image.title")}</div> : null}
+                {modelNote ? (
+                    <div className="rounded-xl border px-3 py-2 text-xs leading-relaxed" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+                        {t(modelNote.key, { defaultValue: modelNote.defaultText })}
+                    </div>
+                ) : null}
+                {isPlatform && isLayerDecompositionModel(requestConfig.model) ? (
+                    <div className="space-y-2.5">
+                        <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.layerSizeTier", { defaultValue: "图层分离尺寸档位" })}</SettingTitle>
+                        <div className="grid grid-cols-4 gap-2.5">
+                            {LAYER_DECOMPOSITION_SIZE_TIERS.map((value) => (
+                                <OptionPill key={value} selected={(config.layerSizeTier || "auto") === value} theme={theme} onClick={() => onConfigChange("layerSizeTier", value)}>
+                                    {value === "auto" ? t("settingsPanels.common.auto") : value}
+                                </OptionPill>
+                            ))}
+                        </div>
+                    </div>
+                ) : null}
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.quality")}</SettingTitle>
                     <div className="grid grid-cols-3 gap-2.5">
@@ -82,6 +107,22 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         ))}
                     </div>
                 </div>
+                {isGrokExactSize ? (
+                    <div className="space-y-2.5">
+                        <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.exactSize", { defaultValue: "精确分辨率（文案口径）" })}</SettingTitle>
+                        <div className="grid grid-cols-3 gap-2.5">
+                            {GROK_IMAGINE_EXACT_SIZES.map((value) => (
+                                <OptionPill key={value} selected={activeSize === value} theme={theme} onClick={() => onConfigChange("size", value)}>
+                                    {value}
+                                </OptionPill>
+                            ))}
+                            <OptionPill selected={activeSize === "auto"} theme={theme} onClick={() => onConfigChange("size", "auto")}>
+                                {t("settingsPanels.common.auto")}
+                            </OptionPill>
+                        </div>
+                    </div>
+                ) : (
+                    <>
                 <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-3">
                         <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.size")}</SettingTitle>
@@ -103,7 +144,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.resolution")}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
-                        {mediaScaleOptions.map((value) => (
+                        {visibleScaleOptions.map((value) => (
                             <OptionPill key={value} selected={selectedScale === value} theme={theme} onClick={() => selectScale(value)}>
                                 {value === "auto" ? t("settingsPanels.common.auto") : value}
                             </OptionPill>
@@ -156,6 +197,8 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             : t("settingsPanels.image.extremeAspectBlockedHint", { defaultValue: "当前模型不支持极端比例，已禁用；平台仅 nano-banana-2 / gemini-nano-banana-2.1 放行，Gemini 直连渠道亦可。" })}
                     </div>
                 </div>
+                    </>
+                )}
                 {hideBackgroundSwitch ? null : (
                 <div className="flex items-center justify-between gap-3">
                     <div className="space-y-0.5">

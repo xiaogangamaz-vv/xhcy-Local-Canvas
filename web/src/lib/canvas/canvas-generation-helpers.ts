@@ -165,6 +165,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         size: node?.metadata?.size || config.size || defaultConfig.size,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
         seed: node?.metadata?.seed || config.seed || "",
+        layerSizeTier: node?.metadata?.layerSizeTier ?? config.layerSizeTier,
         negativePrompt: node?.metadata?.negativePrompt || config.negativePrompt || "",
         videoSeconds: node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
         vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,

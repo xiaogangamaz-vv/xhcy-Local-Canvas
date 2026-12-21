@@ -446,7 +446,9 @@ test("platform extra param declarations reconciliation fixture （双份必对�
     const PLATFORM_EXTRA_PARAM_FIXTURE: Record<string, { quality?: string[]; background?: string[]; outputFormats?: string[] }> = {
         "gpt-image-2": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.5": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
-        "gpt-image-2.5-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.5-flare": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2-vip": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "grok-imagine-image-2.0": { quality: ["auto", "low", "medium", "high"] },
         "gpt-image-2.5-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.6-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.6-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
@@ -481,7 +483,7 @@ test("platform extra param declarations reconciliation fixture （双份必对�
             }
         }
     }
-    for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gpt-image-2-vip", "unknown-model"]) {
+    for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gemini-nano-banana-3", "seedream-v5-flash", "seedream-v5-pro", "unknown-model"]) {
         assert.equal(PLATFORM_EXTRA_PARAM_FIXTURE[model], undefined);
         const parsed = parseImageGenerateRequest({ ...base, model, quality: "high", background: "transparent", outputFormat: "png" });
         assert.equal(parsed.quality, undefined);

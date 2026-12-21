@@ -188,3 +188,88 @@ describe("video Gemini path (duration fallback + generateAudio/watermark + no se
         expect(parameters.addWatermark).toBe(true);
     });
 });
+
+describe("spec-generic models (magi-2 / MiniMax H3, no contract)", () => {
+    const specConfig = (model: string, patch: Partial<AiConfig> = {}): AiConfig => ({
+        ...videoConfig({ model, videoModel: model, ...patch }),
+        channels: [
+            {
+                id: "relay",
+                name: "中转",
+                baseUrl: "https://ai.xhcyai.org/v1",
+                apiKey: "sk-test",
+                apiFormat: "openai",
+                models: [{ name: model, capability: "video" }],
+            },
+        ],
+    });
+    const refImage = { id: "ref-1", name: "reference.png", type: "image/png", dataUrl: "data:image/png;base64,AAA" };
+
+    test("magi-2 generic assembly: fixed 1080P, no size/seed/audio/watermark fields", async () => {
+        mockPost({ task_id: "task-magi" });
+        await createVideoGenerationTask(
+            specConfig("magi-2", { vquality: "480", size: "21:9", videoSeconds: "10", seed: "42", videoGenerateAudio: "true", videoWatermark: "true" }),
+            "一只猫",
+            [],
+        );
+        expect(postCalls).toHaveLength(1);
+        expect(postCalls[0].body).toMatchObject({ model: "magi-2", prompt: "一只猫", resolution: "1080P", duration: 10, ratio: "21:9" });
+        for (const field of ["size", "seed", "generate_audio", "watermark", "content"]) {
+            expect(field in postCalls[0].body).toBe(false);
+        }
+    });
+
+    test("magi-2 out-of-spec duration/ratio blocked pre-send without posting", async () => {
+        mockPost({ task_id: "task-magi-bad" });
+        const badDuration = track(createVideoGenerationTask(specConfig("magi-2", { videoSeconds: "31" }), "一只猫", []));
+        await badDuration.done;
+        expect(badDuration.state.rejected).toBe(true);
+        expect(String(badDuration.state.error)).toContain("magi-2");
+        const badRatio = track(createVideoGenerationTask(specConfig("magi-2", { size: "adaptive" }), "一只猫", []));
+        await badRatio.done;
+        expect(badRatio.state.rejected).toBe(true);
+        expect(postCalls).toHaveLength(0);
+    });
+
+    test("H3 keeps 720→768P and sends adaptive ratio, no unregistered fields", async () => {
+        mockPost({ task_id: "task-h3" });
+        await createVideoGenerationTask(
+            specConfig("MiniMax-H3", { vquality: "720", size: "adaptive", videoSeconds: "30", seed: "7", videoWatermark: "true" }),
+            "一只猫",
+            [refImage],
+        );
+        expect(postCalls[0].body).toMatchObject({ model: "MiniMax-H3", resolution: "768P", duration: 30, ratio: "adaptive" });
+        for (const field of ["size", "seed", "generate_audio", "watermark"]) {
+            expect(field in postCalls[0].body).toBe(false);
+        }
+        expect(postCalls[0].body.content).toEqual([{ type: "image_url", image_url: { url: refImage.dataUrl }, role: "first_frame" }]);
+    });
+
+    test("H3-Lite 1s allowed, 16s blocked; Manju images forced to reference role", async () => {
+        mockPost({ task_id: "task-lite" });
+        await createVideoGenerationTask(specConfig("MiniMax-H3-Lite", { vquality: "1080", size: "9:16", videoSeconds: "1" }), "一只猫", []);
+        expect(postCalls[0].body.duration).toBe(1);
+        expect(postCalls[0].body.resolution).toBe("1080P");
+        const blocked = track(createVideoGenerationTask(specConfig("MiniMax-H3-Lite", { videoSeconds: "16" }), "一只猫", []));
+        await blocked.done;
+        expect(blocked.state.rejected).toBe(true);
+        expect(postCalls).toHaveLength(1);
+        mockPost({ task_id: "task-manju" });
+        await createVideoGenerationTask(specConfig("MiniMax-H3-Manju", { size: "9:16", videoSeconds: "15", videoMode: "frames" }), "角色口播", [refImage]);
+        expect(postCalls[0].body.content).toEqual([{ type: "image_url", image_url: { url: refImage.dataUrl }, role: "reference_image" }]);
+        const noImage = track(createVideoGenerationTask(specConfig("MiniMax-H3-Manju", { size: "9:16" }), "角色口播", []));
+        await noImage.done;
+        expect(noImage.state.rejected).toBe(true);
+        expect(postCalls).toHaveLength(1);
+    });
+
+    test("same-name model on a non-platform channel keeps generic assembly (no spec gate)", async () => {
+        mockPost({ task_id: "task-magi-other" });
+        const config = specConfig("magi-2", { vquality: "480", size: "16:9", videoSeconds: "10", seed: "42" });
+        config.channels = [{ ...config.channels[0], baseUrl: "https://example.com/v1" }];
+        await createVideoGenerationTask(config, "一只猫", []);
+        expect(postCalls[0].body.resolution).toBe("480p");
+        expect(postCalls[0].body.seed).toBe(42);
+        expect("size" in postCalls[0].body).toBe(true);
+    });
+});

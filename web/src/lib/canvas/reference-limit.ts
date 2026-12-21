@@ -3,11 +3,13 @@
  *
  * 口径（2026-12-14 核定）：
  * - 平台本身无参考数上限；实际天花板在各上游模型，超限请求会被上游拒绝。
- * - 下表只收「上游公开上限多源一致」的模型，逐条注释出处口径；来源冲突或未核的
- *   模型一律不收录，declaredReferenceLimit 返回 undefined，调用方不拦截
- *   （宁可放行撞上游原文，也不用猜的上限误拦用户）。
+ * - 下表只收「上游公开上限多源一致」的模型，逐条注释出处口径；2026-12-21 起另收
+ *   广场文案明示上限的模型，逐条标注「文案口径未核实」（无公开图像规格接口、付费未验）。
+ *   来源冲突或文案未给上限的模型一律不收录，declaredReferenceLimit 返回 undefined，
+ *   调用方不拦截（宁可放行撞上游原文，也不用猜的上限误拦用户）。
  *   未收录示例：nano-banana-pro（公开来源冲突 4 vs 14）、nano-banana-fast、
- *   gemini-2.5-flash-image 及其余未核模型。
+ *   gemini-2.5-flash-image、gemini-nano-banana-3（文案未给参考上限）、
+ *   grok-imagine-image-2.0（文案批量 1–10 不是参考数）及其余未核模型。
  * - 模型值可能是渠道编码形态（channelId::model，见 use-config-store 的
  *   encodeChannelModel），查表前先剥掉渠道前缀；大小写不敏感、首尾空白忽略。
  * - 这里只做纯判定，不读配置、不拼文案；「已配置图片模型」由调用方传入候选列表。
@@ -25,11 +27,18 @@ const DECLARED_REFERENCE_LIMITS: Readonly<Record<string, number>> = {
     "gpt-image-2.5-sunburst": 16,
     "gpt-image-2.6-flare": 16,
     "gpt-image-2.6-sunburst": 16,
+    // gpt-image-2-vip：按 gpt-image 家族上限 16（2026-12-21 文案口径未核实，文案只说
+    // 1k/2k/4k 与任意 size 比例，未明示参考数；与家族同 extra 声明配套收录）。
+    "gpt-image-2-vip": 16,
     // nano-banana-2 / gemini-nano-banana-2.1：公开参数多源一致，参考图上限 14。
     "nano-banana-2": 14,
     "gemini-nano-banana-2.1": 14,
     // seedream-v5.5：公开参数多源一致，参考图上限 10。
     "seedream-v5.5": 10,
+    // seedream-v5-flash / seedream-v5-pro：广场文案原文「最多 10 张参考图」
+    // （2026-12-21 文案口径未核实）。
+    "seedream-v5-flash": 10,
+    "seedream-v5-pro": 10,
 };
 
 /** 剥掉渠道编码前缀（channelId::model → model），与 modelOptionName 同口径。 */

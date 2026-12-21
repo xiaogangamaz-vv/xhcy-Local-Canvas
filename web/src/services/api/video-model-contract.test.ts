@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { buildContractVideoBody, resolveContractResolution, videoModelCapability, VIDEO_MODEL_CAPABILITIES, type VideoContractInput } from "./video-model-contract";
+import { buildContractVideoBody, resolveContractResolution, validateSpecVideoInput, videoModelCapability, VIDEO_MODEL_CAPABILITIES, type VideoContractInput } from "./video-model-contract";
 
 // 泳道 D 契约证据：组装结果即服务层 POST /video/generations 的请求体（假端点口径），
 // 契约出处 GET /api/video/models（2026-12-18 只读核查）。拦截用例断言发送前失败（不产生请求体）。
@@ -348,7 +348,9 @@ describe("happywan / wan capability + assembly", () => {
         for (const id of ["wan3.0-video", "wan3.0-video-prime"]) {
             const capability = videoModelCapability(id);
             expect(capability?.contractVerified).toBe(true);
-            expect(capability?.smartDuration).toBe(true);
+            // wan3.0 defaults duration=5、规格未登记智能时长 -1（happywan defaults -1 已登记保留）。
+            expect(capability?.smartDuration).toBeUndefined();
+            expect(capability?.hintDefault).toContain("智能时长 -1 未登记，不提供");
             expect(capability?.resolutions).toEqual(["480P", "720P", "1080P"]);
             expect(capability?.minDuration).toBe(2);
             expect(capability?.maxDuration).toBe(30);
@@ -390,6 +392,111 @@ describe("happywan / wan capability + assembly", () => {
         expect(errKey({ model: "wan3.0-video-prime", ratio: "21:9" })).toBe("videoContractRatioUnsupported");
         expect(errKey({ model: "wan3.0-video", imageUrls: Array.from({ length: 11 }, () => IMG), videoMode: "reference" })).toBe("videoContractInputCount");
         expect(errKey({ model: "wan3.0-video", prompt: "x".repeat(20001) })).toBe("videoContractPromptTooLong");
-        expect(okBody({ model: "wan3.0-video-prime", duration: -1 }).body.duration).toBe(-1);
+        expect(errKey({ model: "wan3.0-video-prime", duration: -1 })).toBe("videoContractDuration");
+        expect(errKey({ model: "wan3.0-video", duration: -1 })).toBe("videoContractDuration");
+    });
+});
+
+describe("magi-2 / MiniMax H3 家族规格声明（无 contract）", () => {
+    test("verification 三档机器可读区分", () => {
+        expect(videoModelCapability("pixverse-video")?.verification).toBe("contract");
+        for (const id of ["kling-4.5-preview", "happywan", "wan3.0-video"]) {
+            expect(videoModelCapability(id)?.verification).toBe("registered-unpaid");
+            expect(videoModelCapability(id)?.contractVerified).toBe(true);
+        }
+        for (const id of ["magi-2", "MiniMax-H3", "MiniMax-H3-Lite", "MiniMax-H3-Manju"]) {
+            expect(videoModelCapability(id)?.verification).toBe("spec-generic-unpaid");
+            expect(videoModelCapability(id)?.contractVerified).toBe(false);
+            expect(videoModelCapability(id)?.hintDefault).toContain("规格已登记、组装通用口径、付费未验");
+        }
+    });
+
+    test("magi-2 声明与登记规格逐项一致", () => {
+        const capability = videoModelCapability("magi-2")!;
+        expect(capability.resolutions).toEqual(["1080P"]);
+        expect([capability.minDuration, capability.maxDuration]).toEqual([4, 30]);
+        expect(capability.ratios).toEqual(["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]);
+        expect(capability.promptMax).toBe(15000);
+        expect(capability.imageInput.max).toBe(10);
+        expect(capability.videoInput.max).toBe(5);
+        expect(capability.audioInput.max).toBe(5);
+        expect(capability.nativeAudio).toBe(true);
+        expect(capability.generateAudio).toBe(false);
+        expect(capability.watermark).toBe(false);
+        expect(capability.seed).toBe(false);
+    });
+
+    test("H3 家族声明与登记规格逐项一致", () => {
+        const h3 = videoModelCapability("MiniMax-H3")!;
+        expect(h3.id).toBe("MiniMax-H3");
+        expect(h3.resolutions).toEqual(["480P", "768P", "1080P", "2K"]);
+        expect([h3.minDuration, h3.maxDuration]).toEqual([4, 30]);
+        expect(h3.ratios).toEqual(["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]);
+        expect(h3.promptMax).toBe(7000);
+        expect([h3.imageInput.max, h3.videoInput.max, h3.audioInput.max, h3.mixedMediaMax]).toEqual([9, 3, 3, 12]);
+        expect(h3.unavailableModes).toEqual(["regeneration_768p_to_2k", "context_ir"]);
+        const lite = videoModelCapability("minimax-h3-lite")!;
+        expect([lite.minDuration, lite.maxDuration]).toEqual([1, 15]);
+        expect(lite.ratios).toEqual(["adaptive", "16:9", "9:16", "1:1"]);
+        expect([lite.imageInput.max, lite.videoInput.max, lite.audioInput.max]).toEqual([9, 0, 3]);
+        expect(lite.audioRequiresImage).toBe(true);
+        const manju = videoModelCapability("MiniMax-H3-Manju")!;
+        expect([manju.minDuration, manju.maxDuration]).toEqual([1, 15]);
+        expect(manju.ratios).toEqual(["9:16", "16:9"]);
+        expect(manju.imageInput).toEqual({ min: 1, max: 9 });
+        expect(manju.audioInput.max).toBe(0);
+        expect(manju.hintDefault).toContain("音频口径冲突");
+        expect(manju.hintDefault).toContain("保守口径 0");
+    });
+
+    test("无 contract 模型不走契约组装", () => {
+        expect(errKey({ model: "magi-2" })).toBe("videoContractUnknownModel");
+        expect(errKey({ model: "MiniMax-H3" })).toBe("videoContractUnknownModel");
+    });
+});
+
+describe("validateSpecVideoInput 发送前校验", () => {
+    const specErr = (patch: Partial<VideoContractInput>) => validateSpecVideoInput(input(patch))?.key ?? null;
+
+    test("magi-2 时长/画幅/参考数/prompt 越界拦截，规格内通过", () => {
+        expect(specErr({ model: "magi-2", duration: 3 })).toBe("videoContractDuration");
+        expect(specErr({ model: "magi-2", duration: 31 })).toBe("videoContractDuration");
+        expect(specErr({ model: "magi-2", ratio: "adaptive" })).toBe("videoContractRatioUnsupported");
+        expect(specErr({ model: "magi-2", imageUrls: Array.from({ length: 11 }, () => IMG), videoMode: "reference" })).toBe("videoContractInputCount");
+        expect(specErr({ model: "magi-2", videoUrls: Array.from({ length: 6 }, () => VID) })).toBe("videoContractInputCount");
+        expect(specErr({ model: "magi-2", audioUrls: Array.from({ length: 6 }, () => AUD) })).toBe("videoContractInputCount");
+        expect(specErr({ model: "magi-2", prompt: "x".repeat(15001) })).toBe("videoContractPromptTooLong");
+        expect(specErr({ model: "magi-2", imageUrls: [IMG, IMG, IMG] })).toBe("videoContractFrameImagesTooMany");
+        expect(specErr({ model: "magi-2", duration: 30, ratio: "21:9", imageUrls: [IMG, IMG], prompt: "x".repeat(15000) })).toBeNull();
+    });
+
+    test("H3 混合上限与不可用模式不进校验放行面", () => {
+        const images = Array.from({ length: 9 }, () => IMG);
+        const videos = Array.from({ length: 3 }, () => VID);
+        expect(specErr({ model: "MiniMax-H3", imageUrls: images, videoUrls: videos, videoMode: "reference", ratio: "adaptive" })).toBeNull();
+        expect(specErr({ model: "MiniMax-H3", imageUrls: images, videoUrls: videos, audioUrls: [AUD], videoMode: "reference" })).toBe("videoSpecMixedMediaTooMany");
+        expect(specErr({ model: "MiniMax-H3", duration: 3 })).toBe("videoContractDuration");
+        expect(specErr({ model: "MiniMax-H3", prompt: "x".repeat(7001) })).toBe("videoContractPromptTooLong");
+    });
+
+    test("Lite 时长下限 1 秒、音频须带图、不收参考视频", () => {
+        expect(specErr({ model: "MiniMax-H3-Lite", duration: 1, ratio: "adaptive" })).toBeNull();
+        expect(specErr({ model: "MiniMax-H3-Lite", duration: 16 })).toBe("videoContractDuration");
+        expect(specErr({ model: "MiniMax-H3-Lite", audioUrls: [AUD] })).toBe("videoSpecAudioRequiresImage");
+        expect(specErr({ model: "MiniMax-H3-Lite", imageUrls: [IMG], audioUrls: [AUD], videoMode: "reference" })).toBeNull();
+        expect(specErr({ model: "MiniMax-H3-Lite", videoUrls: [VID] })).toBe("videoContractInputCount");
+        expect(specErr({ model: "MiniMax-H3-Lite", ratio: "21:9" })).toBe("videoContractRatioUnsupported");
+    });
+
+    test("Manju 参考图必填、仅两画幅、音频保守 0 拦截", () => {
+        expect(specErr({ model: "MiniMax-H3-Manju", duration: 1, ratio: "9:16" })).toBe("videoContractInputCount");
+        expect(specErr({ model: "MiniMax-H3-Manju", imageUrls: [IMG], ratio: "1:1" })).toBe("videoContractRatioUnsupported");
+        expect(specErr({ model: "MiniMax-H3-Manju", imageUrls: [IMG], audioUrls: [AUD], ratio: "16:9", videoMode: "reference" })).toBe("videoContractInputCount");
+        expect(specErr({ model: "MiniMax-H3-Manju", imageUrls: Array.from({ length: 9 }, () => IMG), ratio: "9:16", videoMode: "reference" })).toBeNull();
+    });
+
+    test("contract/未登记模型不在此校验", () => {
+        expect(specErr({ model: "pixverse-video", duration: 99 })).toBeNull();
+        expect(specErr({ model: "grok-imagine-video", duration: 99 })).toBeNull();
     });
 });

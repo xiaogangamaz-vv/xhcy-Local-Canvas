@@ -97,6 +97,11 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.audio.title")}</div> : null}
+                {isDedicatedMinimaxSpeechModel(requestConfig.model) ? (
+                    <p className="rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
+                        {t("settingsPanels.audio.speechTextLimitHint", { defaultValue: "speech-2.8 同步文本须少于 10000 字符，超长会在发送前拦截（未提交、未计费）；长文本请分段生成。" })}
+                    </p>
+                ) : null}
                 {/* 音色预设（E1 音色库）：在本面板里应用预设只落声音/格式/语速/指令四项——
                     模型不在音频设置面板的职责内（预设里存的模型只在配音弹窗里跟随）。 */}
                 {showPresets ? (

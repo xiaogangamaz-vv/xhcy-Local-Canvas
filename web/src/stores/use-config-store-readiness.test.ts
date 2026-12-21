@@ -52,7 +52,20 @@ describe("guessCapability · 英文关键词整词匹配（#12c）", () => {
         expect(guessCapability("wan2.2-t2v")).toBe("video");
         expect(guessCapability("gpt-image-2.5")).toBe("image");
         expect(guessCapability("flux.1-kontext")).toBe("image");
-        expect(guessCapability("nano-banana-2")).toBe("text");
+        expect(guessCapability("nano-banana-fast")).toBe("text");
+    });
+
+    test("精确 ID 表：happywan/H3/magi-2 判视频，nano-banana 家族判图片，不误伤对话模型", () => {
+        for (const id of ["happywan", "happywan-prime", "MiniMax-H3", "MiniMax-H3-Lite", "MiniMax-H3-Manju", "magi-2", " MAGI-2 "]) {
+            expect(guessCapability(id)).toBe("video");
+        }
+        for (const id of ["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-nano-banana-3", "gemini-2.5-flash-image"]) {
+            expect(guessCapability(id)).toBe("image");
+        }
+        // 精确匹配不做前缀/子串：对话模型与未登记变体不被带偏。
+        for (const id of ["gemini-3.8-flash", "gemini-4-hydrogen", "deepseek-v4-pro", "kimi-k3.1-pro", "gpt-6.2-sol", "MiniMax-Text-01", "magi-2-chat", "happywan-chat"]) {
+            expect(guessCapability(id)).toBe("text");
+        }
     });
 
     test("PixVerse 全系与 Kling 均为视频能力（id 不含 video 也不误判）", () => {

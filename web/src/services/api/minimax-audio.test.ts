@@ -98,6 +98,9 @@ describe("minimax native speech helpers", () => {
     test("body assembly is the native shape with no output_format and no instructions", () => {
         const body = buildMinimaxSpeechBody({ model: "speech-2.8-hd", text: "小星星眨眼睛", voiceId: "voice-x", speed: 1.5, format: "flac" });
         expect(body).toEqual({ model: "speech-2.8-hd", text: "小星星眨眼睛", stream: false, voice_setting: { voice_id: "voice-x", speed: 1.5 }, audio_setting: { format: "flac" } });
+        // 同步文本 <10000 字符：9999 放行、10000 组装层拦截。
+        expect(buildMinimaxSpeechBody({ model: "speech-2.8-turbo", text: "字".repeat(9999), voiceId: "v", speed: 1, format: "mp3" }).text.length).toBe(9999);
+        expect(() => buildMinimaxSpeechBody({ model: "speech-2.8-hd", text: "字".repeat(10000), voiceId: "v", speed: 1, format: "mp3" })).toThrow("少于 10000 字符");
         expect(JSON.stringify(body)).not.toContain("output_format");
     });
 

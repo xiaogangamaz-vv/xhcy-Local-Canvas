@@ -82,6 +82,8 @@ export type AiConfig = {
     /** 图片 seed（空 = 随机）与负面提示词：全局设置不提供入口，值来自节点 metadata 经 buildGenerationConfig 合并；可选字段，缺省即未设置。文本路径另复用 seed 字段：整数文本解析后以 seed 下发（见 services/api/image.ts 的文本参数组装）。 */
     seed?: string;
     negativePrompt?: string;
+    /** 图层分离 size 档位（auto/1K/1.5K/2K，默认 auto）：可选字段，值来自全局设置或节点 metadata 合并。 */
+    layerSizeTier?: string;
     /** 文本生成参数（温度 0–2 / top_p 0–1 / 最大 token 正整数）：未设置即不发送，不给默认值填充；值来自全局配置或节点 metadata 合并。 */
     temperature?: number;
     topP?: number;
@@ -208,7 +210,16 @@ const IMAGE_KEYWORDS = ["seedream", "gpt-image", "image", "dall-e", "dalle", "im
  * 英文关键词整词匹配（#12c）：music 不命中 musical、voice 不命中 invoice、wan 不命中 wander；
  * 版本数字粘连仍命中（veo3 / wan2.2 / flux1），口径见 lib/keyword-match。
  */
+// 精确 ID 模态表（2026-12-21 现网公开目录核对）：这些 id 不含模态关键词、整词匹配会误判
+// text，进不了对应选择器。精确 ID 优先于关键词，只认全名（去空白、大小写不敏感），
+// 不做前缀/子串匹配，避免误伤对话模型（如 gemini-3.8-flash、deepseek-* 仍判 text）。
+const EXACT_VIDEO_MODEL_IDS = new Set(["happywan", "happywan-prime", "minimax-h3", "minimax-h3-lite", "minimax-h3-manju", "magi-2"]);
+const EXACT_IMAGE_MODEL_IDS = new Set(["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-nano-banana-3", "gemini-2.5-flash-image"]);
+
 export function guessCapability(name: string): ModelCapability {
+    const exact = name.trim().toLowerCase();
+    if (EXACT_VIDEO_MODEL_IDS.has(exact)) return "video";
+    if (EXACT_IMAGE_MODEL_IDS.has(exact)) return "image";
     if (matchesAnyKeyword(name, VIDEO_KEYWORDS)) return "video";
     if (matchesAnyKeyword(name, AUDIO_KEYWORDS)) return "audio";
     if (matchesAnyKeyword(name, IMAGE_KEYWORDS)) return "image";

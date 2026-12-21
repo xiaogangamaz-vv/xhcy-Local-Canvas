@@ -38,7 +38,12 @@ export function isPlatformImageChannel(baseUrl: string): boolean {
  * UnvalidatedPassThrough、未声明 aspect 参数，平台对未声明模型收到 aspect 字段会直接 400
  * （同文件 validateAspectParams），且透传模型本就没有像素闸门、不需要 aspect 形式。
  */
-const PLATFORM_ASPECT_MODEL_IDS = new Set(["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-2.5-flash-image"]);
+// gemini-nano-banana-3 于 2026-12-21 按广场文案口径加入（文案：8K/auto/自定义像素/思考
+// minimal|medium|high/二进制遮罩/RGBA 透明/多图层分解；无公开图像规格接口、付费未验）：
+// 只借 aspect 家族的比例+档位整形避免发像素 size，比例枚举沿用家族枚举、极端四档文案未提
+// 不放行；8K/自定义像素/思考/遮罩/透明/分层无契约字段，一律不下发、面板明示入口未接。
+// 参考图上限文案未给，reference-limit 不收录不拦截。
+const PLATFORM_ASPECT_MODEL_IDS = new Set(["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-2.5-flash-image", "gemini-nano-banana-3"]);
 
 /** 平台发布的家族比例枚举（relay/billing/ratio/image.go ImageAspectRatios）；画布的 9:21 不在其中。 */
 const PLATFORM_ASPECT_RATIOS = ["1:1", "3:2", "2:3", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
@@ -127,7 +132,9 @@ const PLATFORM_OUTPUT_FORMAT_VALUES = ["png", "jpeg", "webp"];
 const PLATFORM_EXTRA_PARAM_DECLARATIONS: Record<string, { quality?: string[]; background?: string[]; outputFormats?: string[] }> = {
     "gpt-image-2": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.5": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
-    "gpt-image-2.5-flare": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.5-flare": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2-vip": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "grok-imagine-image-2.0": { quality: PLATFORM_QUALITY_STANDARD },
     "gpt-image-2.5-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.6-flare": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.6-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
@@ -169,6 +176,84 @@ export function platformDeclaresBackground(model: string): boolean {
     return Boolean(PLATFORM_EXTRA_PARAM_DECLARATIONS[model]?.background);
 }
 
+/**
+ * grok-imagine-image-2.0 精确分辨率（2026-12-21 广场文案原文五组，文案口径未核实）：
+ * 平台渠道 size 只接受这五组像素串；面板只出这五档，组装发送前再校验一次，
+ * 越界抛明确错误列出五组，不静默换尺寸。无 size（auto）不拦截、由平台默认。
+ */
+export const GROK_IMAGINE_IMAGE_MODEL_ID = "grok-imagine-image-2.0";
+export const GROK_IMAGINE_EXACT_SIZES = ["1024x1024", "1536x1024", "1024x1536", "1280x720", "720x1280"] as const;
+
+/**
+ * seedream-v5-flash / seedream-v5-pro 分辨率档位声明（2026-12-21 广场文案口径未核实：
+ * flash 文案原文 1K/1.5K/2K，pro 文案只说输出 2K 高清、档位按同家族声明）：
+ * 画布尺寸仍以像素框下发（保比例信息，不编造档位字段拼法）；面板隐藏 4K 档、
+ * 1.5K 无像素预设入口未接并明示，组装对 4K 预设框发送前拦截。手动 W/H 像素框
+ * 无文案像素阈值，不拦截、撞平台原文显形。
+ */
+export const SEEDREAM_V5_SIZE_TIER_MODEL_IDS = ["seedream-v5-flash", "seedream-v5-pro"] as const;
+export const SEEDREAM_V5_SIZE_TIERS = ["1K", "1.5K", "2K"] as const;
+
+export function isSeedreamV5SizeTierModel(model: string | undefined | null): boolean {
+    return Boolean(model) && (SEEDREAM_V5_SIZE_TIER_MODEL_IDS as readonly string[]).includes(model!.trim());
+}
+
+/** 平台渠道尺寸约束预检（grok 精确分辨率 / seedream 档位上限）；无约束或无 size 时放行。 */
+export function assertPlatformImageSize(model: string, size?: string): void {
+    const value = (size || "").trim();
+    if (!value || value.toLowerCase() === "auto") return;
+    if (model === GROK_IMAGINE_IMAGE_MODEL_ID && !(GROK_IMAGINE_EXACT_SIZES as readonly string[]).includes(value)) {
+        throw new Error(`平台 ${model} 模型只支持精确分辨率 ${GROK_IMAGINE_EXACT_SIZES.join(" / ")}（广场文案口径，未核实），当前 size=${value}，请改选其中一组`);
+    }
+    if (isSeedreamV5SizeTierModel(model)) {
+        const preset = presetForPixelBox(value);
+        if (preset?.scale === "4k") {
+            throw new Error(`平台 ${model} 模型分辨率档位为 ${SEEDREAM_V5_SIZE_TIERS.join(" / ")}（广场文案口径，未核实），当前选了 4K 档（${value}），请改选 2K 或以下`);
+        }
+    }
+}
+
+/**
+ * 面板模型明示（文案口径、入口未接/付费未验，不做假控件）：key 为待补 i18n key，
+ * defaultText 为中文兜底（locales 由集成统一补齐前先显示中文）。
+ */
+export type PlatformImageModelNote = { key: string; defaultText: string };
+
+const PLATFORM_IMAGE_MODEL_NOTES: Record<string, PlatformImageModelNote> = {
+    "gemini-nano-banana-3": {
+        key: "settingsPanels.image.modelNotes.geminiNanoBanana3",
+        defaultText: "文案口径（未核实、付费未验）：支持高达 8K、自适应比例（auto）、自定义像素、思考等级（minimal/medium/high）、二进制遮罩、RGBA 透明与多图层分解。画布当前只接比例+档位（1K/2K/4K）整形；8K、自定义像素、思考、遮罩、透明、分层入口未接，不会下发对应参数。参考图上限文案未给，不拦截。",
+    },
+    "grok-imagine-image-2.0": {
+        key: "settingsPanels.image.modelNotes.grokImagineImage20",
+        defaultText: "文案口径（未核实、付费未验）：只支持五组精确分辨率与画质档位 auto/low/medium/high，单次批量 1–10 张（画布按 n=1 拆分顺序请求）。参考图上限文案未给，不拦截；background / output_format 未声明，不下发。",
+    },
+    "seedream-v5-flash": {
+        key: "settingsPanels.image.modelNotes.seedreamV5Flash",
+        defaultText: "文案口径（未核实、付费未验）：参考图最多 10 张，分辨率档位 1K/1.5K/2K。画布按像素框下发，1.5K 档位入口未接，4K 已隐藏且发送前拦截；quality 文案未提，未声明不下发。",
+    },
+    "seedream-v5-pro": {
+        key: "settingsPanels.image.modelNotes.seedreamV5Pro",
+        defaultText: "文案口径（未核实、付费未验）：参考图最多 10 张，输出 2K 高清（档位按同家族 1K/1.5K/2K 声明），文案另称分层透明素材导出、入口未接。画布按像素框下发，1.5K 档位入口未接，4K 已隐藏且发送前拦截；quality 文案未提，未声明不下发。",
+    },
+    "gpt-image-2-vip": {
+        key: "settingsPanels.image.modelNotes.gptImage2Vip",
+        defaultText: "文案口径（未核实、付费未验）：支持 1K/2K/4K 与任意 size 比例；画布按 gpt-image 家族声明放行 quality/background/output_format，参考图上限按家族 16 张拦截。",
+    },
+    "seedream-v5-flash/layer-decomposition": {
+        key: "settingsPanels.image.modelNotes.layerDecomposition",
+        defaultText: "图层分离走图片工具「拆图层」入口；size 档位（auto/1K/1.5K/2K）在下方选择，默认 auto，生成时按所选档位下发。文案口径，付费未验。",
+    },
+    "seedream-v5-pro/layer-decomposition": {
+        key: "settingsPanels.image.modelNotes.layerDecomposition",
+        defaultText: "图层分离走图片工具「拆图层」入口；size 档位（auto/1K/1.5K/2K）在下方选择，默认 auto，生成时按所选档位下发。文案口径，付费未验。",
+    },
+};
+
+export function platformImageModelNote(model: string | undefined | null): PlatformImageModelNote | undefined {
+    return model ? PLATFORM_IMAGE_MODEL_NOTES[model.trim()] : undefined;
+}
+
 export type PlatformGenerationBodyInput = { model: string; prompt: string; size?: string; configSize?: string; images?: string[] } & PlatformExtraParamInput;
 
 /**
@@ -183,6 +268,9 @@ export type PlatformGenerationBodyInput = { model: string; prompt: string; size?
  * 不收时错误原文会回到节点上。
  */
 export function buildPlatformGenerationBody(input: PlatformGenerationBodyInput) {
+    // grok 精确分辨率 / seedream 档位上限发送前预检（文案口径）：直连整形抛错即显形，
+    // 不走代理回退；代理侧只透传已校验的 size（双份表只同步 extra 声明，见 image-proxy）。
+    assertPlatformImageSize(input.model, input.size ?? (parsePixelSize((input.configSize || "").trim()) ? input.configSize : undefined));
     const aspect = platformAspectParams(input.model, input.configSize ?? input.size);
     return {
         model: input.model,
@@ -285,6 +373,12 @@ export const LAYER_DECOMPOSITION_MODEL_IDS = ["seedream-v5-flash/layer-decomposi
 export const LAYER_DECOMPOSITION_MAX_LAYERS = 16;
 export const LAYER_DECOMPOSITION_SIZE_TIERS = ["auto", "1K", "1.5K", "2K"] as const;
 export type LayerDecompositionSizeTier = (typeof LAYER_DECOMPOSITION_SIZE_TIERS)[number];
+
+/** 存档/配置里的档位值归一：合法档原样，空/非法回 auto（不把脏值发上游）。 */
+export function normalizeLayerSizeTier(value: string | undefined | null): LayerDecompositionSizeTier {
+    const tier = (value || "").trim();
+    return (LAYER_DECOMPOSITION_SIZE_TIERS as readonly string[]).includes(tier) ? (tier as LayerDecompositionSizeTier) : "auto";
+}
 
 export function isLayerDecompositionModel(model: string | undefined | null): boolean {
     return Boolean(model) && (LAYER_DECOMPOSITION_MODEL_IDS as readonly string[]).includes(model!.trim());

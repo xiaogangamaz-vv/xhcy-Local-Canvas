@@ -6,10 +6,11 @@ import i18n from "@/i18n";
 import { ImageSettingsTheme, SeedInput } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
+import { isPlatformImageChannel } from "@/services/api/image-platform-compat";
 import { fetchPixverseRestylePresets, fetchPixverseTtsSpeakers, type PixverseRestylePreset, type PixverseTtsSpeaker } from "@/services/api/video";
 import { resolveContractResolution, videoModelCapability, type VideoModelCapability } from "@/services/api/video-model-contract";
 import { isMinimaxVideoModel, MINIMAX_VIDEO_RESOLUTIONS, resolveMinimaxVideoResolution } from "@/services/api/video-platform-compat";
-import { modelOptionName, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 
 const resolutionOptions = [
     { value: "480", label: "480p" },
@@ -50,33 +51,54 @@ type VideoSettingsPanelProps = {
 };
 
 /**
- * 视频参数面。规格已登记的模型（PixVerse 11 + Kling/HappyWan/Wan 7）只出登记参数：
- * 不支持的分辨率/画幅/音频/水印/seed 不展示或禁用明示，登记上限外的输入组合
- * 在服务层发送前拦截（见 services/api/video-model-contract）。通用模型保持原参数面。
- * Kling/HappyWan/Wan 为「规格已登记、组装按登记字段」，付费实测未做（hint 明示）。
+ * 视频参数面。渠道门控与组装对齐：只有平台渠道 + 非插件 + 非 Gemini 路径才按登记规格
+ * 收窄（PixVerse 11 contract 对齐、Kling/HappyWan/Wan 7 登记对齐付费未验、
+ * magi-2/MiniMax H3 家族规格登记通用组装付费未验，档位由 verification 机器可读区分
+ * 并在面板明示）；非平台渠道同名模型不显示「规格已登记」承诺，hint 改通用口径。
+ * 通用 OpenAI 组装不下发音频/水印开关：无声明模型两开关禁用明示，不摆假控件；
+ * Gemini/插件路径两开关真实下发，保持可用。登记上限外输入在服务层发送前拦截。
  */
 export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const { t } = useTranslation();
     const capability = videoModelCapability(modelOptionName(config.model || ""));
-    const contractModel = capability?.contractVerified ? capability : undefined;
-    const specModel = contractModel ?? (capability && capability.resolutions.length ? capability : undefined);
-    const secondsMin = capability ? capability.minDuration : VIDEO_SECONDS_MIN;
-    const secondsMax = capability ? capability.maxDuration : VIDEO_SECONDS_MAX;
+    // 渠道门控与组装分流对齐（video.ts：插件脚本 > Gemini > 平台 contract/规格 > 通用）。
+    const requestConfig = resolveModelRequestConfig(config, config.model || "");
+    const pluginPath = Boolean(resolveModelScript(config, config.model || ""));
+    const geminiPath = !pluginPath && requestConfig.apiFormat === "gemini";
+    const platformPath = !pluginPath && !geminiPath && isPlatformImageChannel(requestConfig.baseUrl);
+    const declared = platformPath ? capability : undefined;
+    const contractModel = declared?.contractVerified ? declared : undefined;
+    const specModel = declared;
+    const secondsMin = declared ? declared.minDuration : VIDEO_SECONDS_MIN;
+    const secondsMax = declared ? declared.maxDuration : VIDEO_SECONDS_MAX;
     const rawSeconds = Math.floor(Number(config.videoSeconds)) || 6;
-    const seconds = capability ? Math.max(secondsMin, Math.min(secondsMax, rawSeconds)) : Number(clampVideoSeconds(config.videoSeconds || "6"));
+    const seconds = declared ? Math.max(secondsMin, Math.min(secondsMax, rawSeconds)) : Number(clampVideoSeconds(config.videoSeconds || "6"));
     const videoMode = normalizeVideoModeValue(config.videoMode);
-    const minimaxVideo = isMinimaxVideoModel(modelOptionName(config.model || ""));
+    const minimaxVideo = platformPath && isMinimaxVideoModel(modelOptionName(config.model || ""));
     const shownResolutionOptions = specModel
         ? specModel.resolutions.map((value) => ({ value, label: value }))
         : minimaxVideo
           ? minimaxVideoResolutionOptions
           : resolutionOptions;
     const resolution = specModel
-        ? resolveContractResolution(specModel, config.vquality) ?? specModel.resolutions[0]
+        ? // MiniMax H3 家族保留 720→768P 换算（与组装一致），不用契约降档口径。
+          specModel.family === "minimax"
+            ? resolveMinimaxVideoResolution(config.vquality) ?? "768P"
+            : resolveContractResolution(specModel, config.vquality) ?? specModel.resolutions[0]
         : minimaxVideo
           ? resolveMinimaxVideoResolution(config.vquality) ?? "768P"
           : parseVideoResolution(config.vquality);
     const fixedResolution = Boolean(specModel && specModel.resolutions.length === 1);
+    // 分辨率降档明示：存档 vquality 高于该模型登记档位时组装按低档发送，面板先说清，不静默降档。
+    const storedResolutionNumeric = (() => {
+        const raw = String(config.vquality || "").trim().toLowerCase();
+        if (raw === "2k") return 1440;
+        if (raw === "4k") return 2160;
+        const numeric = Number(raw.replace(/p$/, ""));
+        return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
+    })();
+    const resolvedResolutionNumeric = resolution === "2K" ? 1440 : resolution === "4K" ? 2160 : Number(String(resolution).replace(/P$/, "")) || 0;
+    const resolutionDowngraded = Boolean(specModel) && storedResolutionNumeric > resolvedResolutionNumeric && resolvedResolutionNumeric > 0;
     // adaptive 是登记画幅枚举值（Kling/HappyWan/Wan），选中态原样识别，不推断成 16:9。
     const selectedRatio = (config.size || "").trim() === "adaptive" ? "adaptive" : inferVideoRatio(config.size || "auto");
     const dimensions = readVideoDimensions(config.size || "auto", resolution, selectedRatio);
@@ -94,20 +116,45 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         else applySize(nextResolution, selectedRatio);
     };
     const showRatio = !specModel || specModel.ratios.length > 0;
-    // PixVerse 用专属子模式选择；Kling/HappyWan/Wan 的首尾帧/全能参考决定图片角色，保留模式选择。
-    const showMode = !contractModel || contractModel.family !== "pixverse";
-    const smartDurationSelected = Boolean(capability?.smartDuration) && String(config.videoSeconds).trim() === "-1";
-    const audioSupported = !capability || capability.generateAudio;
-    const watermarkSupported = !capability || capability.watermark;
-    const seedSupported = !capability || capability.seed;
+    // PixVerse 用专属子模式选择；登记模式无首尾帧的模型（H3-Lite/Manju）不摆模式假控件；
+    // 其余首尾帧/全能参考决定图片角色，保留模式选择。
+    const showMode = (!contractModel || contractModel.family !== "pixverse") && (!declared?.modes || declared.modes.includes("first_last_frame"));
+    const smartDurationSelected = Boolean(declared?.smartDuration) && String(config.videoSeconds).trim() === "-1";
+    // 音频/水印开关只在真实下发的路径可用：Gemini/插件恒下发；平台登记模型按声明；
+    // 通用 OpenAI 组装不下发，无声明（或非平台同名）禁用明示，不摆假控件。
+    const audioSupported = geminiPath || pluginPath || Boolean(declared?.generateAudio);
+    const watermarkSupported = geminiPath || pluginPath || Boolean(declared?.watermark);
+    const seedSupported = !declared || declared.seed;
+    const verificationLabel = declared
+        ? declared.verification === "contract"
+            ? t("settingsPanels.video.verificationContract", { defaultValue: "契约对齐" })
+            : declared.verification === "registered-unpaid"
+              ? t("settingsPanels.video.verificationRegisteredUnpaid", { defaultValue: "登记对齐 · 付费未验" })
+              : t("settingsPanels.video.verificationSpecGenericUnpaid", { defaultValue: "规格已登记 · 通用组装 · 付费未验" })
+        : "";
 
     return (
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.video.title")}</div> : null}
-                {capability ? (
+                {declared ? (
+                    <div className="space-y-1.5 rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
+                        <p className="font-medium" style={{ color: theme.node.text }}>{verificationLabel}</p>
+                        <p>{t(`settingsPanels.video.contractHints.${declared.hintKey}`, { defaultValue: declared.hintDefault })}</p>
+                        {declared.unavailableModes?.length ? (
+                            <p>
+                                {t("settingsPanels.video.unavailableModesHint", {
+                                    defaultValue: "登记模式 {{modes}} 无 contract 入口，画布不提供该控件。",
+                                    modes: declared.unavailableModes.join(" / "),
+                                })}
+                            </p>
+                        ) : null}
+                    </div>
+                ) : capability ? (
                     <p className="rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
-                        {t(`settingsPanels.video.contractHints.${capability.hintKey}`, { defaultValue: capability.hintDefault })}
+                        {t("settingsPanels.video.genericChannelHint", {
+                            defaultValue: "当前渠道不是平台登记规格的适用路径（非平台渠道/插件/Gemini），参数按通用口径组装，平台登记规格与上限不适用于本次请求。",
+                        })}
                     </p>
                 ) : null}
                 <SettingGroup title={t("settingsPanels.video.quality")} color={theme.node.muted}>
@@ -122,6 +169,11 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     {fixedResolution ? (
                         <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
                             {t("settingsPanels.video.contractFixedResolution", { defaultValue: "该模型输出分辨率固定为 {{resolution}}，不可调。", resolution })}
+                        </p>
+                    ) : null}
+                    {resolutionDowngraded ? (
+                        <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                            {t("settingsPanels.video.resolutionDowngradeHint", { defaultValue: "当前存档分辨率 {{from}} 超出该模型登记档位，生成时将按 {{to}} 发送（降档）。", from: String(config.vquality), to: resolution })}
                         </p>
                     ) : null}
                 </SettingGroup>
@@ -169,12 +221,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <SecondsInput value={seconds} min={secondsMin} max={secondsMax} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
                         <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
                     </div>
-                    {capability ? (
+                    {declared ? (
                         <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
                             {t("settingsPanels.video.contractDurationRange", { defaultValue: "该模型时长范围 {{min}}–{{max}} 秒。", min: secondsMin, max: secondsMax })}
                         </p>
                     ) : null}
-                    {capability?.smartDuration ? (
+                    {declared?.smartDuration ? (
                         <div className="flex items-center gap-2.5">
                             <OptionPill selected={smartDurationSelected} theme={theme} onClick={() => onConfigChange("videoSeconds", "-1")}>
                                 {t("settingsPanels.video.contractSmartDuration", { defaultValue: "智能时长" })}
@@ -201,7 +253,11 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
                         {t("settingsPanels.video.generateAudio")}
                         {audioSupported ? null : (
-                            <span className="ml-2 font-normal opacity-75">{t("settingsPanels.video.contractAudioUnsupported", { defaultValue: "该模型无音频开关参数，不下发" })}</span>
+                            <span className="ml-2 font-normal opacity-75">
+                                {declared
+                                    ? t("settingsPanels.video.contractAudioUnsupported", { defaultValue: "该模型无音频开关参数，不下发" })
+                                    : t("settingsPanels.video.genericAudioUnsupported", { defaultValue: "当前组装路径不下发音频开关，已禁用" })}
+                            </span>
                         )}
                     </div>
                     <span onMouseDown={(event) => event.stopPropagation()}>
@@ -212,7 +268,11 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
                         {t("settingsPanels.video.watermark")}
                         {watermarkSupported ? null : (
-                            <span className="ml-2 font-normal opacity-75">{t("settingsPanels.video.contractWatermarkUnsupported", { defaultValue: "该模型无水印参数，不下发" })}</span>
+                            <span className="ml-2 font-normal opacity-75">
+                                {declared
+                                    ? t("settingsPanels.video.contractWatermarkUnsupported", { defaultValue: "该模型无水印参数，不下发" })
+                                    : t("settingsPanels.video.genericWatermarkUnsupported", { defaultValue: "当前组装路径不下发水印开关，已禁用" })}
+                            </span>
                         )}
                     </div>
                     <span onMouseDown={(event) => event.stopPropagation()}>

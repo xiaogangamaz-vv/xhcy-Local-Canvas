@@ -1,7 +1,7 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
-import { audioMimeType, buildMinimaxSpeechBody, hasMinimaxVoiceModify, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue, type MinimaxVoiceParams } from "@/lib/audio-generation";
+import { audioMimeType, buildMinimaxSpeechBody, hasMinimaxVoiceModify, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, MINIMAX_SPEECH_TEXT_LIMIT, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue, type MinimaxVoiceParams } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { tryAgentAudioGetVoice, tryAgentAudioSpeech, tryAgentAudioT2a } from "./agent-media-proxy";
@@ -120,6 +120,9 @@ async function requestMinimaxSpeech(requestConfig: AiConfig, model: string, prom
     };
     // voice_modify 公开口径仅支持 mp3/wav/flac：pcm 下提前拦截显形，不发出去吃上游 400。
     if (format === "pcm" && hasMinimaxVoiceModify(params)) throw new Error(apiText("minimaxVoiceModifyPcmUnsupported"));
+    if (isDedicatedMinimaxSpeechModel(model) && prompt.length >= MINIMAX_SPEECH_TEXT_LIMIT) {
+        throw new Error(apiText("minimaxSpeechTextTooLong", { model, limit: MINIMAX_SPEECH_TEXT_LIMIT, count: prompt.length, defaultValue: `模型 ${model} 同步文本须少于 ${MINIMAX_SPEECH_TEXT_LIMIT} 字符，当前 ${prompt.length} 字符；请删减或分段后再生成（未提交、未计费）。` }));
+    }
     const body = buildMinimaxSpeechBody({ model, text: prompt, voiceId, speed: Number(normalizeMinimaxAudioSpeedValue(requestConfig.audioSpeed)), format, params });
     let data: unknown;
     try {

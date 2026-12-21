@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { AxiosError, CanceledError } from "axios";
 
-import { buildLayerDecompositionBody, buildPlatformGenerationBody, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, isPlatformImageChannel, LAYER_DECOMPOSITION_MAX_LAYERS, LAYER_DECOMPOSITION_SIZE_TIERS, parseLayerDecompositionPayload, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformRequestRuns, supportsExtremeImageRatio } from "./image-platform-compat";
+import { assertPlatformImageSize, buildLayerDecompositionBody, buildPlatformGenerationBody, GROK_IMAGINE_EXACT_SIZES, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, normalizeLayerSizeTier, isPlatformImageChannel, LAYER_DECOMPOSITION_MAX_LAYERS, LAYER_DECOMPOSITION_SIZE_TIERS, parseLayerDecompositionPayload, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformImageModelNote, platformRequestRuns, SEEDREAM_V5_SIZE_TIERS, supportsExtremeImageRatio } from "./image-platform-compat";
 
 describe("isPlatformImageChannel", () => {
     test("matches the exact host with or without path and scheme variants", () => {
@@ -114,8 +114,12 @@ describe("platform declared extra params (ImageExtraParams, D3)", () => {
         }
     });
 
-    test("the four flare/sunburst models additionally accept xhigh / max quality", () => {
-        for (const model of ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]) {
+    test("sunburst / 2.6 models additionally accept xhigh / max quality; 2.5-flare narrowed to the copy domain", () => {
+        // 2026-12-21 文案口径：gpt-image-2.5-flare 质量原文 low/medium/high，xhigh/max 已移除。
+        expect(platformExtraParamFields("gpt-image-2.5-flare", { quality: "high" })).toEqual({ quality: "high" });
+        expect(() => platformExtraParamFields("gpt-image-2.5-flare", { quality: "xhigh" })).toThrow("平台 gpt-image-2.5-flare 模型不支持 quality=xhigh，请改用其他取值或模型");
+        expect(() => platformExtraParamFields("gpt-image-2.5-flare", { quality: "max" })).toThrow(/不支持 quality=max/);
+        for (const model of ["gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]) {
             expect(platformExtraParamFields(model, { quality: "xhigh" })).toEqual({ quality: "xhigh" });
             expect(platformExtraParamFields(model, { quality: "max" })).toEqual({ quality: "max" });
         }
@@ -135,7 +139,7 @@ describe("platform declared extra params (ImageExtraParams, D3)", () => {
     });
 
     test("undeclared platform models keep the full strip even when values are set", () => {
-        for (const model of ["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-2.5-flash-image", "nano-banana-fast", "gpt-image-2-vip"]) {
+        for (const model of ["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-nano-banana-3", "gemini-2.5-flash-image", "nano-banana-fast", "seedream-v5-flash", "seedream-v5-pro"]) {
             expect(platformExtraParamFields(model, { quality: "high", background: "transparent", outputFormat: "png" })).toEqual({});
             const body = buildPlatformGenerationBody({ model, prompt: "p", size: "1024x1024", quality: "high", background: "transparent", outputFormat: "png" });
             expect(body).not.toHaveProperty("quality");
@@ -153,6 +157,11 @@ describe("platform declared extra params (ImageExtraParams, D3)", () => {
         expect(platformDeclaredQualityValues("gpt-image-2")).toEqual(["low", "medium", "high"]);
         expect(platformDeclaredQualityValues("gpt-image-2.5")).toEqual(["low", "medium", "high"]);
         expect(platformDeclaredQualityValues("gpt-image-2.6-sunburst")).toEqual(["low", "medium", "high", "xhigh", "max"]);
+        expect(platformDeclaredQualityValues("gpt-image-2.5-flare")).toEqual(["low", "medium", "high"]);
+        expect(platformDeclaredQualityValues("gpt-image-2-vip")).toEqual(["low", "medium", "high"]);
+        expect(platformDeclaredQualityValues("grok-imagine-image-2.0")).toEqual(["low", "medium", "high"]);
+        expect(platformDeclaredQualityValues("seedream-v5-flash")).toEqual([]);
+        expect(platformDeclaredQualityValues("seedream-v5-pro")).toEqual([]);
         expect(platformDeclaredQualityValues("seedream-v5.5")).toEqual([]);
         expect(platformDeclaredQualityValues("nano-banana-2")).toEqual([]);
         expect(platformDeclaredQualityValues("nano-banana-fast")).toEqual([]);
@@ -166,7 +175,9 @@ describe("platform extra param declarations reconciliation fixture （双份必�
     const PLATFORM_EXTRA_PARAM_FIXTURE: Record<string, { quality?: string[]; background?: string[]; outputFormats?: string[] }> = {
         "gpt-image-2": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.5": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
-        "gpt-image-2.5-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2.5-flare": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "gpt-image-2-vip": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
+        "grok-imagine-image-2.0": { quality: ["auto", "low", "medium", "high"] },
         "gpt-image-2.5-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.6-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.6-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
@@ -201,7 +212,7 @@ describe("platform extra param declarations reconciliation fixture （双份必�
     });
 
     test("models outside the fixture keep the full strip", () => {
-        for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gpt-image-2-vip", "unknown-model"]) {
+        for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gemini-nano-banana-3", "seedream-v5-flash", "seedream-v5-pro", "unknown-model"]) {
             expect(PLATFORM_EXTRA_PARAM_FIXTURE[model]).toBeUndefined();
             expect(platformExtraParamFields(model, { quality: "high", background: "transparent", outputFormat: "png" })).toEqual({});
         }
@@ -253,6 +264,7 @@ describe("extreme ratio matrix（泳道 E）", () => {
             expect(imageRatioSupport({ model: "nano-banana-2", baseUrl: platform, ratio }).supported).toBe(true);
             expect(imageRatioSupport({ model: "gemini-nano-banana-2.1", baseUrl: platform, ratio }).supported).toBe(true);
             expect(imageRatioSupport({ model: "nano-banana-pro", baseUrl: platform, ratio }).supported).toBe(false);
+            expect(imageRatioSupport({ model: "gemini-nano-banana-3", baseUrl: platform, ratio }).supported).toBe(false);
             expect(imageRatioSupport({ model: "gpt-image-2.5", baseUrl: platform, ratio }).supported).toBe(false);
             expect(imageRatioSupport({ model: "seedream-v5.5", baseUrl: platform, ratio }).supported).toBe(false);
         }
@@ -285,6 +297,10 @@ describe("layer decomposition contract（泳道 E）", () => {
         expect(body).not.toHaveProperty("layer_decomposition");
         expect(body).not.toHaveProperty("layer_decomposition_options");
         expect(buildLayerDecompositionBody({ model: "seedream-v5-flash/layer-decomposition", image: "u" })).not.toHaveProperty("size");
+        expect(normalizeLayerSizeTier("1.5K")).toBe("1.5K");
+        expect(normalizeLayerSizeTier("")).toBe("auto");
+        expect(normalizeLayerSizeTier(undefined)).toBe("auto");
+        expect(normalizeLayerSizeTier("4K")).toBe("auto");
         expect(() => buildLayerDecompositionBody({ model: "seedream-v5.5", image: "u" })).toThrow("不在契约内");
     });
     test("响应解析：z_index 排序、底图标记、元数据保留", () => {
@@ -304,5 +320,53 @@ describe("layer decomposition contract（泳道 E）", () => {
         expect(() => parseLayerDecompositionPayload({ data: [{ url: "https://x/only.png", z_index: 0 }] })).toThrow("未做分离落点");
         expect(() => parseLayerDecompositionPayload({ data: [] })).toThrow("未做分离落点");
         expect(() => parseLayerDecompositionPayload({ code: 400, msg: "param_not_supported" })).toThrow("param_not_supported");
+    });
+});
+
+describe("P1 泳道 B 图像侧声明（2026-12-21 文案口径，未核实）", () => {
+    test("gemini-nano-banana-3 入 aspect 家族：比例+档位整形、不发像素 size，极端比例不放行", () => {
+        expect(platformAspectParams("gemini-nano-banana-3", "1360x2048")).toEqual({ aspectRatio: "2:3", imageSize: "2K" });
+        expect(platformAspectParams("gemini-nano-banana-3", "auto")).toEqual({});
+        expect(() => platformAspectParams("gemini-nano-banana-3", "1:4")).toThrow(/不支持 1:4 比例/);
+        const body = buildPlatformGenerationBody({ model: "gemini-nano-banana-3", prompt: "p", size: "1360x2048", configSize: "1360x2048", quality: "high", background: "transparent", outputFormat: "png" });
+        expect(body).toEqual({ model: "gemini-nano-banana-3", prompt: "p", n: 1, aspect_ratio: "2:3", image_size: "2K", response_format: "url" });
+        expect(body).not.toHaveProperty("size");
+        // 8K/自定义像素/思考/遮罩/RGBA/分层无契约字段：明示文案在、请求体无对应字段。
+        const note = platformImageModelNote("gemini-nano-banana-3");
+        expect(note?.key).toBe("settingsPanels.image.modelNotes.geminiNanoBanana3");
+        expect(note?.defaultText).toContain("入口未接");
+        expect(note?.defaultText).toContain("文案口径");
+    });
+
+    test("grok-imagine-image-2.0：quality 四档放行、background/output_format 剥离、精确分辨率五组约束", () => {
+        expect([...GROK_IMAGINE_EXACT_SIZES]).toEqual(["1024x1024", "1536x1024", "1024x1536", "1280x720", "720x1280"]);
+        expect(platformExtraParamFields("grok-imagine-image-2.0", { quality: "high", background: "transparent", outputFormat: "png" })).toEqual({ quality: "high" });
+        expect(() => platformExtraParamFields("grok-imagine-image-2.0", { quality: "xhigh" })).toThrow(/不支持 quality=xhigh/);
+        for (const size of GROK_IMAGINE_EXACT_SIZES) {
+            expect(buildPlatformGenerationBody({ model: "grok-imagine-image-2.0", prompt: "p", size })).toMatchObject({ size });
+        }
+        expect(() => buildPlatformGenerationBody({ model: "grok-imagine-image-2.0", prompt: "p", size: "2048x2048" })).toThrow(/只支持精确分辨率/);
+        expect(() => assertPlatformImageSize("grok-imagine-image-2.0", "1024x768")).toThrow(/当前 size=1024x768/);
+        // auto 不拦截、由平台默认。
+        expect(buildPlatformGenerationBody({ model: "grok-imagine-image-2.0", prompt: "p" })).not.toHaveProperty("size");
+        expect(platformImageModelNote("grok-imagine-image-2.0")?.defaultText).toContain("参考图上限文案未给");
+    });
+
+    test("seedream-v5-flash/pro：档位 1K/1.5K/2K 声明、4K 预设框发送前拦截、quality 不声明不下发", () => {
+        expect([...SEEDREAM_V5_SIZE_TIERS]).toEqual(["1K", "1.5K", "2K"]);
+        for (const model of ["seedream-v5-flash", "seedream-v5-pro"]) {
+            expect(buildPlatformGenerationBody({ model, prompt: "p", size: "2048x2048", quality: "high", background: "transparent", outputFormat: "png" })).toEqual({ model, prompt: "p", n: 1, size: "2048x2048", response_format: "url" });
+            expect(() => buildPlatformGenerationBody({ model, prompt: "p", size: "2880x2880" })).toThrow(/分辨率档位为 1K \/ 1\.5K \/ 2K/);
+            expect(platformImageModelNote(model)?.defaultText).toContain("最多 10 张");
+        }
+        // 手动像素框无文案阈值不拦截。
+        expect(() => assertPlatformImageSize("seedream-v5-flash", "1600x1600")).not.toThrow();
+    });
+
+    test("gpt-image-2-vip：与 gpt-image 家族同 extra 声明，任意 size 比例明示", () => {
+        expect(platformExtraParamFields("gpt-image-2-vip", { quality: "high", background: "transparent", outputFormat: "webp" })).toEqual({ quality: "high", background: "transparent", output_format: "webp" });
+        expect(() => platformExtraParamFields("gpt-image-2-vip", { quality: "xhigh" })).toThrow(/不支持 quality=xhigh/);
+        expect(platformImageModelNote("gpt-image-2-vip")?.defaultText).toContain("任意 size 比例");
+        expect(platformImageModelNote("gpt-image-2")).toBeUndefined();
     });
 });

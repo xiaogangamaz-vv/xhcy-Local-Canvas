@@ -41,8 +41,11 @@ function isPlatformImageChannel(baseUrl: string): boolean {
  * 平台 ImageExtraParams 声明表：与 web 侧 image-platform-compat.ts 的 PLATFORM_EXTRA_PARAM_DECLARATIONS
  * 逐项一致的双份内嵌（双份必对账——两侧测试各内嵌同一份期望 fixture，任一侧改表而另一侧没跟，
  * 对账测试即红）。只有表中模型声明了对应参数；值域：quality 标准枚举 {auto, low, medium, high}，
- * ExtendedQuality 的四个 flare/sunburst 另加 {xhigh, max}；background 共享 {auto, opaque, transparent}；
+ * ExtendedQuality 的 flare/sunburst 另加 {xhigh, max}；background 共享 {auto, opaque, transparent}；
  * output_format 共享 {png, jpeg, webp}，seedream-v5.5 被 OutputFormats 收窄为 {png, jpeg} 且未声明 quality。
+ * 2026-12-21 文案口径增补（广场 usage 原文，未核实，与 web 侧同批）：gpt-image-2-vip 按家族同声明；
+ * grok-imagine-image-2.0 只声明 quality（auto/low/medium/high）；seedream-v5-flash/pro 三项未提不入表；
+ * gpt-image-2.5-flare quality 按文案 low/medium/high 收窄为标准值域（xhigh/max 移除）。
  */
 const PLATFORM_QUALITY_STANDARD = ["auto", "low", "medium", "high"];
 const PLATFORM_QUALITY_EXTENDED = [...PLATFORM_QUALITY_STANDARD, "xhigh", "max"];
@@ -52,7 +55,9 @@ const PLATFORM_OUTPUT_FORMAT_VALUES = ["png", "jpeg", "webp"];
 const PLATFORM_EXTRA_PARAM_DECLARATIONS: Record<string, { quality?: string[]; background?: string[]; outputFormats?: string[] }> = {
     "gpt-image-2": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.5": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
-    "gpt-image-2.5-flare": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2.5-flare": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "gpt-image-2-vip": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
+    "grok-imagine-image-2.0": { quality: PLATFORM_QUALITY_STANDARD },
     "gpt-image-2.5-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.6-flare": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.6-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },

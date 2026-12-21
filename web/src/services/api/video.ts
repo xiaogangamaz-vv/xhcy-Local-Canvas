@@ -12,7 +12,7 @@ import { parseImageSeed } from "./image";
 import { isNetworkLayerFailure, isPlatformImageChannel } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
 import { readApiErrorMessage, readAxiosError } from "./request";
-import { buildContractVideoBody, videoModelCapability } from "./video-model-contract";
+import { buildContractVideoBody, validateSpecVideoInput, videoModelCapability } from "./video-model-contract";
 import { isMinimaxVideoModel, resolveMinimaxVideoResolution } from "./video-platform-compat";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -248,10 +248,11 @@ async function buildOpenAIVideoContent(references: ReferenceImage[], options: Vi
 }
 
 /**
- * 组装 OpenAI 格式视频创建请求体。平台渠道 + 规格已登记模型（PixVerse 11 + Kling/HappyWan/Wan 7，
- * 见 video-model-contract）按登记 contract 字段组装：契约拒绝的字段（顶层 prompt/size 等）不发，
- * 输入组合不满足登记上限时发送前抛错（未提交、未计费）；其余模型走通用组装。
- * Kling/HappyWan/Wan 为「规格已登记、组装按登记字段」，付费真调用未做。
+ * 组装 OpenAI 格式视频创建请求体。平台渠道 + contractVerified 模型（PixVerse 11 +
+ * Kling/HappyWan/Wan 7，见 video-model-contract）按登记 contract 字段组装：契约拒绝的
+ * 字段（顶层 prompt/size 等）不发，输入组合不满足登记上限时发送前抛错（未提交、未计费）。
+ * 平台渠道 + 无 contract 的规格登记模型（magi-2 / MiniMax H3 家族）先按规格校验拦截，
+ * 再走通用组装且不下发未登记字段；其余模型走通用组装。付费真调用均未做（hint 明示）。
  */
 async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<Record<string, unknown>> {
     const sentModel = modelOptionName(model);
@@ -291,6 +292,38 @@ async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: str
         if (!result.ok) throw new Error(i18n.t(`apiErrors.${result.error.key}`, { ...result.error.params, defaultValue: result.error.default }));
         return result.body;
     }
+    // 无 contract 的规格登记模型（magi-2 / MiniMax H3 家族，仅平台渠道）：发送前按登记
+    // 规格校验拦截（时长/画幅/参考数/prompt，不静默钳制），组装走通用口径但只下发
+    // 已登记面字段——不发像素 size / seed / generate_audio / watermark 等未登记字段。
+    // Lite/Manju 登记模式无首尾帧，图片强制参考角色；H3 分辨率保留 720→768P 换算。
+    if (capability?.verification === "spec-generic-unpaid") {
+        const duration = Math.floor(Number(config.videoSeconds)) || 6;
+        const specRatio = (config.size || "").trim() === "adaptive" ? "adaptive" : inferVideoRatio(config.size || "auto");
+        const specError = validateSpecVideoInput({
+            model: sentModel,
+            prompt,
+            imageUrls: references.map(() => ""),
+            videoUrls: (options?.videos || []).map(() => ""),
+            audioUrls: (options?.audios || []).map(() => ""),
+            duration,
+            vquality: config.vquality,
+            ratio: specRatio,
+            videoMode: config.videoMode,
+            generateAudio: boolConfig(config.videoGenerateAudio, true),
+        });
+        if (specError) throw new Error(i18n.t(`apiErrors.${specError.key}`, { ...specError.params, defaultValue: specError.default }));
+        const specMode = capability.modes?.includes("first_last_frame") ? resolveVideoMode(config.videoMode, references.length) : "reference";
+        const specContent = await buildOpenAIVideoContent(references, options, specMode);
+        const specBody: Record<string, unknown> = {
+            model: sentModel,
+            prompt,
+            resolution: capability.family === "minimax" ? resolveVideoResolutionForCreate(config, model) : capability.resolutions[0],
+            duration,
+        };
+        if (specRatio && specRatio !== "auto") specBody.ratio = specRatio;
+        if (specContent.length) specBody.content = specContent;
+        return specBody;
+    }
     const mode = resolveVideoMode(config.videoMode, references.length);
     const ratio = inferVideoRatio(config.size || "16:9");
     const content = await buildOpenAIVideoContent(references, options, mode);
@@ -298,10 +331,7 @@ async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: str
         model: sentModel,
         prompt,
         resolution: resolveVideoResolutionForCreate(config, model),
-        // 有能力声明但未走契约组装的模型（当前无）时长按登记范围钳制，不走通用 4–30。
-        duration: capability
-            ? Math.max(capability.minDuration, Math.min(capability.maxDuration, Math.floor(Number(config.videoSeconds)) || 6))
-            : Number(normalizeVideoSeconds(config.videoSeconds)) || 6,
+        duration: Number(normalizeVideoSeconds(config.videoSeconds)) || 6,
     };
     const size = normalizeVideoSize(config.size, config.vquality);
     if (size) body.size = size;
