@@ -7,7 +7,6 @@ import {
     connectionTaskId,
     duplicateSelection,
     mergeGroups,
-    nodeHasDeletableContent,
     nodeMediaSize,
     nodeRunStatus,
     nodeShotNo,
@@ -120,18 +119,6 @@ describe("mergeGroups（Ctrl+Alt+G 多组合并）", () => {
     });
 });
 
-describe("nodeHasDeletableContent（删有内容节点确认判定）", () => {
-    test("媒体/文本/批次/剧本镜像/提示词算有内容，空节点不算", () => {
-        expect(nodeHasDeletableContent(node("a", CanvasNodeType.Image, 0, 0, { content: "blob:x" }))).toBe(true);
-        expect(nodeHasDeletableContent(node("a", CanvasNodeType.Image))).toBe(false);
-        expect(nodeHasDeletableContent(node("a", CanvasNodeType.Text, 0, 0, { content: "  " }))).toBe(false);
-        expect(nodeHasDeletableContent(node("a", CanvasNodeType.Text, 0, 0, { texts: [{ id: "t1", status: "success", content: "台词" }] }))).toBe(true);
-        expect(nodeHasDeletableContent(node("a", CanvasNodeType.Image, 0, 0, { images: [{ id: "i1", status: "success", content: "blob:x", naturalWidth: 1, naturalHeight: 1, bytes: 1, mimeType: "image/png" }] }))).toBe(true);
-        expect(nodeHasDeletableContent(node("a", CanvasNodeType.Text, 0, 0, { storyboard: { shots: [] } as never }))).toBe(true);
-        expect(nodeHasDeletableContent(node("a", CanvasNodeType.Config, 0, 0, { composerContent: "画主图" }))).toBe(true);
-        expect(nodeHasDeletableContent(node("a", CanvasNodeType.Group))).toBe(false);
-    });
-});
 
 describe("searchCanvasNodes（Ctrl+F 节点搜索）", () => {
     const nodes = [node("a", CanvasNodeType.Image, 0, 0, {}, "主图-正面"), node("b", CanvasNodeType.Text, 0, 0, { content: "主图卖点文案" }, "文案"), node("c", CanvasNodeType.Video, 0, 0, {}, "带货视频")];

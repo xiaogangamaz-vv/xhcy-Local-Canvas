@@ -154,23 +154,6 @@ export function mergeGroups(nodes: CanvasNodeData[], connections: CanvasConnecti
     return { nodes: framed, connections: nextConnections, groupId: keeper.id, mergedMemberCount, mergedGroupCount: removedGroupIds.size };
 }
 
-/**
- * 删有内容节点二次确认的内容判定：含媒体（图/视频/音频内容、批次图）、文本内容
- * （正文、批次文本、提示词/组装提示词）或剧本镜像（storyboard）的节点算有内容；
- * 空节点、空分组直接删。分组本身不算内容——删组不删成员。
- */
-export function nodeHasDeletableContent(node: CanvasNodeData): boolean {
-    const metadata = node.metadata;
-    if (!metadata) return false;
-    if (metadata.storyboard) return true;
-    if (metadata.content?.trim()) return true;
-    if (metadata.images?.some((image) => image.content)) return true;
-    if (metadata.texts?.some((text) => text.content?.trim())) return true;
-    if (metadata.composerContent?.trim()) return true;
-    if (metadata.prompt?.trim()) return true;
-    return false;
-}
-
 export type NodeSearchMatch = { node: CanvasNodeData; /** 命中字段：标题优先，其次正文/提示词。 */ field: "title" | "content" };
 
 /** 节点搜索（Ctrl/Cmd+F）：标题子串优先、正文/提示词子串其次，均不分大小写；空查询返回全部节点（原序）。 */

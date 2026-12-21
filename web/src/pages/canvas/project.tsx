@@ -100,7 +100,7 @@ import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildAllNodeMentionReferences, buildConnectedNodesByNodeId, buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasNodes, exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { fitGroupFrames, planGroupRun, planSelectionConnections, runGroupLayers } from "@/lib/canvas/group-actions";
-import { classifyShellShortcut, connectionTaskId, duplicateSelection, mergeGroups, nodeHasDeletableContent, planMentionRewriteAfterConnectionRemoval, portConnectCandidates, searchCanvasNodes } from "@/lib/canvas/canvas-shell-actions";
+import { classifyShellShortcut, connectionTaskId, duplicateSelection, mergeGroups, planMentionRewriteAfterConnectionRemoval, portConnectCandidates, searchCanvasNodes } from "@/lib/canvas/canvas-shell-actions";
 import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
 import { applyNodeConfigPatch, audioMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, classifyConnectionTargets, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, fitViewportToNodes, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, resolveConnectionPair, snapNodesIntoGroup, stableFocusViewportForNode, validateConnection, viewportForContainerOriginChange, type ConnectionDragTargetState, type ConnectionRejectDetail, type ConnectionRejectReason, type ConnectionValidation } from "@/lib/canvas/canvas-node-geometry";
@@ -1153,27 +1153,14 @@ function InfiniteCanvasPage() {
         [applyMentionRewrite, chatSessions, cleanupCanvasFiles, projectId],
     );
 
-    // 删有内容节点二次确认（第二批）：含媒体/文本/剧本镜像的节点删除前确认并提示可撤销；
-    // 空节点直接删。Delete 键、节点右键、悬停工具栏、底部工具栏删除入口统一走这里。
+    // 删除节点不弹确认框（用户 2026-12-21 明确要求去掉提醒）：Delete 键、节点右键、
+    // 悬停工具栏、底部工具栏删除入口统一直接删，误删靠 Ctrl/Cmd+Z 撤销恢复。
     const requestDeleteNodes = useCallback(
         (ids: Set<string>) => {
             if (!ids.size) return;
-            const contentNodes = nodesRef.current.filter((node) => ids.has(node.id) && nodeHasDeletableContent(node));
-            if (!contentNodes.length) {
-                deleteNodes(ids);
-                return;
-            }
-            const names = contentNodes.slice(0, 5).map((node) => node.title || t("canvas.node.untitled")).join("、");
-            modal.confirm({
-                title: t("canvas.shell.deleteContentTitle", { count: contentNodes.length }),
-                content: t("canvas.shell.deleteContentBody", { names: contentNodes.length > 5 ? `${names}…` : names }),
-                okText: t("common.delete"),
-                okButtonProps: { danger: true },
-                cancelText: t("common.cancel"),
-                onOk: () => deleteNodes(ids),
-            });
+            deleteNodes(ids);
         },
-        [deleteNodes, modal, t],
+        [deleteNodes],
     );
 
     const groupSelection = useCallback(() => {

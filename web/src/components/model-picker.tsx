@@ -3,6 +3,7 @@ import { Cpu } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
+import { ModelSyncFooter } from "@/components/model-sync-footer";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { modelAvailability, modelOptionLabel, modelOptionName, modelOptionsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
@@ -91,6 +92,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 {options.some((option) => option.missing) ? (
                     <div className="px-2 py-1.5 text-xs opacity-70">{t("config.customModels.missingHint", { defaultValue: "标「渠道未返回/不可用」的模型是已配置但最近一次渠道拉取未返回：重新拉取、改选其他模型，或在渠道设置里把它转为自定义模型。" })}</div>
                 ) : null}
+                <ModelSyncFooter />
             </SelectContent>
         </Select>
     );

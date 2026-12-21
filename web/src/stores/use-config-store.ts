@@ -20,6 +20,8 @@ export type ChannelModel = {
     custom?: boolean;
     /** 最近一次渠道拉取未返回该已配置模型：保留配置并在选择器标注「渠道未返回/不可用」，不静默消失、不假装可用。 */
     missing?: boolean;
+    /** 能力类型由用户在渠道编辑器人工指定：自动同步时不再按名字重猜覆盖。 */
+    capabilityManual?: boolean;
 };
 
 export type ModelChannel = {
@@ -29,6 +31,10 @@ export type ModelChannel = {
     apiKey: string;
     apiFormat: ApiCallFormat;
     models: ChannelModel[];
+    /** 用户在模型选择里明确取消勾选/移除过的模型名：自动同步不再把它们加回来（手动重新勾选可恢复）。 */
+    dismissedModelNames?: string[];
+    /** 最近一次自动同步成功的时间戳（ms）：节流与选择器状态明示用。 */
+    modelsSyncedAt?: number;
 };
 
 export type AiConfig = {
@@ -516,7 +522,8 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const custom = typeof item === "string" ? undefined : item.custom === true ? true : undefined;
         // 自定义模型不标缺失（本就不指望渠道列表返回）；其余只认显式 true，损坏值不冒充状态。
         const missing = typeof item === "string" || custom ? undefined : item.missing === true ? true : undefined;
-        result.push({ name, capability, script, vision, custom, missing });
+        const capabilityManual = typeof item === "string" ? undefined : item.capabilityManual === true ? true : undefined;
+        result.push({ name, capability, script, vision, custom, missing, capabilityManual });
     }
     return result;
 }
@@ -530,7 +537,16 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
         apiKey: channel?.apiKey || "",
         apiFormat,
         models: normalizeChannelModels(channel?.models),
+        dismissedModelNames: normalizeDismissedModelNames(channel?.dismissedModelNames),
+        modelsSyncedAt: typeof channel?.modelsSyncedAt === "number" && channel.modelsSyncedAt > 0 ? channel.modelsSyncedAt : undefined,
     };
+}
+
+/** 取消勾选名单归一：只留非空去重字符串；空名单返回 undefined 不占存储。 */
+export function normalizeDismissedModelNames(names: unknown): string[] | undefined {
+    if (!Array.isArray(names)) return undefined;
+    const cleaned = [...new Set(names.map((name) => (typeof name === "string" ? name.trim() : "")).filter(Boolean))];
+    return cleaned.length ? cleaned : undefined;
 }
 
 export function upsertChannelCredentials(
@@ -665,6 +681,50 @@ export function reconcileChannelModels(existing: ChannelModel[], selectedNames: 
     return normalizeChannelModels(result);
 }
 
+export type ChannelModelSyncMerge = { models: ChannelModel[]; addedNames: string[]; missingNames: string[]; recategorizedNames: string[] };
+
+/**
+ * 自动同步对账（纯函数）：把渠道本次拉取名单并入已配置模型，不需要用户手动勾选。
+ * - 拉取新出现的模型自动加入（能力按名字猜），用户明确取消勾选过的（dismissedNames）不加回。
+ * - 已配置但拉取未返回的非自定义模型标 missing 保留明示；自定义模型永不标缺失。
+ * - 已有模型的人工标注（能力/视觉/脚本）全部保留；唯一种外：存量能力是默认桶 text、而名字
+ *   现在能明确猜出非 text 且非人工指定时，按新猜测归类（修历史误判，如 nano-banana 曾进文本列表）。
+ * 平台持续上新模型时靠这条自动跟上，不再要求用户去渠道设置手动拉取勾选。
+ */
+export function mergeSyncedChannelModels(existing: ChannelModel[], fetchedNames: string[], dismissedNames: string[] = []): ChannelModelSyncMerge {
+    const fetched = [...new Set(fetchedNames.map((name) => name.trim()).filter(Boolean))];
+    const fetchedSet = new Set(fetched);
+    const dismissed = new Set(dismissedNames.map((name) => name.trim()).filter(Boolean));
+    const addedNames: string[] = [];
+    const missingNames: string[] = [];
+    const recategorizedNames: string[] = [];
+    const models = existing.map((model) => {
+        const next = { ...model };
+        if (fetchedSet.has(model.name)) {
+            next.custom = undefined;
+            next.missing = undefined;
+            if (!next.capabilityManual && next.capability === "text") {
+                const guessed = guessCapability(model.name);
+                if (guessed !== "text") {
+                    next.capability = guessed;
+                    recategorizedNames.push(model.name);
+                }
+            }
+        } else if (!next.custom) {
+            next.missing = true;
+            missingNames.push(model.name);
+        }
+        return next;
+    });
+    const known = new Set(existing.map((model) => model.name));
+    for (const name of fetched) {
+        if (known.has(name) || dismissed.has(name)) continue;
+        models.push({ name, capability: guessCapability(name) });
+        addedNames.push(name);
+    }
+    return { models: normalizeChannelModels(models), addedNames, missingNames, recategorizedNames };
+}
+
 export type AddCustomModelResult = { ok: true; models: ChannelModel[]; rescued: boolean } | { ok: false; error: "empty" | "invalid" | "duplicate" };
 
 /**
@@ -680,9 +740,9 @@ export function addCustomChannelModel(models: ChannelModel[], rawName: string, c
     const existing = models.find((model) => model.name === name);
     if (existing && !existing.missing) return { ok: false, error: "duplicate" };
     if (existing) {
-        return { ok: true, rescued: true, models: normalizeChannelModels(models.map((model) => (model.name === name ? { ...model, capability, custom: true, missing: undefined } : model))) };
+        return { ok: true, rescued: true, models: normalizeChannelModels(models.map((model) => (model.name === name ? { ...model, capability, capabilityManual: true, custom: true, missing: undefined } : model))) };
     }
-    return { ok: true, rescued: false, models: normalizeChannelModels([...models, { name, capability, custom: true }]) };
+    return { ok: true, rescued: false, models: normalizeChannelModels([...models, { name, capability, capabilityManual: true, custom: true }]) };
 }
 
 export function normalizeModelOptionValue(value: string | undefined, channels: ModelChannel[]) {

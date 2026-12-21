@@ -90,6 +90,17 @@ export type AgentConversationState = {
 };
 export type AgentPanelTab = "chat" | "setup" | "history" | "memory" | "skills" | "log";
 
+const AGENT_PANEL_TABS: AgentPanelTab[] = ["chat", "setup", "history", "memory", "skills", "log"];
+
+/**
+ * 面板默认落点：上次停留的页签（持久化），首次打开落对话页。
+ * 连接设置只是次级入口（顶栏插头按钮），已连接时打开面板不应每次被连接页拦截。
+ */
+export function initialAgentPanelTab(storage: Pick<Storage, "getItem"> | null = typeof window === "undefined" ? null : localStorage): AgentPanelTab {
+    const saved = storage?.getItem("canvas-agent-active-tab");
+    return AGENT_PANEL_TABS.includes(saved as AgentPanelTab) ? (saved as AgentPanelTab) : "chat";
+}
+
 const CONNECT_TIMEOUT_MS = 6000;
 let agentSource: EventSource | null = null;
 let connectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -188,7 +199,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     activeTurnId: "",
     workspacePath: "",
     loadingThreads: false,
-    activeTab: "setup",
+    activeTab: initialAgentPanelTab(),
     // 运行时 id 直接沿用持久值：bespoke 三家之外的值就是通用 provider id（diagnostics 加载后由列表校验），空缺时回退内置。
     runtime: typeof window === "undefined" ? "native" : localStorage.getItem("canvas-agent-runtime") || "native",
     creationMode: typeof window === "undefined" ? "free" : (localStorage.getItem("canvas-agent-creation-mode") as AgentCreationMode) || "free",
@@ -207,7 +218,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     pendingAsks: [],
     messageQueue: { items: [], paused: false, contextChanged: false, priorityId: "" },
     agentTouchedNodeIds: [],
-    setAgentState: (patch) => set(patch),
+    setAgentState: (patch) => {
+        // 页签选择持久化：下次打开面板回到上次停留页，不再每次落连接设置页。
+        if (patch.activeTab && typeof window !== "undefined") localStorage.setItem("canvas-agent-active-tab", patch.activeTab);
+        set(patch);
+    },
     openPanel: () => set({ panelOpen: true, panelMounted: true, panelClosing: false }),
     closePanel: () => {
         if (!get().panelMounted || get().panelClosing) return;

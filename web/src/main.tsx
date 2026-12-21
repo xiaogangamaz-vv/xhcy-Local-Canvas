@@ -13,9 +13,12 @@ import { AppProviders } from "@/components/layout/app-providers";
 import { APP_DESCRIPTION, APP_NAME } from "@/constant/env";
 import "@/i18n";
 import { initAnalytics } from "@/lib/analytics";
+import { initChannelModelSync } from "@/lib/channel-model-sync";
 import { router } from "@/router";
 
 initAnalytics();
+// 渠道模型自动同步：平台新模型打开画布即自动进选择器，不再靠手动拉取勾选。
+initChannelModelSync();
 
 // 白标：标题与描述由构建变量决定（VITE_APP_NAME / VITE_APP_DESCRIPTION）。
 document.title = APP_NAME;

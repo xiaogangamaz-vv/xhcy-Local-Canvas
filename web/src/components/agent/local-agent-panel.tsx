@@ -23,6 +23,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentProviderDiagnostics, type AgentPendingAsk, type AgentPendingToolCall, type AgentPermissionMode, type AgentQueuedMessage, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
 import { decodeChannelModel, encodeChannelModel, resolveAgentModelValue, resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
 import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
+import { ModelSyncFooter } from "@/components/model-sync-footer";
 import { type CanvasAgentOp, type CanvasAgentOpReceipt, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { executeDocsOps, getDocumentTreeForAgent, notifyDocsChanged, readDocumentForAgent, validateDocsDeleteInput, validateDocsWriteInput, type DocsOpEntry } from "@/lib/canvas/document-agent";
 import { executeSubjectSaveOps, listSubjectSummaries, notifySubjectsChanged, validateSubjectSaveInput } from "@/lib/canvas/subject-library-agent";
@@ -304,7 +305,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             aiConfig.channels.flatMap((channel) =>
                 channel.models
                     .filter((entry) => entry.capability === "text")
-                    .map((entry) => ({ value: encodeChannelModel(channel.id, entry.name), name: entry.name, channelName: channel.name, vision: entry.vision })),
+                    .map((entry) => ({ value: encodeChannelModel(channel.id, entry.name), name: entry.name, channelName: channel.name, vision: entry.vision, missing: Boolean(entry.missing) })),
             ),
         [aiConfig],
     );
@@ -880,6 +881,14 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     useEffect(() => {
         if (connected) void loadThreads();
     }, [connected, loadThreads]);
+
+    // 连接成功即离开连接设置页落到对话：连接页只是未连接时的门，已连接后不拦截。
+    // 只在「刚连上」的跳变触发，用户已连接时主动打开连接设置不会被弹走。
+    const wasConnectedRef = useRef(false);
+    useEffect(() => {
+        if (connected && !wasConnectedRef.current && useAgentStore.getState().activeTab === "setup") setAgentState({ activeTab: "chat" });
+        wasConnectedRef.current = connected;
+    }, [connected, setAgentState]);
 
     useEffect(() => {
         if (connected) void loadSkills(endpoint, token);
@@ -2898,12 +2907,14 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                                         <SelectContent data-canvas-no-zoom position="popper" side="top" align="start" sideOffset={6} className="z-[1200] w-64 rounded-xl border border-border/70 bg-popover p-1 shadow-xl">
                                             {nativeTextModelOptions.some((option) => option.value === effectiveNativeModelValue) ? null : <SelectItem value={effectiveNativeModelValue}>{effectiveNativeModelName}</SelectItem>}
                                             {nativeTextModelOptions.map((option) => (
-                                                <SelectItem key={option.value} value={option.value}>
+                                                <SelectItem key={option.value} value={option.value} disabled={option.missing}>
                                                     {option.name}
                                                     {visionSupportSync(option.name, option.vision).vision ? t("agent.nativeModel.visionSuffix") : ""}
                                                     {aiConfig.channels.length > 1 ? ` · ${option.channelName}` : ""}
+                                                    {option.missing ? ` · ${t("config.customModels.missingTag")}` : ""}
                                                 </SelectItem>
                                             ))}
+                                            <ModelSyncFooter />
                                         </SelectContent>
                                     </Select>
                                     {nativeVision ? (

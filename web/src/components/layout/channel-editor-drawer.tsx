@@ -65,6 +65,18 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     };
 
     const applySelection = (names: string[], fetchedNames: string[] | null, manualNames: string[]) => {
+        // 本次拉取到但被取消勾选的模型记入 dismissed：自动同步不再把它们加回来；
+        // 重新勾选的从 dismissed 移除。没拉取时 dismissed 保持原样。
+        if (fetchedNames) {
+            const selected = new Set(names);
+            const dismissed = new Set(draft.dismissedModelNames || []);
+            for (const name of fetchedNames) {
+                if (selected.has(name)) dismissed.delete(name);
+                else dismissed.add(name);
+            }
+            patch({ models: reconcileChannelModels(draft.models, names, fetchedNames, manualNames), dismissedModelNames: dismissed.size ? [...dismissed] : undefined });
+            return;
+        }
         setModels(reconcileChannelModels(draft.models, names, fetchedNames, manualNames));
     };
 
@@ -87,10 +99,15 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
 
     const convertToCustom = (name: string) => setModels(draft.models.map((model) => (model.name === name ? { ...model, custom: true, missing: undefined } : model)));
 
-    const setCapability = (name: string, capability: ModelCapability) => setModels(draft.models.map((model) => (model.name === name ? { ...model, capability } : model)));
+    const setCapability = (name: string, capability: ModelCapability) => setModels(draft.models.map((model) => (model.name === name ? { ...model, capability, capabilityManual: true } : model)));
     const setVision = (name: string, vision: "auto" | "yes" | "no") => setModels(draft.models.map((model) => (model.name === name ? { ...model, vision: vision === "auto" ? undefined : vision === "yes" } : model)));
     const setScript = (name: string, script: string) => setModels(draft.models.map((model) => (model.name === name ? { ...model, script: script || undefined } : model)));
-    const removeModel = (name: string) => setModels(draft.models.filter((model) => model.name !== name));
+    const removeModel = (name: string) =>
+        patch({
+            models: draft.models.filter((model) => model.name !== name),
+            // 移除即明确不要：自动同步不加回（想恢复去「选择模型」重新勾选）。
+            dismissedModelNames: [...new Set([...(draft.dismissedModelNames || []), name])],
+        });
 
     const save = () => {
         if (errors.baseUrl || errors.apiKey) {
