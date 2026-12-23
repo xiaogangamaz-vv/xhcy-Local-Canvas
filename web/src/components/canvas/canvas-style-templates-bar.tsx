@@ -11,6 +11,7 @@ import {
     saveStyleTemplates,
     type StyleTemplate,
 } from "@/lib/canvas/lane-a-image-tools";
+import { applyBuiltinPromptTemplate, BUILTIN_PROMPT_TEMPLATES } from "@/lib/canvas/builtin-prompt-templates";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -74,8 +75,30 @@ export function CanvasStyleTemplatesBar({ prompt, onApply }: { prompt: string; o
         setName("");
     };
 
+    const applyBuiltin = (template: (typeof BUILTIN_PROMPT_TEMPLATES)[number]) => {
+        const replaced = Boolean(prompt.trim()) && prompt !== template.prompt;
+        onApply(applyBuiltinPromptTemplate(template));
+        message.success(t(replaced ? "canvas.laneA.builtinReplaced" : "canvas.laneA.builtinApplied", { name: template.name }));
+    };
+
     return (
         <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px]" style={{ color: theme.node.muted }}>
+                {t("canvas.laneA.builtinTemplates")}
+            </span>
+            {BUILTIN_PROMPT_TEMPLATES.map((template) => (
+                <span key={template.id} className="inline-flex items-center rounded-full border text-[11px]" style={{ borderColor: theme.toolbar.border, color: theme.node.text }}>
+                    <button
+                        type="button"
+                        className="px-2 py-0.5 transition hover:opacity-80"
+                        title={`${t("canvas.laneA.builtinApplyTitle")}${template.note ? `（${template.note}${template.aspectRatio ? `，${template.aspectRatio}` : ""}）` : ""}：${template.prompt.slice(0, 200)}…`}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={() => applyBuiltin(template)}
+                    >
+                        {template.name}
+                    </button>
+                </span>
+            ))}
             <span className="text-[11px]" style={{ color: theme.node.muted }}>
                 {t("canvas.laneA.styleTemplates")}
             </span>

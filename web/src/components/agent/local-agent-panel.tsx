@@ -2925,7 +2925,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                                                 <SelectItem key={option.value} value={option.value} disabled={option.missing}>
                                                     {option.name}
                                                     {visionSupportSync(option.name, option.vision).vision ? t("agent.nativeModel.visionSuffix") : ""}
-                                                    {aiConfig.channels.length > 1 ? ` · ${option.channelName}` : ""}
+                                                    {nativeTextModelOptions.some((other) => other.name === option.name && other.value !== option.value) ? ` · ${option.channelName}` : ""}
                                                     {option.missing ? ` · ${t("config.customModels.missingTag")}` : ""}
                                                 </SelectItem>
                                             ))}

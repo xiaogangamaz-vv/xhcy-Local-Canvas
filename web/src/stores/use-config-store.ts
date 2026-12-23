@@ -604,9 +604,16 @@ export function modelOptionName(value: string) {
     return decodeChannelModel(value)?.model || value;
 }
 
+/**
+ * 模型展示名：只显示模型名，不带渠道/网站名后缀（用户 2026-12-23 要求）。
+ * 唯一例外：同名模型同时存在于多个渠道时保留渠道名作最小区分，
+ * 否则下拉里会出现无法分辨的同名项。只影响显示，不改模型 ID 与请求组装。
+ */
 export function modelOptionLabel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     if (!decoded) return value;
+    const owners = config.channels.filter((item) => item.models.some((model) => model.name === decoded.model));
+    if (owners.length <= 1) return decoded.model;
     const channel = config.channels.find((item) => item.id === decoded.channelId);
     return channel ? `${decoded.model}（${channel.name}）` : decoded.model;
 }
