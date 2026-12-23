@@ -1,6 +1,5 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
-import { Button, Segmented, Switch } from "antd";
 import { CircleDot, Eraser, LayoutDashboard, Grid2x2, Group, Hand, Image as ImageIcon, Info, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video, Zap } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
@@ -93,10 +92,10 @@ export function CanvasToolbar({
     // Keep extension plugin nodes synchronized with registry changes.
     useNodeRegistryVersion();
     const extensionDefs = listNodeDefinitions().filter((def) => def.showInCreateMenu !== false && getNodePluginId(def.type) !== "builtin");
-    const dockStyle = { background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item, boxShadow: colorTheme === "dark" ? "0 18px 45px rgba(0,0,0,.32)" : "0 16px 40px rgba(28,25,23,.12)" };
+    const dockStyle = { background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item, boxShadow: theme.toolbar.surfaceShadow, "--canvas-left-hover": theme.toolbar.itemHover } as CSSProperties;
     const hoverStyle = { background: theme.toolbar.itemHover, color: theme.toolbar.activeText };
     const activeStyle = { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
-    const tip = hovered ? toolLabel(hovered, t) : "";
+    const tip = hovered && !extensionsOpen && !actionsOpen && !appearanceOpen ? toolLabel(hovered, t) : "";
 
     // Close extension-node, custom-action and canvas-appearance popovers when clicking outside the toolbar and its panels.
     useEffect(() => {
@@ -113,7 +112,7 @@ export function CanvasToolbar({
     }, [extensionsOpen, appearanceOpen, actionsOpen]);
 
     return (
-        <div ref={rootRef} className="pointer-events-none absolute bottom-[76px] left-[62px] top-16 z-50 flex items-center" style={style} data-canvas-left-toolbar>
+        <div ref={rootRef} className="pointer-events-none absolute bottom-[76px] left-[62px] top-16 z-50 flex items-center" style={style} data-canvas-left-toolbar data-canvas-left-column="toolbar" role="toolbar" aria-label={t("canvas.sidePanel.leftToolbar")}>
             {tip ? <DockTip label={tip} y={tipY} theme={theme} /> : null}
             <div ref={wrapRef} className="thin-scrollbar pointer-events-auto flex max-h-full w-12 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden rounded-2xl border px-2 py-2 shadow-lg backdrop-blur [&>*]:shrink-0" style={dockStyle}>
                 <ToolbarButton id={`tool-${canvasTool}`} label={t(`canvas.toolbar.${canvasTool}`)} active hovered={hovered} activeStyle={activeStyle} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={() => onCanvasToolChange(canvasTool === "select" ? "pan" : "select")}>
@@ -129,22 +128,22 @@ export function CanvasToolbar({
                     <LocateFixed className="size-4.5" />
                 </ToolbarButton>
                 <Divider theme={theme} />
-                <ToolbarButton id="tool-text" label={t("canvas.toolbar.text")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddText}>
+                <ToolbarButton id="tool-text" createType="text" label={t("canvas.toolbar.text")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddText}>
                     <Type className="size-4.5" />
                 </ToolbarButton>
-                <ToolbarButton id="tool-image" label={t("canvas.toolbar.image")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddImage}>
+                <ToolbarButton id="tool-image" createType="image" label={t("canvas.toolbar.image")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddImage}>
                     <ImageIcon className="size-4.5" />
                 </ToolbarButton>
-                <ToolbarButton id="tool-video" label={t("canvas.toolbar.video")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddVideo}>
+                <ToolbarButton id="tool-video" createType="video" label={t("canvas.toolbar.video")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddVideo}>
                     <Video className="size-4.5" />
                 </ToolbarButton>
-                <ToolbarButton id="tool-audio" label={t("canvas.toolbar.audio")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddAudio}>
+                <ToolbarButton id="tool-audio" createType="audio" label={t("canvas.toolbar.audio")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddAudio}>
                     <Music2 className="size-4.5" />
                 </ToolbarButton>
-                <ToolbarButton id="tool-config" label={t("canvas.toolbar.config")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddConfig}>
+                <ToolbarButton id="tool-config" createType="config" label={t("canvas.toolbar.config")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddConfig}>
                     <Settings2 className="size-4.5" />
                 </ToolbarButton>
-                <ToolbarButton id="tool-group" label={t("canvas.toolbar.group")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddGroup}>
+                <ToolbarButton id="tool-group" createType="group" label={t("canvas.toolbar.group")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onAddGroup}>
                     <Group className="size-4.5" />
                 </ToolbarButton>
                 {extensionDefs.length ? (
@@ -212,14 +211,10 @@ export function CanvasToolbar({
                 >
                     <Palette className="size-4.5" />
                 </ToolbarButton>
-                {selectedCount ? (
-                    <>
-                        <Divider theme={theme} />
-                        <ToolbarButton id="tool-delete" label={t("canvas.deleteSelected")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onDelete} danger>
-                            <Trash2 className="size-4.5" />
-                        </ToolbarButton>
-                    </>
-                ) : null}
+                <Divider theme={theme} />
+                <ToolbarButton id="tool-delete" label={t("canvas.deleteSelected")} disabled={!selectedCount} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onDelete} danger>
+                    <Trash2 className="size-4.5" />
+                </ToolbarButton>
                 <Divider theme={theme} />
                 {onTidyCanvas ? (
                     <ToolbarButton id="tool-tidy" label={t("canvas.toolbar.tidy")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipY={setTipY} onHover={setHovered} onClick={onTidyCanvas}>
@@ -233,7 +228,7 @@ export function CanvasToolbar({
 
             {extensionsOpen && extensionDefs.length ? (
                 <div
-                    className="thin-scrollbar pointer-events-auto absolute left-[calc(100%+8px)] z-30 max-h-[70vh] w-[240px] overflow-y-auto rounded-xl border p-2 shadow-xl backdrop-blur"
+                    className="thin-scrollbar pointer-events-auto absolute left-[calc(100%+8px)] z-30 max-h-[70vh] w-[240px] overflow-y-auto rounded-2xl border p-2 shadow-xl backdrop-blur"
                     style={{ top: clampPanelTop(rootRef.current, extPanelY, 360), background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
                 >
                     <div className="px-1.5 pb-1.5 text-[11px] font-medium opacity-50">{t("canvas.toolbar.extensions")}</div>
@@ -263,7 +258,7 @@ export function CanvasToolbar({
 
             {actionsOpen && onOpenCustomActions ? (
                 <div
-                    className="thin-scrollbar pointer-events-auto absolute left-[calc(100%+8px)] z-30 max-h-[70vh] w-[240px] overflow-y-auto rounded-xl border p-2 shadow-xl backdrop-blur"
+                    className="thin-scrollbar pointer-events-auto absolute left-[calc(100%+8px)] z-30 max-h-[70vh] w-[240px] overflow-y-auto rounded-2xl border p-2 shadow-xl backdrop-blur"
                     style={{ top: clampPanelTop(rootRef.current, actionsPanelY, 360), background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
                 >
                     <div className="px-1.5 pb-1.5 text-[11px] font-medium opacity-50">{t("canvas.toolbar.customActions")}</div>
@@ -312,7 +307,7 @@ export function CanvasToolbar({
 
             {appearanceOpen ? (
                 <div
-                    className="pointer-events-auto absolute left-[calc(100%+8px)] z-30 w-[248px] rounded-xl border p-2.5 shadow-xl backdrop-blur"
+                    className="pointer-events-auto absolute left-[calc(100%+8px)] z-30 w-[248px] rounded-2xl border p-2.5 shadow-xl backdrop-blur"
                     style={{ top: clampPanelTop(rootRef.current, panelY, 380), background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
                 >
                     <div className="px-1 pb-2 text-sm font-medium opacity-65">{t("canvas.toolbar.appearance")}</div>
@@ -328,58 +323,49 @@ export function CanvasToolbar({
                         </CanvasThemeButton>
                     </div>
                     <div className="mt-3 px-1 pb-1.5 text-[11px] font-medium opacity-50">{t("canvas.toolbar.gridStyle")}</div>
-                    <Segmented
-                        className="w-full !p-1 [&_.ant-segmented-group]:!flex [&_.ant-segmented-item]:!min-h-8 [&_.ant-segmented-item]:!flex-1 [&_.ant-segmented-item-label]:!min-h-8 [&_.ant-segmented-item-label]:!leading-8"
-                        value={backgroundMode}
-                        onChange={(value) => onBackgroundModeChange(value as CanvasBackgroundMode)}
-                        options={[
-                            {
-                                value: "dots",
-                                label: (
-                                    <span className="inline-flex items-center gap-1.5">
-                                        <CircleDot className="size-4" />{t("canvas.toolbar.dots")}
-                                    </span>
-                                ),
-                            },
-                            {
-                                value: "lines",
-                                label: (
-                                    <span className="inline-flex items-center gap-1.5">
-                                        <Grid2x2 className="size-4" />{t("canvas.toolbar.lines")}
-                                    </span>
-                                ),
-                            },
-                            {
-                                value: "blank",
-                                label: (
-                                    <span className="inline-flex items-center gap-1.5">
-                                        <Square className="size-4" />
-                                        {t("canvas.toolbar.blank")}
-                                    </span>
-                                ),
-                            },
-                        ]}
-                    />
+                    <div className="grid grid-cols-3 gap-1 rounded-lg p-1" style={{ background: theme.toolbar.itemHover }} role="radiogroup" aria-label={t("canvas.toolbar.gridStyle")}>
+                        {([
+                            { value: "dots", icon: <CircleDot className="size-4" />, label: t("canvas.toolbar.dots") },
+                            { value: "lines", icon: <Grid2x2 className="size-4" />, label: t("canvas.toolbar.lines") },
+                            { value: "blank", icon: <Square className="size-4" />, label: t("canvas.toolbar.blank") },
+                        ] as const).map((option) => {
+                            const active = backgroundMode === option.value;
+                            return (
+                                <button
+                                    key={option.value}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={active}
+                                    onClick={() => onBackgroundModeChange(option.value)}
+                                    className="inline-flex h-8 min-w-0 items-center justify-center gap-1 rounded-md px-1 text-sm transition"
+                                    style={active ? { background: theme.primary.bg, color: theme.primary.text } : { color: theme.toolbar.item }}
+                                >
+                                    {option.icon}
+                                    <span className="truncate">{option.label}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
                     <div className="mt-3 flex items-center justify-between gap-3 rounded-lg px-1.5 py-1">
                         <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium opacity-65">
                             <Info className="size-3.5" />
                             {t("canvas.toolbar.imageInfo")}
                         </span>
-                        <Switch size="small" checked={showImageInfo} onChange={onShowImageInfoChange} />
+                        <ToolbarToggle checked={showImageInfo} label={t("canvas.toolbar.imageInfo")} theme={theme} onChange={onShowImageInfoChange} />
                     </div>
                     <div className="mt-1 flex items-center justify-between gap-3 rounded-lg px-1.5 py-1">
                         <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium opacity-65">
                             <Type className="size-3.5" />
                             {t("canvas.toolbar.nodeTitles")}
                         </span>
-                        <Switch size="small" checked={showNodeTitles} onChange={onShowNodeTitlesChange} />
+                        <ToolbarToggle checked={showNodeTitles} label={t("canvas.toolbar.nodeTitles")} theme={theme} onChange={onShowNodeTitlesChange} />
                     </div>
                     <div className="mt-1 flex items-center justify-between gap-3 rounded-lg px-1.5 py-1">
                         <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium opacity-65">
                             <Video className="size-3.5" />
                             {t("canvas.toolbar.videoHoverPlay")}
                         </span>
-                        <Switch size="small" checked={videoHoverPlay} onChange={setVideoHoverPlay} />
+                        <ToolbarToggle checked={videoHoverPlay} label={t("canvas.toolbar.videoHoverPlay")} theme={theme} onChange={setVideoHoverPlay} />
                     </div>
                 </div>
             ) : null}
@@ -400,6 +386,7 @@ function ToolbarButton({
     onClick,
     disabled = false,
     danger = false,
+    createType,
     children,
 }: {
     id: string;
@@ -414,25 +401,50 @@ function ToolbarButton({
     onClick?: (event: ReactMouseEvent<HTMLElement>) => void;
     disabled?: boolean;
     danger?: boolean;
+    createType?: string;
     children: ReactNode;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     return (
-        <Button
-            type="text"
+        <button
+            type="button"
             aria-label={label}
-            className="!h-8 !w-8 !min-w-8 !p-0"
+            aria-pressed={active ? true : undefined}
+            data-create-node-type={createType}
+            className="grid h-8 w-8 min-w-8 place-items-center rounded-lg transition disabled:cursor-not-allowed"
             disabled={disabled}
-            style={active ? activeStyle : hovered === id && !disabled ? hoverStyle : { color: danger ? theme.error.text : theme.toolbar.item, opacity: disabled ? 0.35 : 1 }}
-            icon={children}
+            style={active ? activeStyle : hovered === id && !disabled ? hoverStyle : { color: danger && !disabled ? theme.error.text : theme.toolbar.item, opacity: disabled ? 0.35 : 1 }}
             onMouseEnter={(event) => {
                 onHover(id);
                 onTipY(getTipY(wrapRef.current, event.currentTarget));
             }}
             onMouseLeave={() => onHover(null)}
+            onFocus={(event) => {
+                onHover(id);
+                onTipY(getTipY(wrapRef.current, event.currentTarget));
+            }}
+            onBlur={() => onHover(null)}
             onClick={onClick}
-        />
+        >
+            {children}
+        </button>
+    );
+}
+
+function ToolbarToggle({ checked, label, theme, onChange }: { checked: boolean; label: string; theme: CanvasTheme; onChange: (checked: boolean) => void }) {
+    return (
+        <button
+            type="button"
+            role="switch"
+            aria-checked={checked}
+            aria-label={label}
+            onClick={() => onChange(!checked)}
+            className="relative h-5 w-9 shrink-0 rounded-full transition"
+            style={{ background: checked ? theme.primary.bg : theme.toolbar.itemHover, boxShadow: `inset 0 0 0 1px ${theme.toolbar.border}` }}
+        >
+            <span className="absolute top-0.5 size-4 rounded-full transition-all" style={{ left: checked ? 18 : 2, background: checked ? theme.primary.text : theme.node.muted }} />
+        </button>
     );
 }
 
@@ -443,7 +455,7 @@ function Divider({ theme }: { theme: CanvasTheme }) {
 function CanvasThemeButton({ colorTheme, targetTheme, onThemeChange, children }: { colorTheme: CanvasColorTheme; targetTheme: CanvasColorTheme; onThemeChange: (theme: CanvasColorTheme) => void; children: ReactNode }) {
     const theme = canvasThemes[colorTheme];
     const active = colorTheme === targetTheme;
-    const activeStyle = colorTheme === "light" ? { background: "#111111", color: "#ffffff" } : { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
+    const activeStyle = { background: theme.primary.bg, color: theme.primary.text };
     const { t } = useTranslation();
     const label = targetTheme === "dark" ? t("topNav.darkTheme") : t("topNav.lightTheme");
 
@@ -464,7 +476,7 @@ function CanvasThemeButton({ colorTheme, targetTheme, onThemeChange, children }:
 
 function DockTip({ label, y, theme }: { label: string; y: number; theme: CanvasTheme }) {
     return (
-        <span className="absolute left-[calc(100%+8px)] -translate-y-1/2 whitespace-nowrap rounded-md px-2 py-1 text-xs shadow-lg" style={{ top: y, background: theme.node.text, color: theme.node.panel }}>
+        <span className="pointer-events-none absolute left-[calc(100%+8px)] z-50 -translate-y-1/2 whitespace-nowrap rounded-md border px-2 py-1 text-xs" style={{ top: y, background: theme.node.text, color: theme.node.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.tooltipShadow }}>
             {label}
         </span>
     );

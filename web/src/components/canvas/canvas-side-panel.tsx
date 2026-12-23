@@ -1,7 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
-import { App, Empty, Input, Popconfirm, Select, Spin, Tag } from "antd";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { App, Popconfirm } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, Check, ChevronRight, Clapperboard, Download, Eye, FileText, Image as ImageIcon, LayoutGrid, ListChecks, Music2, Plus, Rows3, Search, Settings2, Square, Trash2, Type, User, Video } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronRight, Clapperboard, Download, Eye, FileText, Image as ImageIcon, LayoutGrid, ListChecks, LoaderCircle, Music2, PanelLeftClose, Plus, Rows3, Search, Settings2, Square, Trash2, Type, User, Video, X } from "lucide-react";
 import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
@@ -18,7 +18,7 @@ import { uploadMediaFile } from "@/services/file-storage";
 import { previewUrlFor, subscribeImagePreviews, getImagePreviewRevision, uploadImage } from "@/services/image-storage";
 import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
 import { usePromptSourceStore } from "@/stores/use-prompt-source-store";
-import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
+import { CANVAS_SIDE_PANEL_MOTION_MS, clampCanvasSidePanelWidth, useCanvasSidePanelStore, type CanvasSidePanelTab } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import type { SequenceEdits } from "@/lib/canvas/sequence-model";
@@ -32,7 +32,6 @@ const EMPTY_CONNECTIONS: CanvasConnection[] = [];
 const PANEL_MOTION_SECONDS = CANVAS_SIDE_PANEL_MOTION_MS / 1000;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
 
-type PanelTab = "canvas" | "assets" | "prompts";
 
 type Props = {
     nodes: CanvasNodeData[];
@@ -59,7 +58,7 @@ const NODE_TYPE_ICON: Record<string, typeof Square> = {
 
 const STATUS_COLOR: Record<string, string> = {
     success: "#22c55e",
-    loading: "#f59e0b",
+    loading: "#3b82f6",
     error: "#ef4444",
     idle: "transparent",
 };
@@ -67,7 +66,9 @@ const STATUS_COLOR: Record<string, string> = {
 export const CanvasSidePanel = memo(function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onNodesChange, sequenceEdits }: Props) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [tab, setTab] = useState<PanelTab>("canvas");
+    const tab = useCanvasSidePanelStore((state) => state.tab);
+    const setTab = useCanvasSidePanelStore((state) => state.setTab);
+    const closePanel = useCanvasSidePanelStore((state) => state.closePanel);
     const width = useCanvasSidePanelStore((state) => state.width);
     const panelOpen = useCanvasSidePanelStore((state) => state.panelOpen);
     const panelMounted = useCanvasSidePanelStore((state) => state.panelMounted);
@@ -81,7 +82,7 @@ export const CanvasSidePanel = memo(function CanvasSidePanel({ nodes, selectedNo
         const startWidth = width;
         let nextWidth = startWidth;
         const onMove = (moveEvent: PointerEvent) => {
-            nextWidth = Math.min(CANVAS_SIDE_PANEL_MAX_WIDTH, Math.max(CANVAS_SIDE_PANEL_MIN_WIDTH, startWidth + moveEvent.clientX - startX));
+            nextWidth = clampCanvasSidePanelWidth(startWidth + moveEvent.clientX - startX);
             setWidth(nextWidth);
         };
         const onUp = () => {
@@ -110,13 +111,24 @@ export const CanvasSidePanel = memo(function CanvasSidePanel({ nodes, selectedNo
                 initial={{ x: -48 }}
                 animate={{ x: panelClosing ? -28 : 0 }}
                 transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
-                style={{ width, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                style={{ width, background: theme.node.panel, borderColor: theme.toolbar.border, color: theme.node.text, "--canvas-left-hover": theme.toolbar.itemHover } as CSSProperties}
                 data-canvas-no-zoom
+                data-canvas-left-column="side-panel"
+                aria-label={t("canvas.sidePanel.canvas")}
             >
                 <div className="flex items-center gap-5 px-4 pt-3.5">
                     <TabButton label={t("canvas.sidePanel.canvas")} active={tab === "canvas"} theme={theme} onClick={() => setTab("canvas")} />
                     <TabButton label={t("canvas.sidePanel.assets")} active={tab === "assets"} theme={theme} onClick={() => setTab("assets")} />
                     <TabButton label={t("canvas.sidePanel.prompts")} active={tab === "prompts"} theme={theme} onClick={() => setTab("prompts")} />
+                    <button
+                        type="button"
+                        onClick={closePanel}
+                        title={t("canvas.collapsePanel")}
+                        aria-label={t("canvas.collapsePanel")}
+                        className="ml-auto grid size-7 shrink-0 place-items-center rounded-md opacity-55 transition hover:bg-[var(--canvas-left-hover)] hover:opacity-100"
+                    >
+                        <PanelLeftClose className="size-4" />
+                    </button>
                 </div>
                 <div className="mt-2 min-h-0 flex-1 overflow-hidden">
                     {tab === "canvas" ? (
@@ -127,7 +139,25 @@ export const CanvasSidePanel = memo(function CanvasSidePanel({ nodes, selectedNo
                         <CanvasPromptsTab onInsert={onInsertAsset} theme={theme} />
                     )}
                 </div>
-                <button type="button" className="absolute inset-y-0 right-0 z-40 w-4 translate-x-1/2 cursor-col-resize" onPointerDown={startResize} aria-label={t("canvas.sidePanel.resize")} />
+                <button
+                    type="button"
+                    className="group absolute inset-y-0 right-0 z-40 grid w-4 translate-x-1/2 cursor-col-resize place-items-center"
+                    onPointerDown={startResize}
+                    onKeyDown={(event) => {
+                        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                        event.preventDefault();
+                        const next = clampCanvasSidePanelWidth(width + (event.key === "ArrowRight" ? 16 : -16));
+                        setWidth(next);
+                        localStorage.setItem("canvas-side-panel-width", String(next));
+                    }}
+                    title={t("canvas.sidePanel.resize")}
+                    aria-label={t("canvas.sidePanel.resize")}
+                >
+                    <span
+                        className={cn("h-10 w-1 rounded-full transition-opacity", resizing ? "opacity-100" : "opacity-35 group-hover:opacity-100 group-focus-visible:opacity-100")}
+                        style={{ background: resizing ? theme.toolbar.activeText : theme.node.stroke }}
+                    />
+                </button>
             </motion.aside>
         </motion.div>
     );
@@ -139,6 +169,112 @@ function TabButton({ label, active, theme, onClick }: { label: string; active: b
             {label}
             {active ? <motion.span layoutId="sidePanelTabIndicator" className="absolute inset-x-0 -bottom-px h-0.5 rounded-full" style={{ background: theme.toolbar.activeText }} transition={{ type: "spring", stiffness: 500, damping: 34 }} /> : null}
         </button>
+    );
+}
+
+
+// 三页签共用：中性 token 搜索框（替 antd Input + stone 图标色），带清除钮、Esc 清除。
+function SidePanelSearch({ value, placeholder, theme, onChange }: { value: string; placeholder: string; theme: CanvasTheme; onChange: (value: string) => void }) {
+    const { t } = useTranslation();
+    return (
+        <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border px-2.5" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+            <Search className="size-3.5 shrink-0" />
+            <input
+                value={value}
+                placeholder={placeholder}
+                aria-label={placeholder}
+                className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+                style={{ color: theme.node.text }}
+                onChange={(event) => onChange(event.target.value)}
+                onKeyDown={(event) => {
+                    if (event.key === "Escape" && value) {
+                        event.stopPropagation();
+                        onChange("");
+                    }
+                }}
+            />
+            {value ? (
+                <button type="button" onClick={() => onChange("")} title={t("canvas.sidePanel.clearSearch")} aria-label={t("canvas.sidePanel.clearSearch")} className="grid size-5 shrink-0 place-items-center rounded transition hover:bg-[var(--canvas-left-hover)] hover:opacity-100" style={{ color: theme.node.muted }}>
+                    <X className="size-3.5" />
+                </button>
+            ) : null}
+        </label>
+    );
+}
+
+// 三页签统一空状态：图标 + 标题 + 下一步提示/动作，空与无匹配都显形（S7）。
+function SidePanelEmpty({ icon: Icon, title, hint, actionLabel, onAction, theme, compact }: { icon: typeof Square; title: string; hint?: string; actionLabel?: string; onAction?: () => void; theme: CanvasTheme; compact?: boolean }) {
+    return (
+        <div className={compact ? "flex flex-col items-center px-3 py-5 text-center" : "flex flex-col items-center px-4 pt-16 text-center"} data-side-panel-empty>
+            <span className="grid size-10 place-items-center rounded-full" style={{ background: theme.toolbar.itemHover, color: theme.node.muted }}>
+                <Icon className="size-5" />
+            </span>
+            <div className="mt-2.5 text-sm font-medium" style={{ color: theme.node.text }}>
+                {title}
+            </div>
+            {hint ? (
+                <div className="mt-1 max-w-[220px] text-xs leading-relaxed" style={{ color: theme.node.muted }}>
+                    {hint}
+                </div>
+            ) : null}
+            {actionLabel && onAction ? (
+                <button type="button" onClick={onAction} className="mt-3 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--canvas-left-hover)]" style={{ color: theme.toolbar.activeText }}>
+                    {actionLabel}
+                </button>
+            ) : null}
+        </div>
+    );
+}
+
+// 节点类型筛选：自绘下拉（替 antd Select），中性 token、选中打勾、外部点击/Esc 关。
+function NodeTypeFilter({ value, theme, onChange }: { value: string; theme: CanvasTheme; onChange: (value: string) => void }) {
+    const { t } = useTranslation();
+    const [open, setOpen] = useState(false);
+    const rootRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (!open) return;
+        const onPointerDown = (event: PointerEvent) => {
+            if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") setOpen(false);
+        };
+        document.addEventListener("pointerdown", onPointerDown, true);
+        document.addEventListener("keydown", onKeyDown);
+        return () => {
+            document.removeEventListener("pointerdown", onPointerDown, true);
+            document.removeEventListener("keydown", onKeyDown);
+        };
+    }, [open ]);
+    const label = value === "all" ? t("common.all") : t(`canvas.sidePanel.filter.${value}`);
+    return (
+        <div ref={rootRef} className="relative shrink-0">
+            <button type="button" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium opacity-70 transition hover:bg-[var(--canvas-left-hover)] hover:opacity-100">
+                {label}
+                <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+            </button>
+            {open ? (
+                <div role="listbox" className="absolute right-0 top-[calc(100%+4px)] z-50 min-w-28 rounded-xl border p-1 shadow-xl" style={{ background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}>
+                    {NODE_FILTER_VALUES.map((option) => (
+                        <button
+                            key={option}
+                            type="button"
+                            role="option"
+                            aria-selected={option === value}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition hover:bg-[var(--canvas-left-hover)]"
+                            style={option === value ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : undefined}
+                            onClick={() => {
+                                onChange(option);
+                                setOpen(false);
+                            }}
+                        >
+                            <span className="grid size-4 shrink-0 place-items-center">{option === value ? <Check className="size-3.5" /> : null}</span>
+                            {option === "all" ? t("common.all") : t(`canvas.sidePanel.filter.${option}`)}
+                        </button>
+                    ))}
+                </div>
+            ) : null}
+        </div>
     );
 }
 
@@ -268,21 +404,21 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
         <div className="flex h-full flex-col" onMouseLeave={() => onHoverNode(null)}>
             <div className="flex items-center gap-2 px-3 pb-2.5 pt-1">
                 <span className="min-w-0 truncate text-xs font-medium opacity-60">{t("canvas.sidePanel.elements")}</span>
-                {filtered.length ? <span className="shrink-0 text-xs opacity-35">{filtered.length}</span> : null}
+                {nodes.length ? <span className="shrink-0 text-xs opacity-35">{filtered.length === nodes.length ? nodes.length : `${filtered.length}/${nodes.length}`}</span> : null}
                 <button
                     type="button"
                     onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
-                    className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-xs font-medium opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                    className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-xs font-medium opacity-70 transition hover:bg-[var(--canvas-left-hover)] hover:opacity-100"
                     style={selectMode ? { color: theme.toolbar.activeText, opacity: 1 } : undefined}
                 >
                     <ListChecks className="size-3.5" />
                     {selectMode ? t("common.cancel") : t("canvas.sidePanel.select")}
                 </button>
-                {selectMode ? null : <Select size="small" variant="borderless" className="w-20" value={typeFilter} onChange={setTypeFilter} options={NODE_FILTER_VALUES.map((value) => ({ value, label: value === "all" ? t("common.all") : t(`canvas.sidePanel.filter.${value}`) }))} />}
+                {selectMode ? null : <NodeTypeFilter value={typeFilter} theme={theme} onChange={setTypeFilter} />}
                 <button
                     type="button"
                     onClick={() => setNodeViewMode(nodeViewMode === "grid" ? "list" : "grid")}
-                    className="flex shrink-0 items-center rounded-md px-1.5 py-1 opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                    className="flex shrink-0 items-center rounded-md px-1.5 py-1 opacity-70 transition hover:bg-[var(--canvas-left-hover)] hover:opacity-100"
                     title={nodeViewMode === "grid" ? t("canvas.sidePanel.viewList") : t("canvas.sidePanel.viewGrid")}
                     aria-label={nodeViewMode === "grid" ? t("canvas.sidePanel.viewList") : t("canvas.sidePanel.viewGrid")}
                 >
@@ -290,9 +426,9 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                 </button>
             </div>
             <div className="px-3 pb-2.5">
-                <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder={t("canvas.sidePanel.searchNodes")} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+                <SidePanelSearch value={keyword} placeholder={t("canvas.sidePanel.searchNodes")} theme={theme} onChange={setKeyword} />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
                 {nodeViewMode === "grid" ? (
                     filtered.length ? (
                         <div className="grid gap-2 px-1 [grid-template-columns:repeat(auto-fill,minmax(88px,1fr))]">
@@ -312,7 +448,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                                             const to = event.relatedTarget as Element | null;
                                             if (!to || !to.closest("[data-node-item]")) onHoverNode(null);
                                         }}
-                                        className="group relative flex min-w-0 flex-col rounded-lg p-1 text-left transition hover:bg-black/5 dark:hover:bg-white/5"
+                                        className="group relative flex min-w-0 flex-col rounded-lg p-1 text-left transition hover:bg-[var(--canvas-left-hover)]"
                                         style={active ? { background: theme.toolbar.activeBg } : undefined}
                                         title={selectMode ? undefined : t("canvas.sidePanel.focusNode")}
                                     >
@@ -331,7 +467,11 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                             })}
                         </div>
                     ) : (
-                        <div className="pt-16 text-center text-sm opacity-40">{t("canvas.sidePanel.noNodes")}</div>
+                        nodes.length ? (
+                            <SidePanelEmpty icon={Search} title={t("canvas.sidePanel.noMatchingNodes")} actionLabel={t("canvas.sidePanel.clearFilters")} onAction={() => { setKeyword(""); setTypeFilter("all"); }} theme={theme} />
+                        ) : (
+                            <SidePanelEmpty icon={Square} title={t("canvas.sidePanel.noNodes")} hint={t("canvas.sidePanel.noNodesHint")} theme={theme} />
+                        )
                     )
                 ) : treeRows.length ? (
                     <div className="space-y-1.5">
@@ -355,7 +495,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                                         handleGroupChildDrop(node);
                                         setGroupDragId(null);
                                     }}
-                                    className={cn("group relative flex items-center rounded-lg transition", depth && "ml-5", active ? "" : "hover:bg-black/5 dark:hover:bg-white/5")}
+                                    className={cn("group relative flex items-center rounded-lg transition", depth && "ml-5", active ? "" : "hover:bg-[var(--canvas-left-hover)]")}
                                     style={active ? { background: theme.toolbar.activeBg } : undefined}
                                     onMouseEnter={() => onHoverNode(node.id)}
                                     onMouseLeave={(event) => {
@@ -382,7 +522,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                                     </button>
                                     {selectMode || !isImage ? null : (
                                         <div className="flex shrink-0 flex-col items-center gap-0.5 pr-1.5">
-                                            <button type="button" onClick={() => onPreviewNode(node.id)} className="grid size-7 place-items-center rounded-md opacity-55 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10" aria-label={t("canvas.sidePanel.preview")} title={t("canvas.sidePanel.preview")}>
+                                            <button type="button" onClick={() => onPreviewNode(node.id)} className="grid size-7 place-items-center rounded-md opacity-55 transition hover:bg-[var(--canvas-left-hover)] hover:opacity-100" aria-label={t("canvas.sidePanel.preview")} title={t("canvas.sidePanel.preview")}>
                                                 <Eye className="size-3.5" />
                                             </button>
                                         </div>
@@ -392,12 +532,16 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                         })}
                     </div>
                 ) : (
-                    <div className="pt-16 text-center text-sm opacity-40">{t("canvas.sidePanel.noNodes")}</div>
+                    nodes.length ? (
+                            <SidePanelEmpty icon={Search} title={t("canvas.sidePanel.noMatchingNodes")} actionLabel={t("canvas.sidePanel.clearFilters")} onAction={() => { setKeyword(""); setTypeFilter("all"); }} theme={theme} />
+                        ) : (
+                            <SidePanelEmpty icon={Square} title={t("canvas.sidePanel.noNodes")} hint={t("canvas.sidePanel.noNodesHint")} theme={theme} />
+                        )
                 )}
             </div>
             {selectMode ? (
                 <div className="flex items-center gap-2 border-t px-3 py-2.5" style={{ borderColor: theme.toolbar.border }}>
-                    <button type="button" onClick={toggleAll} className="rounded-md px-2 py-1 text-xs font-medium opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10">
+                    <button type="button" onClick={toggleAll} className="rounded-md px-2 py-1 text-xs font-medium opacity-70 transition hover:bg-[var(--canvas-left-hover)] hover:opacity-100">
                         {allChecked ? t("canvas.sidePanel.clearAll") : t("workbench.selectAll")}
                     </button>
                     <span className="text-xs opacity-45">{t("canvas.sidePanel.selected", { count: checked.size })}</span>
@@ -405,7 +549,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                         type="button"
                         onClick={() => void handleExport()}
                         disabled={!checked.size || exporting}
-                        className="ml-auto flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                        className="ml-auto flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--canvas-left-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                         style={{ color: theme.node.text }}
                     >
                         <Download className="size-3.5" />
@@ -415,7 +559,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                         type="button"
                         onClick={() => setJianyingOpen(true)}
                         disabled={!hasVideoTarget}
-                        className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                        className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--canvas-left-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                         style={{ color: theme.node.text }}
                     >
                         <Clapperboard className="size-3.5" />
@@ -431,7 +575,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
 function CheckMark({ checked, theme }: { checked: boolean; theme: CanvasTheme }) {
     return (
         <span className="grid size-4 shrink-0 place-items-center rounded border transition" style={{ borderColor: checked ? theme.toolbar.activeText : theme.node.stroke, background: checked ? theme.toolbar.activeText : "transparent" }}>
-            {checked ? <Check className="size-3 text-white" /> : null}
+            {checked ? <Check className="size-3" style={{ color: theme.node.panel }} /> : null}
         </span>
     );
 }
@@ -510,11 +654,11 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onI
     return (
         <div className="flex h-full flex-col">
             <div className="flex items-center gap-2 px-3 pb-2 pt-1">
-                <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder={t("canvas.sidePanel.searchAssets")} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+                <SidePanelSearch value={keyword} placeholder={t("canvas.sidePanel.searchAssets")} theme={theme} onChange={setKeyword} />
                 <button
                     type="button"
                     onClick={() => setSortOrder((prev) => (prev === "newest" ? "oldest" : "newest"))}
-                    className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
+                    className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition hover:bg-[var(--canvas-left-hover)]"
                     style={{ color: theme.node.text }}
                     title={t("assets.sort.label")}
                     aria-label={t("assets.sort.label")}
@@ -525,7 +669,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onI
                     type="button"
                     disabled={uploading}
                     onClick={() => fileInputRef.current?.click()}
-                    className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/10"
+                    className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition hover:bg-[var(--canvas-left-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                     style={{ color: theme.node.text }}
                 >
                     <Plus className="size-3.5" />
@@ -535,17 +679,24 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onI
             </div>
             {allTags.length ? (
                 <div className="flex flex-wrap gap-1.5 px-3 pb-2">
-                    <Tag.CheckableTag checked={tagFilter === "all"} className={cn("prompt-filter-tag", tagFilter === "all" && "is-active")} onChange={() => setTagFilter("all")}>
-                        {t("common.all")}
-                    </Tag.CheckableTag>
-                    {allTags.map((tag) => (
-                        <Tag.CheckableTag key={tag} checked={tagFilter === tag} className={cn("prompt-filter-tag", tagFilter === tag && "is-active")} onChange={() => setTagFilter((prev) => (prev === tag ? "all" : tag))}>
-                            {tag}
-                        </Tag.CheckableTag>
-                    ))}
+                    {["all", ...allTags].map((tag) => {
+                        const active = tagFilter === tag;
+                        return (
+                            <button
+                                key={tag}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setTagFilter(tag === "all" ? "all" : tagFilter === tag ? "all" : tag)}
+                                className="rounded-full border px-2.5 py-0.5 text-xs transition hover:bg-[var(--canvas-left-hover)]"
+                                style={active ? { background: theme.toolbar.activeBg, borderColor: theme.toolbar.activeBg, color: theme.toolbar.activeText } : { borderColor: theme.node.stroke, color: theme.node.muted }}
+                            >
+                                {tag === "all" ? t("common.all") : tag}
+                            </button>
+                        );
+                    })}
                 </div>
             ) : null}
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
                 {groups.length ? (
                     <div className="space-y-1">
                         {groups.map((group) => {
@@ -574,7 +725,11 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, theme }: { onI
                         })}
                     </div>
                 ) : (
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("canvas.sidePanel.noAssets")} className="pt-16" />
+                    assets.length ? (
+                        <SidePanelEmpty icon={Search} title={t("canvas.sidePanel.noMatchingAssets")} actionLabel={t("canvas.sidePanel.clearFilters")} onAction={() => { setKeyword(""); setTagFilter("all"); }} theme={theme} />
+                    ) : (
+                        <SidePanelEmpty icon={ImageIcon} title={t("canvas.sidePanel.noAssets")} hint={t("canvas.sidePanel.noAssetsHint")} theme={theme} />
+                    )
                 )}
             </div>
         </div>
@@ -586,11 +741,12 @@ function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: 
     return (
         <div className="group relative aspect-square overflow-hidden rounded-xl border transition duration-200 hover:-translate-y-0.5 hover:shadow-lg" style={{ borderColor: theme.node.stroke, background: theme.node.panel }}>
             <AssetCover asset={asset} />
-            <div className="absolute inset-0 flex items-center justify-center gap-2.5 opacity-0 transition duration-200 group-hover:opacity-100">
+            <div className="absolute inset-0 flex items-center justify-center gap-2.5 opacity-0 transition duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
                 <button
                     type="button"
                     onClick={onInsert}
-                    className="grid size-8 place-items-center rounded-full bg-white/90 text-stone-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-stone-900 dark:bg-black/60 dark:text-stone-100 dark:hover:bg-black/80"
+                    className="grid size-8 place-items-center rounded-full border shadow-sm backdrop-blur transition hover:opacity-85"
+                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                     aria-label={t("canvas.sidePanel.inserted")}
                 >
                     <Plus className="size-4" />
@@ -598,7 +754,8 @@ function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: 
                 <Popconfirm title={t("canvas.sidePanel.removeAssetTitle")} okText={t("canvas.sidePanel.remove")} cancelText={t("common.cancel")} okButtonProps={{ danger: true }} onConfirm={onRemove}>
                     <button
                         type="button"
-                        className="grid size-8 place-items-center rounded-full bg-white/90 text-stone-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-red-500 dark:bg-black/60 dark:text-stone-100 dark:hover:bg-black/80 dark:hover:text-red-400"
+                        className="grid size-8 place-items-center rounded-full border shadow-sm backdrop-blur transition hover:opacity-85"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.error.strong }}
                         aria-label={t("canvas.sidePanel.removeAsset")}
                     >
                         <Trash2 className="size-4" />
@@ -650,9 +807,9 @@ const CanvasPromptsTab = memo(function CanvasPromptsTab({ onInsert, theme }: { o
     return (
         <div className="flex h-full flex-col">
             <div className="px-3 pb-2.5 pt-1">
-                <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder={t("canvas.sidePanel.searchPrompts")} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+                <SidePanelSearch value={keyword} placeholder={t("canvas.sidePanel.searchPrompts")} theme={theme} onChange={setKeyword} />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
                 <div className="space-y-1">
                     {enabledSources.length ? enabledSources.map((source) => (
                         <PromptSourceGroup
@@ -666,7 +823,7 @@ const CanvasPromptsTab = memo(function CanvasPromptsTab({ onInsert, theme }: { o
                             onInsert={onInsert}
                             onView={setDetail}
                         />
-                    )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("canvas.sidePanel.noPrompts")} className="pt-12" />}
+                    )) : <SidePanelEmpty icon={BookOpen} title={t("canvas.sidePanel.noPrompts")} theme={theme} />}
                 </div>
             </div>
             <PromptDetailDialog prompt={detail} onClose={() => setDetail(null)} onCopy={(prompt) => void copyPrompt(prompt)} />
@@ -718,11 +875,11 @@ function PromptSourceGroup({
             {showResults ? (
                 <div className="px-1 pb-2 pt-1">
                     {query.isLoading ? (
-                        <div className="flex justify-center py-6">
-                            <Spin size="small" />
+                        <div className="flex justify-center py-6" style={{ color: theme.node.muted }}>
+                            <LoaderCircle className="size-4 animate-spin" />
                         </div>
                     ) : query.isError ? (
-                        <button type="button" onClick={() => void query.refetch()} className="block w-full py-4 text-center text-xs text-red-500 opacity-80 transition hover:opacity-100">
+                        <button type="button" onClick={() => void query.refetch()} className="block w-full py-4 text-center text-xs opacity-80 transition hover:opacity-100" style={{ color: theme.error.strong }}>
                             {t("canvas.sidePanel.loadFailedRetry")}
                         </button>
                     ) : filtered.length ? (
@@ -732,7 +889,7 @@ function PromptSourceGroup({
                             ))}
                         </div>
                     ) : (
-                        <div className="py-4 text-center text-xs opacity-40">{keyword.trim() ? t("canvas.sidePanel.noMatchingPrompts") : t("canvas.sidePanel.sourceEmpty")}</div>
+                        <SidePanelEmpty compact icon={keyword.trim() ? Search : BookOpen} title={keyword.trim() ? t("canvas.sidePanel.noMatchingPrompts") : t("canvas.sidePanel.sourceEmpty")} theme={theme} />
                     )}
                 </div>
             ) : null}
@@ -743,7 +900,7 @@ function PromptSourceGroup({
 function PromptRow({ item, theme, onInsert, onView }: { item: Prompt; theme: CanvasTheme; onInsert: () => void; onView: () => void }) {
     const { t } = useTranslation();
     return (
-        <div className="group relative flex items-center gap-2.5 rounded-lg px-2 py-2 transition hover:bg-black/5 dark:hover:bg-white/5">
+        <div className="group relative flex items-center gap-2.5 rounded-lg px-2 py-2 transition hover:bg-[var(--canvas-left-hover)]">
             {item.coverUrl ? (
                 <img src={item.coverUrl} alt="" className="size-10 shrink-0 rounded-md object-cover" loading="lazy" />
             ) : (
@@ -756,13 +913,13 @@ function PromptRow({ item, theme, onInsert, onView }: { item: Prompt; theme: Can
                 <div className="mt-0.5 truncate text-xs leading-snug opacity-50">{item.prompt}</div>
             </button>
             <div className="flex shrink-0 flex-col items-center gap-0.5">
-                <button type="button" onClick={onView} className="grid size-6 place-items-center rounded-md opacity-60 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10" aria-label={t("canvas.sidePanel.viewDetails")} title={t("canvas.sidePanel.viewDetails")}>
+                <button type="button" onClick={onView} className="grid size-6 place-items-center rounded-md opacity-60 transition hover:bg-[var(--canvas-left-hover)] hover:opacity-100" aria-label={t("canvas.sidePanel.viewDetails")} title={t("canvas.sidePanel.viewDetails")}>
                     <Eye className="size-3.5" />
                 </button>
                 <button
                     type="button"
                     onClick={onInsert}
-                    className="grid size-6 place-items-center rounded-md opacity-60 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
+                    className="grid size-6 place-items-center rounded-md opacity-60 transition hover:bg-[var(--canvas-left-hover)] hover:opacity-100"
                     style={{ color: theme.toolbar.activeText }}
                     aria-label={t("canvas.sidePanel.inserted")}
                     title={t("canvas.sidePanel.inserted")}

@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { memo, useEffect, useRef, useState } from "react";
 import { Tooltip } from "antd";
-import { Box, Clapperboard, FileText, Globe, Group, History as HistoryIcon, Image as ImageIcon, LayoutGrid, ListVideo, Music2, Palette, Pin, Plus, Scissors, Search, Settings2, Type, Upload, User, Video } from "lucide-react";
+import { Box, Clapperboard, FileText, Globe, Group, History as HistoryIcon, Image as ImageIcon, LayoutGrid, ListVideo, Music2, Palette, Pin, Plus, Scissors, Search, SearchX, Settings2, Type, Upload, User, Video, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -90,7 +90,7 @@ export const CanvasLeftRail = memo(function CanvasLeftRail({
           )
         : [];
 
-    const rowClass = "flex h-10 w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 text-left text-sm transition hover:bg-black/5 dark:hover:bg-white/10";
+    const rowClass = "flex h-10 w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 text-left text-sm transition hover:bg-[var(--canvas-left-hover)]";
     const close = () => {
         setAddOpen(false);
         setHistoryOpen(false);
@@ -98,18 +98,26 @@ export const CanvasLeftRail = memo(function CanvasLeftRail({
     };
 
     return (
-        <div className="absolute bottom-3 left-1.5 top-[52px] z-40 flex w-12 flex-col items-center gap-1 rounded-2xl border py-2 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }}>
+        <div
+            className="absolute bottom-3 left-1.5 top-[52px] z-[60] flex w-12 flex-col items-center gap-1 rounded-2xl border py-2 shadow-lg backdrop-blur"
+            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow, "--canvas-left-hover": theme.toolbar.itemHover } as CSSProperties}
+            data-canvas-left-column="rail"
+            role="navigation"
+            aria-label={t("canvas.sidePanel.add")}
+        >
             <div ref={addRef} className="relative">
-                <button
-                    type="button"
-                    aria-label={t("canvas.sidePanel.add")}
-                    aria-expanded={addOpen}
-                    className="grid size-[38px] place-items-center rounded-[10px] transition hover:opacity-85"
-                    style={{ background: theme.primary.bg, color: theme.primary.text }}
-                    onClick={() => setAddOpen((value) => !value)}
-                >
-                    <Plus className="size-5" />
-                </button>
+                <Tooltip title={addOpen ? "" : t("canvas.sidePanel.addNode")} placement="right">
+                    <button
+                        type="button"
+                        aria-label={t("canvas.sidePanel.addNode")}
+                        aria-expanded={addOpen}
+                        className="grid size-[38px] place-items-center rounded-[10px] transition hover:opacity-85"
+                        style={{ background: theme.primary.bg, color: theme.primary.text }}
+                        onClick={() => setAddOpen((value) => !value)}
+                    >
+                        <Plus className="size-5" />
+                    </button>
+                </Tooltip>
                 {addOpen ? (
                     <div
                         className="thin-scrollbar absolute left-[46px] top-0 z-[120] max-h-[80vh] w-[264px] overflow-y-auto rounded-2xl border p-2 shadow-2xl backdrop-blur"
@@ -137,6 +145,9 @@ export const CanvasLeftRail = memo(function CanvasLeftRail({
                             </>
                         ) : (
                             <>
+                                <div className="px-2 pb-1.5 pt-0.5 text-xs font-semibold" style={{ color: theme.node.muted }}>
+                                    {t("canvas.sidePanel.addNode")}
+                                </div>
                                 <label className="mb-1.5 flex h-9 items-center gap-2 rounded-xl border px-2.5" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                                     <Search className="size-4 shrink-0" />
                                     <input
@@ -147,13 +158,25 @@ export const CanvasLeftRail = memo(function CanvasLeftRail({
                                         className="min-w-0 flex-1 bg-transparent text-sm outline-none"
                                         style={{ color: theme.node.text }}
                                         onChange={(event) => setQuery(event.target.value)}
+                                        onKeyDown={(event) => {
+                                            if (event.key === "Escape" && query) {
+                                                event.stopPropagation();
+                                                setQuery("");
+                                            }
+                                        }}
                                     />
+                                    {query ? (
+                                        <button type="button" onClick={() => setQuery("")} title={t("canvas.sidePanel.clearSearch")} aria-label={t("canvas.sidePanel.clearSearch")} className="grid size-5 shrink-0 place-items-center rounded transition hover:bg-[var(--canvas-left-hover)]">
+                                            <X className="size-3.5" />
+                                        </button>
+                                    ) : null}
                                 </label>
                                 <div className="grid gap-0.5">
                                     {visibleNodes.map((item) => (
                                         <button
                                             key={item.type}
                                             type="button"
+                                            data-create-node-type={item.type}
                                             className={rowClass}
                                             onClick={() => {
                                                 onAddNode(item.type);
@@ -165,8 +188,14 @@ export const CanvasLeftRail = memo(function CanvasLeftRail({
                                         </button>
                                     ))}
                                     {!visibleNodes.length && !visibleTemplates.length ? (
-                                        <div className="px-2 py-3 text-sm" style={{ color: theme.node.muted }}>
-                                            {t("canvas.createMenu.noMatch")}
+                                        <div className="flex flex-col items-center px-2 py-4 text-center">
+                                            <SearchX className="size-5" style={{ color: theme.node.muted }} />
+                                            <div className="mt-1.5 text-sm" style={{ color: theme.node.muted }}>
+                                                {t("canvas.createMenu.noMatch")}
+                                            </div>
+                                            <button type="button" onClick={() => setQuery("")} className="mt-2 rounded-lg px-3 py-1 text-xs font-semibold transition hover:bg-[var(--canvas-left-hover)]" style={{ color: theme.toolbar.activeText }}>
+                                                {t("canvas.sidePanel.clearSearch")}
+                                            </button>
                                         </div>
                                     ) : null}
                                 </div>
@@ -229,13 +258,15 @@ export const CanvasLeftRail = memo(function CanvasLeftRail({
                 ) : null}
             </div>
 
+            <div className="my-1 h-px w-6 shrink-0" style={{ background: theme.toolbar.border }} />
             {PANEL_BUTTONS.map((panel) => (
                 <RailButton key={panel.id} label={t(panel.labelKey)} active={activePanel === panel.id} onClick={() => onTogglePanel(panel.id)}>
                     {panel.icon}
                 </RailButton>
             ))}
 
-            <div className="mt-auto">
+            <div className="mt-auto flex flex-col items-center gap-1">
+                <div className="my-1 h-px w-6 shrink-0" style={{ background: theme.toolbar.border }} />
                 <RailButton label={t("storyboard.timeline.title")} active={timelineOpen} onClick={onToggleTimeline}>
                     <ListVideo className="size-[18px]" />
                 </RailButton>
@@ -254,6 +285,7 @@ function RailButton({ label, active, onClick, children }: { label: string; activ
             <button
                 type="button"
                 aria-label={label}
+                aria-pressed={Boolean(active)}
                 className="grid size-[38px] place-items-center rounded-[10px] transition"
                 style={{
                     background: active ? theme.toolbar.activeBg : hovered ? theme.toolbar.itemHover : "transparent",
