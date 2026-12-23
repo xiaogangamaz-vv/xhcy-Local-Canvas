@@ -91,7 +91,7 @@ function VideoSettingsPortal({
     const { t } = useTranslation();
     const videoCount = clampVideoCount(config.count);
     const plan = planParallelVideoGeneration(videoCount, config.seed);
-    const width = 356;
+    const width = Math.min(560, window.innerWidth - 24);
     const gap = 8;
     const margin = 12;
     const alignRight = placement?.endsWith("Right");
@@ -105,9 +105,9 @@ function VideoSettingsPortal({
         left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)),
         ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }),
         background: theme.toolbar.panel,
-        borderRadius: 18,
+        borderRadius: 16,
         boxShadow: "0 18px 54px rgba(28, 25, 23, 0.16)",
-        padding: 18,
+        padding: 24,
         overflowY: "auto",
         color: theme.node.text,
     } as const;
@@ -121,10 +121,10 @@ function VideoSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-5" showTitle={false} />
             <div className="mt-4 space-y-4">
                 <div className="space-y-2.5">
-                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                    <div className="text-[13px] font-semibold" style={{ color: theme.node.muted }}>
                         {t("canvas.videoParams.count")}
                     </div>
                     <div className="grid grid-cols-4 gap-2.5">
@@ -146,7 +146,7 @@ function VideoSettingsPortal({
                     </p>
                 </div>
                 <div className="space-y-2.5">
-                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                    <div className="text-[13px] font-semibold" style={{ color: theme.node.muted }}>
                         {t("canvas.videoParams.qualityTier")}
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">

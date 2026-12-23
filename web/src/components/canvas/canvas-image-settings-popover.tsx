@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Settings2 } from "lucide-react";
-import { Button, Segmented } from "antd";
+import { Button } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@/components/image-settings-panel";
@@ -112,7 +112,7 @@ function ImageSettingsPortal({
     header?: ReactNode;
 }) {
     // 图3 形态：带模型行的弹层更宽（模型/分辨率双列的呼吸感）；无 header 维持原宽。
-    const width = header ? 420 : 356;
+    const width = Math.min(header ? 640 : 560, window.innerWidth - 24);
     const gap = 8;
     const margin = 12;
     const alignRight = placement?.endsWith("Right");
@@ -126,9 +126,9 @@ function ImageSettingsPortal({
         left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)),
         ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }),
         background: theme.toolbar.panel,
-        borderRadius: 18,
+        borderRadius: 16,
         boxShadow: "0 18px 54px rgba(28, 25, 23, 0.16)",
-        padding: 18,
+        padding: 24,
         overflowY: "auto",
         color: theme.node.text,
     } as const;
@@ -142,8 +142,7 @@ function ImageSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            {header ? <div className="mb-4">{header}</div> : null}
-            <ImageSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" hideBackgroundSwitch />
+            <ImageSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" hideBackgroundSwitch layout="reference" modelPicker={header} />
             <BackgroundModeRow theme={theme} config={config} onConfigChange={onConfigChange} />
         </div>,
         document.body,
@@ -159,19 +158,23 @@ function ImageSettingsPortal({
 function BackgroundModeRow({ theme, config, onConfigChange }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes]; config: AiConfig; onConfigChange: (key: keyof AiConfig, value: string) => void }) {
     const { t } = useTranslation();
     return (
-        <div className="mt-4 space-y-2">
-            <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+        <div className="mt-6 space-y-2.5">
+            <div className="text-[13px] font-semibold" style={{ color: theme.node.muted }}>
                 {t("canvas.imageSettings.background")}
             </div>
-            <Segmented
-                block
-                value={imageBackgroundMode(config.background)}
-                options={[
+            <div className="flex w-[calc(50%-6px)] rounded-2xl p-1.5" style={{ background: theme.node.fill }} role="radiogroup" aria-label={t("canvas.imageSettings.background")}>
+                {([
                     { label: t("canvas.imageSettings.backgroundKeep"), value: "keep" },
                     { label: t("canvas.imageSettings.backgroundTransparent"), value: "transparent" },
-                ]}
-                onChange={(value) => onConfigChange("background", imageBackgroundConfigValue(value as ImageBackgroundMode))}
-            />
+                ] as const).map((option) => {
+                    const selected = imageBackgroundMode(config.background) === option.value;
+                    return (
+                        <button key={option.value} type="button" role="radio" aria-checked={selected} className="min-w-0 flex-1 cursor-pointer rounded-xl px-2 py-2 text-[13px] font-medium transition hover:opacity-80" style={{ background: selected ? theme.toolbar.activeBg : "transparent", color: selected ? theme.node.text : theme.node.muted }} onMouseDown={(event) => event.stopPropagation()} onClick={() => onConfigChange("background", imageBackgroundConfigValue(option.value as ImageBackgroundMode))}>
+                            {option.label}
+                        </button>
+                    );
+                })}
+            </div>
             <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
                 {t("canvas.imageSettings.backgroundKeepHint")}
             </div>

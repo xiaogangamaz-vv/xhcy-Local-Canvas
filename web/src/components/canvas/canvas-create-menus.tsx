@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { History as HistoryIcon, ImageIcon, List, Music2, Palette, Search, Settings2, User, Video, X, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -10,6 +10,7 @@ import { listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-r
 import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type ConnectionHandle, type Position } from "@/types/canvas";
+import { useViewportClamp } from "./use-viewport-clamp";
 
 export type PendingConnectionCreate = {
     connection: ConnectionHandle;
@@ -64,11 +65,13 @@ export function ConnectionCreateMenu({
             { type: CanvasNodeType.Style, icon: <Palette className="size-4" />, title: t("canvas.nodeTypes.style"), description: t("canvas.createMenu.styleDescription"), keywords: "style fengge daoyan peise" },
         ];
     const visible = filterCreateMenuItems(options, query);
+    const [menuRef, clampOffset] = useViewportClamp<HTMLDivElement>([pending.position.x, pending.position.y]);
     return (
         <div
-            className="absolute z-[120] w-[240px] rounded-2xl border p-2 shadow-2xl backdrop-blur"
+            ref={menuRef}
+            className="absolute z-[120] max-h-[calc(100vh-24px)] w-[240px] overflow-y-auto rounded-2xl border p-2 shadow-2xl backdrop-blur thin-scrollbar"
             data-connection-create-menu
-            style={{ left: pending.position.x, top: pending.position.y, transform: `scale(${1 / scale})`, transformOrigin: "top left", background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
+            style={{ left: pending.position.x + clampOffset.x / scale, top: pending.position.y + clampOffset.y / scale, transform: `scale(${1 / scale})`, transformOrigin: "top left", background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
         >
@@ -222,7 +225,7 @@ export function NodeCreateMenu({
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     useNodeRegistryVersion();
-    const menuRef = useRef<HTMLDivElement>(null);
+    const [menuRef, clampOffset] = useViewportClamp<HTMLDivElement>([position.x, position.y]);
     const [query, setQuery] = useState("");
     const [historyOpen, setHistoryOpen] = useState(false);
     const definitions = listNodeDefinitions().filter((def) => def.showInCreateMenu !== false);
@@ -241,9 +244,10 @@ export function NodeCreateMenu({
     return (
         <div
             ref={menuRef}
-            className="absolute z-[120] max-h-[70vh] w-[260px] overflow-y-auto rounded-2xl border p-2 shadow-2xl backdrop-blur thin-scrollbar"
+            className="absolute z-[120] max-h-[calc(100vh-24px)] w-[260px] overflow-y-auto rounded-2xl border p-2 shadow-2xl backdrop-blur thin-scrollbar"
             data-canvas-no-zoom
-            style={{ left: position.x, top: position.y, transform: `scale(${1 / scale})`, transformOrigin: "top left", background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
+            data-node-create-menu
+            style={{ left: position.x + clampOffset.x / scale, top: position.y + clampOffset.y / scale, transform: `scale(${1 / scale})`, transformOrigin: "top left", background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
             onPointerDown={(event) => event.stopPropagation()}
         >
             <div className="mb-1.5 flex items-center justify-between px-1">

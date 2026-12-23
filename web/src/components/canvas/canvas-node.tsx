@@ -774,8 +774,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                 {!referenceSelectionState ? <ResizeHandle corner="bottom-right" onMouseDown={handleResizeMouseDown} /> : null}
             </div>
 
-            {!referenceSelectionState && !isGroup ? <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} /> : null}
-            {!referenceSelectionState && (definition?.hasSourceHandle ?? true) && data.type !== CanvasNodeType.Config ? <ConnectionHandleDot side="right" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
+            {!referenceSelectionState && !isGroup ? <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting || keyboardFocused} onMouseDown={(event) => onConnectStart(event, data.id, "target")} /> : null}
+            {!referenceSelectionState && (definition?.hasSourceHandle ?? true) && data.type !== CanvasNodeType.Config ? <ConnectionHandleDot side="right" visible={hovered || isSelected || isConnecting || keyboardFocused} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
 
             {/* 下方宽参数面板（UI 换新泳道 B）：宽约节点 1.6 倍（钳 520–860），counter-scale 保持
                 屏幕尺寸恒定；视口钳制 flip/shift 在 NodePanelShell 内按实测 rect 修正，不跳出视口。 */}
@@ -952,9 +952,11 @@ function ResizeHandle({ corner, onMouseDown }: { corner: ResizeCorner; onMouseDo
 function ConnectionHandleDot({ side, visible, onMouseDown }: { side: "left" | "right"; visible: boolean; onMouseDown: (event: React.MouseEvent) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
-    // UI 换新（泳道 B，图2）：左右圆形 + 连接点，贴节点边外侧；拖线逻辑不变（onConnectStart）。
+    // 左右圆形 + 连接点贴节点边外侧；hover/selected/connecting/keyboard-focus 才显形（对标 React Flow 系 handle 显隐：默认隐藏或弱化、悬停/选中/连线中放大显形），拖线逻辑不变。
     return (
         <div
+            data-connection-handle={side}
+            data-visible={visible}
             className={`absolute top-1/2 z-30 flex size-12 -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity duration-150 ${
                 side === "left" ? "-left-6" : "-right-6"
             } ${visible ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"}`}

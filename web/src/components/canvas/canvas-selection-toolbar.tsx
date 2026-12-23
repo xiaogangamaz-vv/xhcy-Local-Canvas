@@ -7,6 +7,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { nodeBounds } from "@/lib/canvas/canvas-node-geometry";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, ViewportTransform } from "@/types/canvas";
+import { useViewportClamp } from "./use-viewport-clamp";
 
 const SELECTION_PAD = 14;
 
@@ -35,6 +36,7 @@ export function CanvasSelectionToolbar({
 }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const [barRef, clampOffset] = useViewportClamp<HTMLDivElement>([nodes.map((node) => node.id).join(","), viewport.x, viewport.y, viewport.k]);
     if (nodes.length < 2) return null;
 
     const bounds = nodeBounds(nodes);
@@ -98,8 +100,9 @@ export function CanvasSelectionToolbar({
             ) : null}
             {showActions ? (
                 <div
+                    ref={barRef}
                     className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border text-[15px]"
-                    style={{ left: left + width / 2, top: top - 8, background: theme.toolbar.surface, color: theme.toolbar.surfaceText, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow, "--xhcy-surface-hover": theme.toolbar.surfaceHover } as CSSProperties}
+                    style={{ left: left + width / 2, top: top - 8, marginLeft: clampOffset.x, marginTop: clampOffset.y, background: theme.toolbar.surface, color: theme.toolbar.surfaceText, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow, "--xhcy-surface-hover": theme.toolbar.surfaceHover } as CSSProperties}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                 >

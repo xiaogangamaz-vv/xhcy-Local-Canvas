@@ -8,6 +8,7 @@ import { nodeContextActionAvailability } from "@/lib/canvas/node-context-actions
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, ContextMenuState } from "@/types/canvas";
 import type { VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
+import { useViewportClamp } from "./use-viewport-clamp";
 
 export function CanvasNodeContextMenu({ menu, node, canCaptureVideoFrame, canCopyImage, canGroup, canUngroup, canStoryboardGroup, onStoryboardGroup, nodeLocked, nodeFinalized, customActions, onRunCustomAction, onClose, onCaptureVideoFrame, onDuplicate, onTidyWorkflow, onCopyImage, onGroup, onUngroup, onToggleLock, onToggleFinalized, onCreateSubject, onExpandAll, onCopyText, onDownloadNode, onCopyJson, onCopyTaskId, onRateNode, onDeleteOtherResults, onPanoramaView, onVideoEditChain, onDelete }: { menu: ContextMenuState; /** 右键命中的节点（电商子集按其类型/内容显隐）；未传则子集不渲染。 */ node?: CanvasNodeData | null; canCaptureVideoFrame: boolean; canCopyImage?: boolean; canGroup?: boolean; canUngroup?: boolean; canStoryboardGroup?: boolean; onStoryboardGroup?: () => void; nodeLocked?: boolean; nodeFinalized?: boolean; customActions?: Array<{ id: string; name: string }>; onRunCustomAction?: (id: string) => void; onClose: () => void; onCaptureVideoFrame: (position: VideoFramePosition) => void; onDuplicate: () => void; onTidyWorkflow?: () => void; onCopyImage?: () => void; onGroup?: () => void; onUngroup?: () => void; onToggleLock?: () => void; onToggleFinalized?: () => void; onCreateSubject?: (node: CanvasNodeData) => void; onExpandAll?: (node: CanvasNodeData) => void; onCopyText?: (node: CanvasNodeData) => void; onDownloadNode?: (node: CanvasNodeData) => void; onCopyJson?: (node: CanvasNodeData) => void; onCopyTaskId?: (node: CanvasNodeData) => void; onRateNode?: (node: CanvasNodeData, rating: number | undefined) => void; onDeleteOtherResults?: (node: CanvasNodeData) => void; onPanoramaView?: (node: CanvasNodeData) => void; onVideoEditChain?: (node: CanvasNodeData) => void; onDelete: () => void }) {
     const { t } = useTranslation();
@@ -35,11 +36,13 @@ export function CanvasNodeContextMenu({ menu, node, canCaptureVideoFrame, canCop
         window.addEventListener("pointerdown", close);
         return () => window.removeEventListener("pointerdown", close);
     }, [onClose]);
+    const [menuRef, clampOffset] = useViewportClamp<HTMLDivElement>([menu.x, menu.y]);
 
     return (
         <div
-            className="fixed z-[80] min-w-44 overflow-hidden rounded-xl border py-1 shadow-2xl"
-            style={{ left: menu.x, top: menu.y, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            ref={menuRef}
+            className="fixed z-[80] max-h-[calc(100vh-24px)] min-w-44 overflow-y-auto rounded-xl border py-1 shadow-2xl thin-scrollbar"
+            style={{ left: menu.x + clampOffset.x, top: menu.y + clampOffset.y, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onPointerDown={(event) => event.stopPropagation()}
         >
             {canCaptureVideoFrame ? (

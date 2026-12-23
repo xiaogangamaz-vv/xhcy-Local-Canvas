@@ -34,7 +34,7 @@ export default {
     },
     settingsPanels: {
         common: { auto: "自动", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" },
-        image: { title: "图像设置", quality: "质量", size: "尺寸", align16: "16 倍数对齐", align16Hint: "输入完成后自动向上补成 16 的倍数", resolution: "分辨率", aspectRatio: "宽高比", transparent: "透明背景", transparentHint: "开启后生成无背景的透明图像（仅部分模型可用）", count: "生成张数", images: "{{count}} 张", seed: "Seed", seedHint: "留空为随机，填整数锁定；平台渠道（ai.xhcyai.org）不支持 seed，不会下发", seedPlaceholder: "随机", negativePrompt: "负面提示词", negativePromptHint: "仅 OpenAI 兼容渠道会下发；平台与 Gemini 渠道不支持", negativePromptPlaceholder: "不希望出现的内容，如：模糊、水印" ,
+        image: { title: "图像设置", modelAndResolution: "模型与分辨率", moreParams: "更多参数", quality: "质量", size: "尺寸", align16: "16 倍数对齐", align16Hint: "输入完成后自动向上补成 16 的倍数", resolution: "分辨率", aspectRatio: "宽高比", transparent: "透明背景", transparentHint: "开启后生成无背景的透明图像（仅部分模型可用）", count: "生成张数", images: "{{count}} 张", seed: "Seed", seedHint: "留空为随机，填整数锁定；平台渠道（ai.xhcyai.org）不支持 seed，不会下发", seedPlaceholder: "随机", negativePrompt: "负面提示词", negativePromptHint: "仅 OpenAI 兼容渠道会下发；平台与 Gemini 渠道不支持", negativePromptPlaceholder: "不希望出现的内容，如：模糊、水印" ,
             extremeAspectBlockedHint: "当前模型不支持极端比例，已禁用；平台仅 nano-banana-2 / gemini-nano-banana-2.1 放行，Gemini 直连渠道亦可。",
             extremeAspectHint: "当前模型放行极端比例，尺寸按比例下发（分辨率档不适用）。",
             extremeAspectRatio: "极端比例",

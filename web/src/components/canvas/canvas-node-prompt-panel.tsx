@@ -573,14 +573,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                             config={config}
                             placement="topLeft"
                             capsuleLabel={imageCapsuleLabel}
-                            header={
-                                <div className="space-y-2.5">
-                                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
-                                        {t("canvas.promptPanel.modelAndResolution", { defaultValue: "模型与分辨率" })}
-                                    </div>
-                                    <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} fullWidth />
-                                </div>
-                            }
+                            header={<ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} fullWidth className="!h-11 !rounded-xl !px-3.5" />}
                             onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
                             onMissingConfig={() => openConfigDialog(true)}
                             onOpenChange={onImageSettingsOpenChange}
