@@ -167,7 +167,7 @@ export async function getImageBlob(storageKey: string) {
     return store.getItem<Blob>(storageKey);
 }
 
-// 缩略图按图片的 storageKey 另存一份 WebP，只放在本地 IndexedDB 里，不写进节点数据，也不参与导出和 WebDAV 同步。
+// 缩略图按图片的 storageKey 另存一份 WebP，只放在本地 IndexedDB 里，不写进节点数据，也不参与导出。
 export function previewUrlFor(storageKey?: string) {
     return storageKey ? previewUrls.get(storageKey) : undefined;
 }
@@ -236,7 +236,7 @@ function cacheImagePreview(storageKey: string, preview: Blob) {
     return url;
 }
 
-// 视频封面（首帧图）与图片预览同口径：只存本地 IndexedDB，不写进节点数据，也不参与导出和 WebDAV 同步；
+// 视频封面（首帧图）与图片预览同口径：只存本地 IndexedDB，不写进节点数据，也不参与导出；
 // 单独开 video_posters 库，避免图片预览的孤儿清理按 image: 前缀误删视频封面。
 const posterStore = localforage.createInstance({ name: "xhcy-canvas", storeName: "video_posters" });
 const posterUrls = new Map<string, string>();

@@ -306,48 +306,123 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
             }
 
             // useBuiltinPanel.writeBackToSelf reuses built-in generation while writing the result back to the plugin node.
-            // Image mode currently supports display-only nodes such as panoramas, with a useBuiltinPanel.promptPrefix.
+            // Image mode supports display-only nodes such as panoramas (useBuiltinPanel.promptPrefix)
+            // and character cards (re-edit panel): the character's current image rides as the first
+            // reference (identity), the prompt draft lives in composerContent and only lands in
+            // metadata.prompt on success, and status stays off loading/error so the card face
+            // (prompt/image/voice) is never skeleton-replaced; characterImageStatus carries it.
             const builtinPanel = sourceNode ? getNodeDefinition(sourceNode.type)?.useBuiltinPanel : undefined;
             if (sourceNode && builtinPanel?.writeBackToSelf && builtinPanel.mode === "image") {
                 const scene = prompt.trim();
                 if (!scene) return;
+                const isCharacter = sourceNode.type === CanvasNodeType.Character;
                 setRunningNodeId(nodeId);
                 const controller = startGenerationRequest(nodeId, nodeId, nodeId);
                 const fullPrompt = (builtinPanel.promptPrefix || "") + scene;
                 const context = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, fullPrompt));
+                const selfReference =
+                    isCharacter && sourceNode.metadata?.content
+                        ? [{ id: sourceNode.id, name: `${sourceNode.title || sourceNode.id}.png`, type: sourceNode.metadata.mimeType || "image/png", dataUrl: sourceNode.metadata.content, storageKey: sourceNode.metadata.storageKey }]
+                        : [];
+                const mergedReferences = [...new Map([...selfReference, ...context.referenceImages].map((image) => [image.id, image])).values()];
                 const declaredLimit = declaredReferenceLimit(generationConfig.model);
-                if (declaredLimit !== undefined && context.referenceImages.length > declaredLimit && options?.referenceLimit === undefined) {
-                    message.error(t("canvas.referenceLimit.dispatchBlocked", { model: generationConfig.model, count: context.referenceImages.length, limit: declaredLimit }));
+                if (declaredLimit !== undefined && mergedReferences.length > declaredLimit && options?.referenceLimit === undefined) {
+                    message.error(t("canvas.referenceLimit.dispatchBlocked", { model: generationConfig.model, count: mergedReferences.length, limit: declaredLimit }));
                     finishGenerationRequest(nodeId, controller);
                     setRunningNodeId(null);
                     return;
                 }
-                const refs = options?.referenceLimit !== undefined ? context.referenceImages.slice(0, Math.max(0, options.referenceLimit)) : context.referenceImages;
+                const refs = options?.referenceLimit !== undefined ? mergedReferences.slice(0, Math.max(0, options.referenceLimit)) : mergedReferences;
+                const count = getGenerationCount(generationConfig.count);
                 const builtinTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "image", nodeId, projectId, model: generationConfig.model, promptSummary: scene, status: "queued" });
-                setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined, taskId: builtinTask.id, taskClientOperationId: builtinTask.clientOperationId } } : node)));
+                setNodes((prev) =>
+                    prev.map((node) =>
+                        node.id === nodeId
+                            ? {
+                                  ...node,
+                                  metadata: {
+                                      ...node.metadata,
+                                      ...(isCharacter
+                                          ? { characterImageStatus: "generating" as const, characterImageError: undefined }
+                                          : { prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined }),
+                                      taskId: builtinTask.id,
+                                      taskClientOperationId: builtinTask.clientOperationId,
+                                  },
+                              }
+                            : node,
+                    ),
+                );
                 try {
                     await acquireGenerationSlot(builtinTask.id, controller.signal);
-                    const image = refs.length
-                        ? await requestEdit({ ...generationConfig, count: "1" }, context.prompt, refs, { signal: controller.signal, clientOperationId: builtinTask.clientOperationId }).then((items) => items[0])
-                        : await requestGeneration({ ...generationConfig, count: "1" }, context.prompt, { signal: controller.signal, clientOperationId: builtinTask.clientOperationId }).then((items) => items[0]);
-                    const uploaded = await uploadImage(image.dataUrl, { signal: controller.signal });
+                    const items = refs.length
+                        ? await requestEdit({ ...generationConfig, count: String(count) }, context.prompt, refs, { signal: controller.signal, clientOperationId: builtinTask.clientOperationId })
+                        : await requestGeneration({ ...generationConfig, count: String(count) }, context.prompt, { signal: controller.signal, clientOperationId: builtinTask.clientOperationId });
+                    if (!items.length) throw new Error(t("canvas.projectPage.generationFailed"));
+                    // 串行落存储（localforage 并行建表互锁，见 hydrateCanvasImages 注释）。
+                    const uploadedItems: Awaited<ReturnType<typeof uploadImage>>[] = [];
+                    for (const item of items) uploadedItems.push(await uploadImage(item.dataUrl, { signal: controller.signal }));
+                    const batch = uploadedItems.map((uploaded) => ({
+                        id: nanoid(),
+                        status: NODE_STATUS_SUCCESS,
+                        content: uploaded.url,
+                        storageKey: uploaded.storageKey,
+                        naturalWidth: uploaded.width,
+                        naturalHeight: uploaded.height,
+                        bytes: uploaded.bytes,
+                        mimeType: uploaded.mimeType,
+                    }));
                     setNodes((prev) =>
-                        prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...imageMetadata(uploaded), prompt: scene, model: generationConfig.model, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)),
+                        prev.map((node) =>
+                            node.id === nodeId
+                                ? {
+                                      ...node,
+                                      metadata: {
+                                          ...node.metadata,
+                                          ...imageMetadata(uploadedItems[0]),
+                                          prompt: scene,
+                                          ...(isCharacter ? { composerContent: scene, characterImageStatus: undefined, characterImageError: undefined } : {}),
+                                          images: batch.length > 1 ? batch : undefined,
+                                          primaryImageId: batch.length > 1 ? batch[0].id : undefined,
+                                          model: generationConfig.model,
+                                          status: NODE_STATUS_SUCCESS,
+                                          errorDetails: undefined,
+                                      },
+                                  }
+                                : node,
+                        ),
                     );
                     useGenerationTaskStore.getState().finishTask(builtinTask.id, { status: "succeeded" });
                     setDialogNodeId(null);
                 } catch (error) {
                     if (isGenerationCanceled(error)) {
                         useGenerationTaskStore.getState().finishTask(builtinTask.id, { status: "cancelled" });
+                        if (isCharacter) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, characterImageStatus: undefined } } : node)));
                     } else {
                         const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
                         useGenerationTaskStore.getState().finishTask(builtinTask.id, { status: "failed", error: errorDetails });
                         message.error(errorDetails);
-                        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
+                        setNodes((prev) =>
+                            prev.map((node) =>
+                                node.id === nodeId
+                                    ? {
+                                          ...node,
+                                          metadata: {
+                                              ...node.metadata,
+                                              ...(isCharacter
+                                                  ? { characterImageStatus: "error" as const, characterImageError: errorDetails }
+                                                  : { status: NODE_STATUS_ERROR, errorDetails }),
+                                          },
+                                      }
+                                    : node,
+                            ),
+                        );
                     }
                 } finally {
                     releaseGenerationSlot(builtinTask.id);
                     finishGenerationRequest(nodeId, controller);
+                    // finishGenerationRequest 只清请求登记不清 runningNodeId：不清则重开面板
+                    // 仍是红色「停止」假运行态（全景/角色回写分支此前漏清）。
+                    setRunningNodeId((current) => (current === nodeId ? null : current));
                 }
                 return;
             }

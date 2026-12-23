@@ -9,22 +9,27 @@ import { requestAudioGeneration } from "@/services/api/audio";
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { getImageBlob, uploadImage } from "@/services/image-storage";
 import { useConfigStore } from "@/stores/use-config-store";
+import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import type { CanvasNodeData, CharacterVoice } from "@/types/canvas";
 import type { CanvasNodeContentProps } from "@/types/canvas-plugin";
 
 import { CanvasAudioUnlockDialog, type AudioUnlockTab } from "../canvas-audio-unlock-dialog";
 
 /**
- * 角色卡（角色卡形态批）：顶部 @+角色名+「重新编辑」，提示词区（只读/编辑两态，
- * 编辑后可重新生成角色图），图片预览区（点击放大/下载/更换），音色区（上传/
- * 拖入/从画布音频节点选取/生成音频，未设置时「设置角色音色」占位条）。
+ * 角色卡：顶部 @+角色名+「重新编辑」，提示词区（只读展示原提示词），图片预览区
+ * （点击放大/下载/更换，多图批次可切换主图），音色区（上传/拖入/从画布音频节点
+ * 选取/生成音频，未设置时「设置角色音色」占位条）。点「重新编辑」打开与图片节点
+ * 同构的下方宽生图面板（工具行/提示词草稿/模型胶囊参数弹层/数量/生成，见
+ * builtin-nodes 的 useBuiltinPanel 与 canvas-node-prompt-panel）：草稿存
+ * composerContent，取消/关闭不丢原提示词与角色图；计费确认在面板提交时弹出
+ * （既有规则不变），生成成功才回写 prompt 与图片预览。
  *
  * 数据兼容（只增不删）：角色名仍是 node.title，角色图仍是 metadata.content/storageKey
  * （作为图片参考参与生成），提示词仍是 metadata.prompt；新增 characterVoice /
  * characterImageStatus / characterImageError 三个可选字段，老节点打开不丢数据。
  * 生成态不写 metadata.status（骨架会整面替换内容），只写 characterImageStatus，
- * 失败原文落 characterImageError 在卡内显形。重新生成走宿主 ai.generateImage
- * （现有生图链路，有现图时作参考图编辑），提交前内联计费确认；音色克隆/设计走
+ * 失败原文落 characterImageError 在卡内显形。重新生成走宿主宽面板的
+ * writeBackToSelf 派发（有现图作首参考图保身份）；音色克隆/设计走
  * 现有 CanvasAudioUnlockDialog（自带计费勾选），结果经 onVoiceCreated 回写本卡。
  *
  * 文案暂用本地双语表：i18n locale 文件正被另一批改动占用，集成时把 COPY 迁入
@@ -35,19 +40,14 @@ const COPY = {
     cancel: ["取消", "Cancel"],
     done: ["完成", "Done"],
     namePlaceholder: ["角色名", "Character name"],
-    promptPlaceholder: ["描述这个角色的外貌、服装与气质，点「重新编辑」改写后可重新生成角色图…", "Describe this character's look, outfit and aura. Re-edit to rewrite and regenerate…"],
-    regenerate: ["重新生成图片", "Regenerate image"],
-    generateImage: ["生成图片", "Generate image"],
-    regenConfirm: ["将调用当前生图模型重新生成角色图，可能产生费用。确认生成？", "This calls the current image model and may incur charges. Generate?"],
-    regenConfirmYes: ["确认生成", "Generate"],
+    promptPlaceholder: ["描述这个角色的外貌、服装与气质，点「重新编辑」在下方生图面板改写后重新生成角色图…", "Describe this character's look, outfit and aura. Re-edit opens the image panel below to rewrite and regenerate…"],
     generating: ["生成中…", "Generating…"],
-    cancelWait: ["取消等待（上游可能已计费）", "Cancel wait (upstream may still bill)"],
+    openPanelToStop: ["打开生图面板（可停止，上游可能已计费）", "Open image panel (stop there; upstream may still bill)"],
     staleGenerating: ["生成状态残留：上次生成可能已中断（刷新/关闭页面），没有在跑的任务。", "Stale generating state: the last run may have been interrupted; nothing is running."],
     clearState: ["清除状态", "Clear state"],
     dismiss: ["关闭", "Dismiss"],
-    hostNotWired: ["宿主生图未接线，无法重新生成", "Host image generation is not wired up"],
-    emptyPrompt: ["提示词为空，先写角色描述再生成", "Prompt is empty; write a character description first"],
-    noImageReturned: ["生图未返回图片", "Image generation returned no image"],
+    hostNotWired: ["宿主生图面板未接线，无法打开重新编辑", "Host image panel is not wired up"],
+    batchImage: ["切换角色图", "Switch character image"],
     uploadImage: ["上传角色图", "Upload character image"],
     replaceImage: ["更换", "Replace"],
     download: ["下载", "Download"],
@@ -121,11 +121,11 @@ export function CharacterNodeContent({ node, theme, pluginContext, onMetadataCha
     const imageError = node.metadata?.characterImageError;
 
     const [editing, setEditing] = useState(false);
-    const [draftPrompt, setDraftPrompt] = useState(prompt);
     const [draftName, setDraftName] = useState(node.title);
-    const [confirmRegen, setConfirmRegen] = useState(false);
-    const [localGenerating, setLocalGenerating] = useState(false);
-    const abortRef = useRef<AbortController | null>(null);
+    // 生成中是否真在跑：以任务记录为准（刷新后残留的 characterImageStatus 无在跑任务，
+    // 按残留态明示可清除，不冒充生成中）。
+    const taskId = node.metadata?.taskId;
+    const liveGenerating = useGenerationTaskStore((state) => state.tasks.some((task) => task.id === taskId && (task.status === "running" || task.status === "queued")));
     const [viewerOpen, setViewerOpen] = useState(false);
     const [downloadError, setDownloadError] = useState("");
 
@@ -173,54 +173,43 @@ export function CharacterNodeContent({ node, theme, pluginContext, onMetadataCha
     const stop = (event: React.MouseEvent) => event.stopPropagation();
 
     /* ------------------------------------------------------------ 编辑/生成 */
+    // 「重新编辑」：卡内只改角色名（取消/完成），生图提示词在下方宽面板改草稿；
+    // 取消同时关面板，原提示词/角色图不动，草稿留在 composerContent 重开续编。
     const startEditing = () => {
-        setDraftPrompt(prompt);
-        setDraftName(node.title);
-        setConfirmRegen(false);
-        setEditing(true);
-    };
-    const finishEditing = () => {
-        patch({ prompt: draftPrompt });
-        const name = draftName.trim();
-        if (name && name !== node.title) pluginContext?.updateNode({ title: name });
-        setConfirmRegen(false);
-        setEditing(false);
-    };
-
-    const regenerate = async () => {
-        const text = draftPrompt.trim();
-        if (!text) {
-            patch({ characterImageStatus: "error", characterImageError: L("emptyPrompt") });
-            return;
-        }
         if (!pluginContext) {
             patch({ characterImageStatus: "error", characterImageError: L("hostNotWired") });
             return;
         }
-        patch({ prompt: draftPrompt, characterImageStatus: "generating", characterImageError: undefined });
+        setDraftName(node.title);
+        setEditing(true);
+        pluginContext.openPanel();
+    };
+    const cancelEditing = () => {
+        setEditing(false);
+        pluginContext?.closePanel();
+    };
+    const finishEditing = () => {
         const name = draftName.trim();
-        if (name && name !== node.title) pluginContext.updateNode({ title: name });
-        setConfirmRegen(false);
-        setLocalGenerating(true);
-        const controller = new AbortController();
-        abortRef.current = controller;
-        try {
-            const result = await pluginContext.ai.generateImage(text, {
-                count: 1,
-                references: image && !imageFailed ? [image] : undefined,
-                signal: controller.signal,
-            });
-            const first = result.images?.[0];
-            if (!first) throw new Error(L("noImageReturned"));
-            const uploaded = await uploadImage(first);
-            patch({ ...imageMetadata(uploaded), characterImageStatus: undefined, characterImageError: undefined });
-            setEditing(false);
-        } catch (error) {
-            patch({ characterImageStatus: "error", characterImageError: error instanceof Error ? error.message : String(error) });
-        } finally {
-            setLocalGenerating(false);
-            abortRef.current = null;
-        }
+        if (name && name !== node.title) pluginContext?.updateNode({ title: name });
+        setEditing(false);
+    };
+
+    // 多图批次（面板数量 >1）：点选切换主图，预览/参考图/下载都以主图为准。
+    const batchImages = (node.metadata?.images || []).filter((item) => item.content);
+    const pickBatchImage = (imageId: string) => {
+        const item = batchImages.find((entry) => entry.id === imageId);
+        if (!item) return;
+        patch({
+            content: item.content,
+            storageKey: item.storageKey,
+            naturalWidth: item.naturalWidth,
+            naturalHeight: item.naturalHeight,
+            bytes: item.bytes,
+            mimeType: item.mimeType,
+            primaryImageId: item.id,
+            characterImageStatus: undefined,
+            characterImageError: undefined,
+        });
     };
 
     const handleImageError = () => {
@@ -240,7 +229,7 @@ export function CharacterNodeContent({ node, theme, pluginContext, onMetadataCha
         if (!file) return;
         try {
             const uploaded = await uploadImage(file);
-            patch({ ...imageMetadata(uploaded), characterImageStatus: undefined, characterImageError: undefined });
+            patch({ ...imageMetadata(uploaded), images: undefined, primaryImageId: undefined, characterImageStatus: undefined, characterImageError: undefined });
         } catch (error) {
             patch({ characterImageStatus: "error", characterImageError: error instanceof Error ? error.message : String(error) });
         }
@@ -371,7 +360,7 @@ export function CharacterNodeContent({ node, theme, pluginContext, onMetadataCha
                 )}
                 {editing ? (
                     <>
-                        <button type="button" className={pillButton} style={pillStyle} onMouseDown={stop} onClick={() => setEditing(false)}>
+                        <button type="button" className={pillButton} style={pillStyle} onMouseDown={stop} onClick={cancelEditing}>
                             <X className="size-3.5" />
                             {L("cancel")}
                         </button>
@@ -388,67 +377,21 @@ export function CharacterNodeContent({ node, theme, pluginContext, onMetadataCha
                 )}
             </div>
 
-            {/* 提示词区：只读 / 编辑两态 */}
+            {/* 提示词区：只读展示原提示词；改写在下方宽生图面板（草稿不覆盖原件） */}
             <div className="flex min-h-[72px] flex-1 flex-col rounded-2xl" style={inset}>
-                {editing ? (
-                    <>
-                        <textarea
-                            value={draftPrompt}
-                            onChange={(event) => setDraftPrompt(event.target.value)}
-                            onMouseDown={stop}
-                            onKeyDown={(event) => {
-                                if (event.key === "Escape") setEditing(false);
-                            }}
-                            placeholder={L("promptPlaceholder")}
-                            autoFocus
-                            className="thin-scrollbar min-h-0 w-full flex-1 resize-none bg-transparent px-3.5 py-3 text-[13px] leading-6 outline-none"
-                            style={{ color: theme.node.text }}
-                        />
-                        <div className="flex shrink-0 flex-wrap items-center gap-2 px-3.5 pb-3">
-                            {confirmRegen ? (
-                                <>
-                                    <span className="w-full text-xs leading-5" style={{ color: theme.node.muted }}>
-                                        {L("regenConfirm")}
-                                        {pluginContext ? `（${pluginContext.ai.defaultModel("image").split("::").pop()}）` : ""}
-                                    </span>
-                                    <button
-                                        type="button"
-                                        className={pillButton}
-                                        style={{ ...pillStyle, background: theme.node.activeStroke, color: theme.node.panel, borderColor: theme.node.activeStroke }}
-                                        onMouseDown={stop}
-                                        disabled={generating}
-                                        onClick={() => void regenerate()}
-                                    >
-                                        <Sparkles className="size-3.5" />
-                                        {L("regenConfirmYes")}
-                                    </button>
-                                    <button type="button" className={pillButton} style={pillStyle} onMouseDown={stop} onClick={() => setConfirmRegen(false)}>
-                                        {L("cancel")}
-                                    </button>
-                                </>
-                            ) : (
-                                <button type="button" className={pillButton} style={pillStyle} onMouseDown={stop} disabled={generating} onClick={() => setConfirmRegen(true)}>
-                                    <Sparkles className="size-3.5" />
-                                    {image ? L("regenerate") : L("generateImage")}
-                                </button>
-                            )}
-                        </div>
-                    </>
-                ) : (
-                    <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words px-3.5 py-3 text-[13px] leading-6" style={{ color: prompt ? theme.node.text : theme.node.placeholder }}>
-                        {prompt || L("promptPlaceholder")}
-                    </div>
-                )}
+                <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words px-3.5 py-3 text-[13px] leading-6" style={{ color: prompt ? theme.node.text : theme.node.placeholder }}>
+                    {prompt || L("promptPlaceholder")}
+                </div>
             </div>
 
             {/* 生成中 / 失败显形（原文） */}
             {generating ? (
                 <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-xs" style={{ background: theme.node.fill, color: theme.node.muted }} role="status">
                     <Loader2 className="size-3.5 animate-spin" />
-                    <span>{localGenerating ? L("generating") : L("staleGenerating")}</span>
-                    {localGenerating ? (
-                        <button type="button" className="underline" onMouseDown={stop} onClick={() => abortRef.current?.abort()}>
-                            {L("cancelWait")}
+                    <span>{liveGenerating ? L("generating") : L("staleGenerating")}</span>
+                    {liveGenerating ? (
+                        <button type="button" className="underline" onMouseDown={stop} onClick={() => pluginContext?.openPanel()}>
+                            {L("openPanelToStop")}
                         </button>
                     ) : (
                         <button type="button" className="underline" onMouseDown={stop} onClick={() => patch({ characterImageStatus: undefined })}>
@@ -516,6 +459,23 @@ export function CharacterNodeContent({ node, theme, pluginContext, onMetadataCha
                         {generating ? (
                             <div className="pointer-events-none absolute inset-0 grid place-items-center">
                                 <Loader2 className="size-7 animate-spin text-white drop-shadow" />
+                            </div>
+                        ) : null}
+                        {batchImages.length > 1 ? (
+                            <div className="absolute bottom-2 left-1/2 flex -translate-x-1/2 gap-1.5 rounded-full px-2 py-1.5" style={{ background: "rgba(0,0,0,0.55)" }}>
+                                {batchImages.map((item, index) => (
+                                    <button
+                                        key={item.id}
+                                        type="button"
+                                        title={`${L("batchImage")} ${index + 1}`}
+                                        aria-label={`${L("batchImage")} ${index + 1}`}
+                                        aria-pressed={node.metadata?.primaryImageId === item.id}
+                                        className="size-2 rounded-full transition hover:opacity-85"
+                                        style={{ background: node.metadata?.primaryImageId === item.id ? "#fff" : "rgba(255,255,255,0.4)" }}
+                                        onMouseDown={stop}
+                                        onClick={() => pickBatchImage(item.id)}
+                                    />
+                                ))}
                             </div>
                         ) : null}
                     </>

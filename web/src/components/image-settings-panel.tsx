@@ -503,7 +503,7 @@ function CountInput({ value, max, theme, onChange }: { value: number; max: numbe
     );
 }
 
-function AspectIcon({ width, height, color, small = false }: { width: number; height: number; color: string; small?: boolean }) {
+export function AspectIcon({ width, height, color, small = false }: { width: number; height: number; color: string; small?: boolean }) {
     if (!width || !height) return null;
     const ratio = width / height;
     const base = small ? 18 : 24;
@@ -517,10 +517,10 @@ function AspectIcon({ width, height, color, small = false }: { width: number; he
 }
 
 /** 参考图同款下拉：整行填充底、圆角、右箭头。 */
-function RefSelect({ theme, value, options, onChange }: { theme: CanvasTheme; value: string; options: { value: string; label: string }[]; onChange: (value: string) => void }) {
+export function RefSelect({ theme, value, options, onChange, disabled = false }: { theme: CanvasTheme; value: string; options: { value: string; label: string }[]; onChange: (value: string) => void; disabled?: boolean }) {
     return (
         <label className="relative flex h-11 min-w-0 items-center rounded-xl border" style={{ background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text }}>
-            <select value={value} className="h-full w-full min-w-0 cursor-pointer appearance-none bg-transparent px-3.5 pr-9 text-sm font-medium outline-none" style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onChange={(event) => onChange(event.target.value)}>
+            <select value={value} disabled={disabled} className="h-full w-full min-w-0 cursor-pointer appearance-none bg-transparent px-3.5 pr-9 text-sm font-medium outline-none" style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onChange={(event) => onChange(event.target.value)}>
                 {options.map((option) => (
                     <option key={option.value} value={option.value}>{option.label}</option>
                 ))}
@@ -530,7 +530,7 @@ function RefSelect({ theme, value, options, onChange }: { theme: CanvasTheme; va
     );
 }
 
-function SettingTitle({ children, color }: { children: string; color: string }) {
+export function SettingTitle({ children, color }: { children: string; color: string }) {
     return (
         <div className="text-[13px] font-semibold" style={{ color }}>
             {children}

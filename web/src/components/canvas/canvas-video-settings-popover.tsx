@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Clapperboard, Settings2 } from "lucide-react";
 import { Button } from "antd";
@@ -20,10 +20,14 @@ type CanvasVideoSettingsPopoverProps = {
      */
     onInsertPrompt?: (fragment: string, mode: VideoPresetInsertMode) => boolean;
     buttonClassName?: string;
+    /** 参考图形态：胶囊入口文案「模型 · 比例 · 分辨率 · 时长」，传入时按钮改胶囊形态。 */
+    capsuleLabel?: string;
+    /** 弹层第一行左列模型选择器（宿主注入），与模式下拉并排。 */
+    header?: ReactNode;
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
 };
 
-export function CanvasVideoSettingsPopover({ config, onConfigChange, onInsertPrompt, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
+export function CanvasVideoSettingsPopover({ config, onConfigChange, onInsertPrompt, buttonClassName, capsuleLabel, header, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
     const [presetOpen, setPresetOpen] = useState(false);
     const videoCount = clampVideoCount(config.count);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -53,17 +57,32 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, onInsertPro
         };
     }, [open]);
 
-    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} onOpenPresets={() => setPresetOpen(true)} /> : null;
+    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} header={header} onOpenPresets={() => setPresetOpen(true)} /> : null;
 
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
-                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
-                    <span className="truncate">
-                        {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)} · {videoSecondsLabel(config.videoSeconds)} · {videoModeLabel(config.videoMode)}
-                        {videoCount > 1 ? ` · ×${videoCount}` : ""}
-                    </span>
-                </Button>
+                {capsuleLabel ? (
+                    <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-expanded={open}
+                        className="flex h-10 min-w-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium transition hover:opacity-85"
+                        style={{ background: theme.toolbar.activeBg, color: theme.node.text }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={() => setOpen((current) => !current)}
+                    >
+                        <Settings2 className="size-3.5 shrink-0 opacity-70" />
+                        <span className="truncate">{capsuleLabel}</span>
+                    </button>
+                ) : (
+                    <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
+                        <span className="truncate">
+                            {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)} · {videoSecondsLabel(config.videoSeconds)} · {videoModeLabel(config.videoMode)}
+                            {videoCount > 1 ? ` · ×${videoCount}` : ""}
+                        </span>
+                    </Button>
+                )}
             </span>
             {panel}
             <CanvasVideoPresetDialog open={presetOpen} onClose={() => setPresetOpen(false)} onInsertPrompt={onInsertPrompt} />
@@ -78,6 +97,7 @@ function VideoSettingsPortal({
     theme,
     config,
     onConfigChange,
+    header,
     onOpenPresets,
 }: {
     buttonRect: DOMRect;
@@ -86,12 +106,13 @@ function VideoSettingsPortal({
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
+    header?: ReactNode;
     onOpenPresets: () => void;
 }) {
     const { t } = useTranslation();
     const videoCount = clampVideoCount(config.count);
     const plan = planParallelVideoGeneration(videoCount, config.seed);
-    const width = Math.min(560, window.innerWidth - 24);
+    const width = Math.min(header ? 640 : 560, window.innerWidth - 24);
     const gap = 8;
     const margin = 12;
     const alignRight = placement?.endsWith("Right");
@@ -121,8 +142,7 @@ function VideoSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-5" showTitle={false} />
-            <div className="mt-4 space-y-4">
+            <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-5" showTitle={false} layout="reference" modelPicker={header} moreExtra={<div className="space-y-4">
                 <div className="space-y-2.5">
                     <div className="text-[13px] font-semibold" style={{ color: theme.node.muted }}>
                         {t("canvas.videoParams.count")}
@@ -170,7 +190,7 @@ function VideoSettingsPortal({
                     <Clapperboard className="size-3.5" />
                     {t("canvas.videoPresets.open")}
                 </button>
-            </div>
+            </div>} />
         </div>,
         document.body,
     );

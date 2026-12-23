@@ -797,6 +797,9 @@ function NodeContent(props: NodeContentRendererProps) {
     if ((props.node.type === CanvasNodeType.Config || props.node.type === CanvasNodeType.Sequence) && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.isBatchRoot && (props.node.type === CanvasNodeType.Image || props.node.type === CanvasNodeType.Video || props.node.type === CanvasNodeType.Audio) && InternalContent) return <InternalContent {...props} />;
     if (props.node.type === CanvasNodeType.Text && props.node.metadata?.texts?.length && (props.node.metadata.status !== "error" || props.node.metadata.texts.some((text) => text.content)) && InternalContent) return <InternalContent {...props} />;
+    // 角色卡自带生成中/失败显形（characterImageStatus/Error）：整面 loading/error 会吞掉
+    // 提示词/图/音色与重试入口，恒渲染卡面（存量 status 残留也不整面替换）。
+    if (props.node.type === CanvasNodeType.Character && InternalContent) return <InternalContent {...props} />;
     if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} uploading={props.node.metadata?.uploading === true} />;
     if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
 

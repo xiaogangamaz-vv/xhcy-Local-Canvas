@@ -188,7 +188,7 @@ function connectionSourceKind(node: CanvasNodeData): ConnectionResourceKind | nu
 // - Video（生视频模式）：completeVideoNodeTask 同时收图片/视频/音频参考，文本进提示词，四类全消费；
 // - Audio（生音频模式）：requestAudioGeneration 只收提示词，图片/视频/音频参考一概不下发；
 // - Text（文本模式）：buildNodeResponseMessages 只把图片内联进消息，视频/音频不进消息；
-// - Character：全仓没有任何消费方读取角色节点的连线输入（它只作为 image 源被消费），故不接受任何资源 kind；
+// - Character（生图面板批）：「重新编辑」宽面板与图片节点同构派发，连线图片作参考图、文本进提示词，口径同 Image；
 // - Config：生成模式由配置决定、四类都可能消费，全收（null）；插件类型消费口径未知，同样不拦（undefined）。
 const TARGET_ACCEPTED_KINDS: Partial<Record<CanvasNodeType, ReadonlySet<ConnectionResourceKind> | null>> = {
     [CanvasNodeType.Config]: null,
@@ -196,7 +196,7 @@ const TARGET_ACCEPTED_KINDS: Partial<Record<CanvasNodeType, ReadonlySet<Connecti
     [CanvasNodeType.Video]: new Set<ConnectionResourceKind>(["image", "video", "audio", "text"]),
     [CanvasNodeType.Audio]: new Set<ConnectionResourceKind>(["text"]),
     [CanvasNodeType.Text]: new Set<ConnectionResourceKind>(["text", "image"]),
-    [CanvasNodeType.Character]: new Set<ConnectionResourceKind>(),
+    [CanvasNodeType.Character]: new Set<ConnectionResourceKind>(["image", "text"]),
     // 风格节点只输出、不接受任何连线输入（validateConnection 另有明示拒绝，这里登记空集保持口径完整）。
     [CanvasNodeType.Style]: new Set<ConnectionResourceKind>(),
     // 智能剪辑节点接受素材连入（图片/视频/音频/文本按素材同步口径登记），但不作生成输入：
@@ -204,8 +204,8 @@ const TARGET_ACCEPTED_KINDS: Partial<Record<CanvasNodeType, ReadonlySet<Connecti
     [CanvasNodeType.Sequence]: new Set<ConnectionResourceKind>(["image", "video", "audio", "text"]),
 };
 
-/** 风格节点可连的目标：任意生成节点（配置/图片/视频/音频/文本）；角色/分组/风格本身不消费风格。插件类型消费口径未知，不拦。 */
-const STYLE_TARGET_TYPES: ReadonlySet<string> = new Set([CanvasNodeType.Config, CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Audio, CanvasNodeType.Text]);
+/** 风格节点可连的目标：任意生成节点（配置/图片/视频/音频/文本/角色生图面板）；分组/风格本身不消费风格。插件类型消费口径未知，不拦。 */
+const STYLE_TARGET_TYPES: ReadonlySet<string> = new Set([CanvasNodeType.Config, CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Audio, CanvasNodeType.Text, CanvasNodeType.Character]);
 
 const CONNECTION_KIND_LABEL: Record<ConnectionResourceKind, string> = { image: "图片", video: "视频", audio: "音频", text: "文本" };
 const CONNECTION_TARGET_LABEL: Partial<Record<CanvasNodeType, string>> = {

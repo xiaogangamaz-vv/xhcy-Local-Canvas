@@ -37,5 +37,5 @@
 
 ## Notes
 
-- Canvas projects and My Assets are primarily stored in the browser. WebDAV can be configured for cross-device synchronization.
+- Canvas projects and My Assets are primarily stored in the browser. Use project zip export/import to move them between devices.
 - The AI API key is stored in the browser, which sends requests directly to OpenAI-compatible endpoints.

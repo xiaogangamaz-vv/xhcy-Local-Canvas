@@ -3,7 +3,7 @@ import localforage from "localforage";
 import { collectVideoNodeIds, sanitizeVideoPlaybackEntry, type VideoPlaybackEntry } from "@/lib/canvas/video-playback";
 
 // 每视频的音量/静音/播放位置：与视频封面同口径，只存本地 IndexedDB，不写进节点数据，
-// 也不参与导出和 WebDAV 同步（位置高频写入节点 metadata 会污染撤销历史并触发项目落盘）。
+// 也不参与导出（位置高频写入节点 metadata 会污染撤销历史并触发项目落盘）。
 // 键为画布节点 id；条目内的 fingerprint 区分同一节点换源前后的视频。
 const store = localforage.createInstance({ name: "xhcy-canvas", storeName: "video_playback" });
 const cache = new Map<string, VideoPlaybackEntry | null>();

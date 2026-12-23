@@ -154,5 +154,8 @@ describe("存储版本化/备份/损坏拒绝", () => {
         expect(validatePersistedConfigState({ config: 42 })).not.toBeNull();
         expect(validatePersistedConfigState({ config: { channels: [{ models: [{ capability: "image" }] }] } })).not.toBeNull();
         expect(validatePersistedConfigState({ config: { channels: [{ models: [{ name: "x", capability: "hologram" }] }] } })).not.toBeNull();
+        // WebDAV 已下线：旧持久化里的 webdav 字段忽略不判损坏（形状再怪也不拦配置载入）。
+        expect(validatePersistedConfigState({ config: {}, webdav: { url: "https://nas.example.com/webdav" } })).toBeNull();
+        expect(validatePersistedConfigState({ config: {}, webdav: "junk" })).toBeNull();
     });
 });

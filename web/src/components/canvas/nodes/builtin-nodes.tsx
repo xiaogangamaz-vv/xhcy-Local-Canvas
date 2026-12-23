@@ -39,7 +39,9 @@ const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
     // only the registry fallback when no host renderer is supplied (unchanged from the old table).
     { type: CanvasNodeType.Config, title: i18n.t("canvas.configNode.title"), icon: <Settings2 className={iconClass} />, minimapColor: "#60a5fa", hasSourceHandle: false, InternalContent: EmptyImageContent },
     { type: CanvasNodeType.Group, title: i18n.t("canvas.node.group"), icon: <Group className={iconClass} />, minimapColor: "#94a3b8", InternalContent: GroupNodeContent },
-    { type: CanvasNodeType.Character, title: i18n.t("canvas.nodeTypes.character"), icon: <User className={iconClass} />, minimapColor: "#eab308", hidePanel: true, resource: builtinResource, InternalContent: CharacterNodeContent },
+    // 角色卡：点击/创建不自动开面板（hidePanel），点卡内「重新编辑」才经 openPanel 打开
+    // 与图片节点同构的下方宽生图面板（useBuiltinPanel image + writeBackToSelf 回写角色图）。
+    { type: CanvasNodeType.Character, title: i18n.t("canvas.nodeTypes.character"), icon: <User className={iconClass} />, minimapColor: "#eab308", hidePanel: true, useBuiltinPanel: { mode: "image" as const, writeBackToSelf: true }, resource: builtinResource, InternalContent: CharacterNodeContent },
     { type: CanvasNodeType.Director3d, title: i18n.t("canvas.nodeTypes.director3d"), icon: <Clapperboard className={iconClass} />, minimapColor: "#f43f5e", InternalContent: Director3dNodeContent },
     // 风格节点：只输出风格（勾选/配色/调色定稿拼后缀），不产出资源、不开提示词面板；连线准入见 canvas-node-geometry。
     { type: CanvasNodeType.Style, title: i18n.t("canvas.nodeTypes.style"), icon: <Palette className={iconClass} />, minimapColor: "#d946ef", hidePanel: true, InternalContent: StyleNodeContent },

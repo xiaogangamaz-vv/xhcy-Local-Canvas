@@ -102,14 +102,7 @@ export type AiConfig = {
     autoFocusOnSelect: boolean;
 };
 
-export type WebdavSyncConfig = {
-    url: string;
-    username: string;
-    password: string;
-    directory: string;
-    lastSyncedAt: string;
-};
-export type ConfigTabKey = "channels" | "local-proxy" | "preferences" | "prompt-sources" | "webdav" | "local-storage";
+export type ConfigTabKey = "channels" | "local-proxy" | "preferences" | "prompt-sources" | "local-storage";
 
 export type ChannelCredentialsImportResult = {
     status: "created" | "updated" | "missing-base-url" | "invalid-base-url";
@@ -177,23 +170,13 @@ export const defaultConfig: AiConfig = {
     autoFocusOnSelect: false,
 };
 
-export const defaultWebdavSyncConfig: WebdavSyncConfig = {
-    url: "",
-    username: "",
-    password: "",
-    directory: "canvas-sync",
-    lastSyncedAt: "",
-};
-
 type ConfigStore = {
     config: AiConfig;
-    webdav: WebdavSyncConfig;
     isConfigOpen: boolean;
     configTab: ConfigTabKey;
     shouldPromptContinue: boolean;
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
     importChannelCredentials: (input: { baseUrl?: string | null; apiKey?: string | null }) => ChannelCredentialsImportResult;
-    updateWebdavConfig: <K extends keyof WebdavSyncConfig>(key: K, value: WebdavSyncConfig[K]) => void;
     isAiConfigReady: (config: AiConfig, model: string) => boolean;
     openConfigDialog: (shouldPromptContinue?: boolean, tab?: ConfigTabKey) => void;
     setConfigDialogOpen: (isOpen: boolean) => void;
@@ -372,9 +355,9 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => type
 export function validatePersistedConfigState(persisted: unknown): string | null {
     if (persisted === null || persisted === undefined) return null;
     if (!isPlainObject(persisted)) return "持久化状态不是对象";
-    const { config, webdav } = persisted as { config?: unknown; webdav?: unknown };
+    // 旧版本持久化里的 webdav 字段（WebDAV 功能已下线）直接忽略，不判损坏、不载入。
+    const { config } = persisted as { config?: unknown };
     if (config !== undefined && !isPlainObject(config)) return "config 不是对象";
-    if (webdav !== undefined && !isPlainObject(webdav)) return "webdav 不是对象";
     const channels = isPlainObject(config) ? config.channels : undefined;
     if (channels !== undefined) {
         if (!Array.isArray(channels)) return "config.channels 不是数组";
@@ -418,7 +401,6 @@ export const useConfigStore = create<ConfigStore>()(
     persist(
         (set, get) => ({
             config: defaultConfig,
-            webdav: defaultWebdavSyncConfig,
             isConfigOpen: false,
             configTab: "channels",
             shouldPromptContinue: false,
@@ -435,13 +417,6 @@ export const useConfigStore = create<ConfigStore>()(
                 if (result.config !== currentConfig) set({ config: result.config });
                 return { status: result.status, channelName: result.channelName };
             },
-            updateWebdavConfig: (key, value) =>
-                set((state) => ({
-                    webdav: {
-                        ...state.webdav,
-                        [key]: value,
-                    },
-                })),
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
             openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => set({ isConfigOpen: true, shouldPromptContinue, configTab }),
             setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen }),
@@ -451,7 +426,7 @@ export const useConfigStore = create<ConfigStore>()(
             name: CONFIG_STORE_KEY,
             version: CONFIG_STORE_VERSION,
             migrate: (persisted, version) => migratePersistedConfigState(persisted, version) as ConfigStore,
-            partialize: (state) => ({ config: state.config, webdav: state.webdav }),
+            partialize: (state) => ({ config: state.config }),
             merge: (persisted, current) => {
                 // 无版本号的旧数据不经 migrate：损坏形状在这里同样先备份再拒绝，
                 // 不静默归一成默认渠道把原始配置冲掉（抛错后以默认配置运行，原始存储保留）。
@@ -462,14 +437,12 @@ export const useConfigStore = create<ConfigStore>()(
                 }
                 const persistedState = (persisted || {}) as Partial<ConfigStore>;
                 const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
-                const persistedWebdav = (persistedState.webdav || {}) as Partial<WebdavSyncConfig>;
                 const config = { ...defaultConfig, ...persistedConfig };
                 if (!Array.isArray(persistedConfig.channels)) config.channels = [];
                 const channels = normalizeChannels(config);
                 const models = modelOptionsFromChannels(channels);
                 return {
                     ...current,
-                    webdav: { ...defaultWebdavSyncConfig, ...persistedWebdav },
                     config: {
                         ...config,
                         channelMode: "local",

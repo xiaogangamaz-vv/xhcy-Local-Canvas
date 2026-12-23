@@ -24,6 +24,13 @@ describe("builtin node registry", () => {
         expect(definition?.resource).toBeUndefined();
     });
 
+    test("character node re-edit opens the built-in image panel writing back to itself, without auto-opening on click/create", () => {
+        const definition = getNodeDefinition(CanvasNodeType.Character);
+        expect(definition?.hidePanel).toBe(true);
+        expect(definition?.useBuiltinPanel).toEqual({ mode: "image", writeBackToSelf: true });
+        expect(definition?.resource).toBeDefined();
+    });
+
     test("sequence node is registered without a resource or prompt panel, and shows in the create menu", () => {
         const definition = getNodeDefinition(CanvasNodeType.Sequence);
         expect(definition?.hidePanel).toBe(true);

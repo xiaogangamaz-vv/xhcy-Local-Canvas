@@ -8,6 +8,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
 import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useAgentStore } from "@/stores/use-agent-store";
 import { DOCS_URL } from "@/constant/env";
 
 export const CanvasTopBar = memo(function CanvasTopBar({
@@ -70,6 +71,7 @@ export const CanvasTopBar = memo(function CanvasTopBar({
     const setTimelineOpen = useCanvasChromeStore((state) => state.setTimelineOpen);
     const sidePanelOpen = useCanvasSidePanelStore((state) => state.panelOpen);
     const toggleSidePanel = useCanvasSidePanelStore((state) => state.togglePanel);
+    const agentPendingCount = useAgentStore((state) => state.pendingAsks.length);
 
     useEffect(() => {
         if (!isTitleEditing) return;
@@ -144,7 +146,7 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                             </button>
                         )}
                     </div>
-                    <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} />
+                    <CompactAgentStatus status={compactAgentStatus} />
                 </div>
 
                 <div className="pointer-events-auto absolute left-1/2 top-2 flex -translate-x-1/2 items-center gap-0.5 rounded-full border p-0.5 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }} role="tablist" aria-label={t("canvas.shell.viewSwitch", { defaultValue: "画布与时间线切换" })}>
@@ -200,6 +202,11 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                         <Bot className="size-4" />
                         Agent
                         <span className="size-1.5 rounded-full" style={{ background: compactAgentStatus.connected ? "#22c55e" : compactAgentStatus.enabled ? "#f59e0b" : theme.node.faint }} />
+                        {agentPendingCount > 0 ? (
+                            <span className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 text-[10px] font-bold text-white" style={{ background: theme.error.strong }}>
+                                {agentPendingCount}
+                            </span>
+                        ) : null}
                     </button>
                 </div>
             </div>
@@ -250,17 +257,17 @@ function MenuLabel({ text, shortcut }: { text: string; shortcut: string }) {
     );
 }
 
-function CompactAgentStatus({ status, onClick }: { status: { connected: boolean; enabled: boolean; activity: string }; onClick: () => void }) {
+function CompactAgentStatus({ status }: { status: { connected: boolean; enabled: boolean; activity: string } }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const { t } = useTranslation();
     const label = status.connected ? t("canvas.agentConnected") : status.enabled ? t("canvas.agentConnecting", { activity: status.activity || t("canvas.connecting") }) : t("canvas.agentDisconnected");
     const dotColor = status.connected ? "#22c55e" : status.enabled ? "#f59e0b" : theme.node.muted;
     return (
-        <button type="button" className="flex h-8 items-center gap-1.5 text-xs transition hover:opacity-75" style={{ color: status.connected ? "#16a34a" : status.enabled ? "#d97706" : theme.node.muted }} onClick={onClick} title={t("canvas.openAgent")}>
+        <span className="flex h-8 items-center gap-1.5 text-xs" style={{ color: status.connected ? "#16a34a" : status.enabled ? "#d97706" : theme.node.muted }} title={label}>
             <span className="size-2 rounded-full" style={{ background: dotColor }} />
             <span className="max-w-[140px] truncate">{label}</span>
-        </button>
+        </span>
     );
 }
 

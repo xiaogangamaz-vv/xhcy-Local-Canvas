@@ -22,6 +22,7 @@ import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
+import { videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { insertVideoPresetPrompt } from "@/lib/canvas/video-camera-presets";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import type { TextSettingKey, TextSettingValue } from "@/components/text-settings-panel";
@@ -92,7 +93,10 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const configReady = isAiConfigReady(config, config.model);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
-    const isEditingExistingContent = hasTextContent || hasImageContent;
+    // 角色节点「重新编辑」复用本面板：编辑的是草稿（composerContent），原提示词
+    // （metadata.prompt）与角色图在生成成功回写前都不动，取消/关闭不丢原件、草稿留待重开。
+    const isCharacter = node.type === CanvasNodeType.Character;
+    const isEditingExistingContent = hasTextContent || hasImageContent || isCharacter;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
     // UI 换新（泳道 B）：风格芯片/参数预设/风格模板收进工具行「风格」展开区，默认收起保面板干净。
@@ -114,7 +118,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         document.addEventListener("pointerup", stop, { signal: controller.signal });
         document.addEventListener("pointercancel", stop, { signal: controller.signal });
     };
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const [dubbingOpen, setDubbingOpen] = useState(false);
     // 提示词优化/翻译进行中动作（防重复点）；切节点/卸载时中止在途请求，结果不回填到别的节点。
     const [assistAction, setAssistAction] = useState<PromptAssistAction | null>(null);
@@ -177,7 +181,11 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const referenceLimitState = useMemo(() => {
         if (mode !== "image") return null;
         const context = buildNodeGenerationContext(node.id, nodes, connections, prompt);
-        const includesSourceReference = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content) && globalConfig.nodeRegenerateBehavior !== "overwrite" && !context.referenceImages.some((image) => image.id === node.id);
+        // 角色图恒作自身参考（保身份，沿用角色卡重新生成口径，不受图片节点覆盖设置影响）。
+        const includesSourceReference =
+            Boolean(node.metadata?.content) &&
+            !context.referenceImages.some((image) => image.id === node.id) &&
+            (node.type === CanvasNodeType.Character || (node.type === CanvasNodeType.Image && globalConfig.nodeRegenerateBehavior !== "overwrite"));
         const referenceCount = context.referenceImages.length + (includesSourceReference ? 1 : 0);
         const evaluation = evaluateReferenceLimit({ model: config.model, referenceCount, candidateModels: selectableModelsByCapability(globalConfig, "image") });
         return { referenceCount, includesSourceReference, evaluation };
@@ -216,6 +224,17 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         // 渠道未就绪时发送前拦截：打开配置弹窗并靠面板内的常驻引导说明原因，不让请求发出去撞失败。
         if (!configReady) {
             openConfigDialog(true);
+            return;
+        }
+        // 角色图重新生成计费确认（既有规则不变）：确认前不派发，取消不丢草稿/原提示词/原图。
+        if (isCharacter) {
+            modal.confirm({
+                title: t("canvas.character.regenConfirmTitle", { defaultValue: "重新生成角色图" }),
+                content: `${t("canvas.character.regenConfirm", { defaultValue: "将调用当前生图模型重新生成角色图，可能产生费用。确认生成？" })}（${modelOptionLabel(globalConfig, config.model)}）`,
+                okText: t("canvas.character.regenConfirmYes", { defaultValue: "确认生成" }),
+                cancelText: t("common.cancel", { defaultValue: "取消" }),
+                onOk: () => onGenerate(node.id, mode, text, undefined, options),
+            });
             return;
         }
         onGenerate(node.id, mode, text, undefined, options);
@@ -311,6 +330,8 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         const scale = inferMediaScale(config.size || "auto");
         return [modelOptionLabel(globalConfig, config.model), ratio !== "auto" ? ratio : null, scale !== "auto" ? scale.toUpperCase() : null].filter(Boolean).join(" · ");
     })();
+    // 视频底部胶囊（参考图「模型 · 自适应 · 720p · 30s」）：模型选择进弹层第一行。
+    const videoCapsuleLabel = [modelOptionLabel(globalConfig, config.model), videoSizeLabel(config.size), videoResolutionLabel(config.vquality), videoSecondsLabel(config.videoSeconds)].filter(Boolean).join(" · ");
     // 底部数量（图2「1x」）：值域与各模式既有设置面一致——图片/文本弹层可到 15，底部快选 1–10；
     // 视频 VIDEO_COUNT_MAX、音频既有 1–4。写回字段与原入口同口径。
     const currentCount =
@@ -438,7 +459,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                     slash={{ mode, onApply: applySlash }}
                     className="thin-scrollbar w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
                     style={{ background: "transparent", color: theme.node.text, height: editorHeight }}
-                    placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+                    placeholder={t(`canvas.promptPanel.${mode === "image" && (hasImageContent || (isCharacter && Boolean(node.metadata?.content))) ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
                 />
             </div>
 
@@ -580,10 +601,10 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                         />
                     ) : mode === "video" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             <CanvasVideoSettingsPopover
                                 config={config}
-                                buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3"
+                                capsuleLabel={videoCapsuleLabel}
+                                header={<ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth className="!h-11 !rounded-xl !px-3.5" />}
                                 onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))}
                                 onInsertPrompt={(fragment, insertMode) => {
                                     const result = insertVideoPresetPrompt(prompt, fragment, insertMode, i18n.language);
@@ -673,7 +694,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                         slash={{ mode, onApply: applySlash }}
                         className={`thin-scrollbar w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none ${overLimit ? "mt-2" : ""}`}
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text, height: expandedSize.height }}
-                        placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+                        placeholder={t(`canvas.promptPanel.${mode === "image" && (hasImageContent || (isCharacter && Boolean(node.metadata?.content))) ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
                     />
                     <div
                         role="separator"

@@ -140,7 +140,6 @@ import { useCustomActionStore, useCustomActions, type CustomAction } from "@/lib
 import { CanvasRefreshShell } from "@/components/canvas/canvas-refresh-shell";
 import { CanvasTopBar } from "@/components/canvas/canvas-top-bar";
 import { CanvasLeftRail } from "@/components/canvas/canvas-left-rail";
-import { CanvasAgentCapsule } from "@/components/canvas/canvas-agent-fab";
 import { CanvasInspirationPanel } from "@/components/canvas/canvas-inspiration-panel";
 import { planInspirationApply, type InspirationApplyRequest } from "@/lib/canvas/inspiration";
 import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
@@ -5002,7 +5001,7 @@ function InfiniteCanvasPage() {
                 />
 
                 <CanvasLeftRail activePanel={chromeActivePanel} onTogglePanel={chromeTogglePanel} timelineOpen={chromeTimelineOpen} onToggleTimeline={chromeToggleTimeline} onAddNode={createNode} onUpload={handleUploadFromShell} onAddFromHistory={addNodeFromHistory} onAddTemplate={addEmptyCanvasTemplate} />
-                {/* 右上角胶囊行（UI 换新泳道 C）：灵感灯泡 + Agent 胶囊；泳道 A 顶栏集成时可整行搬入顶栏，两组件均内联定位、状态走 store/props。 */}
+                {/* 右上角灵感入口；Agent 入口只保留顶栏胶囊一个（2026-12-23 去重，原下方重复胶囊已移除）。 */}
                 <div className="absolute right-4 top-[52px] z-50 flex items-center gap-2">
                     <CanvasInspirationPanel
                         selectedNode={singleSelectedNodeId ? nodeById.get(singleSelectedNodeId) || null : null}
@@ -5012,7 +5011,6 @@ function InfiniteCanvasPage() {
                             message.success(t("canvas.inspiration.templateInserted", { defaultValue: "已插入连线模板，节点已选中；不会自动生成，确认后手动生成" }));
                         }}
                     />
-                    <CanvasAgentCapsule />
                 </div>
 
                 <InfiniteCanvas
@@ -5083,7 +5081,7 @@ function InfiniteCanvasPage() {
                             isConnecting={Boolean(dragHandle)}
                             connectionDragState={connectionDragStates?.get(node.id)}
                             referenceSelectionState={!referencePickerNodeId ? undefined : node.id === referencePickerNodeId ? "target" : referenceConnectedNodeIds.has(node.id) || !isCanvasReferenceNode(node, nodes) ? "disabled" : "available"}
-                            showPanel={!isNodeResizing && dialogNodeId === node.id && !selectionBox && !getNodeDefinition(node.type)?.hidePanel}
+                            showPanel={!isNodeResizing && dialogNodeId === node.id && !selectionBox && (!getNodeDefinition(node.type)?.hidePanel || Boolean(getNodeDefinition(node.type)?.useBuiltinPanel || getNodeDefinition(node.type)?.Panel))}
                             groupChildCount={groupChildCountById.get(node.id) || 0}
                             isGroupDropTarget={dropTargetGroupId === node.id}
                             batchExpanded={expandedBatchNodeIds.has(node.id)}

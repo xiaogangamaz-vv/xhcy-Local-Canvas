@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Slider, Switch } from "antd";
+import { ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
-import { ImageSettingsTheme, SeedInput } from "@/components/image-settings-panel";
+import { AspectIcon, ImageSettingsTheme, RefSelect, SeedInput, SettingTitle } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
 import { isPlatformImageChannel } from "@/services/api/image-platform-compat";
@@ -48,6 +49,12 @@ type VideoSettingsPanelProps = {
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
+    /** reference：画布节点参数弹层按用户参考图排版（模型+模式 / 分辨率 / 时长滑杆 / 比例条）。 */
+    layout?: "default" | "reference";
+    /** reference 第一行左列模型选择器（宿主注入）；缺省该行只出模式。 */
+    modelPicker?: ReactNode;
+    /** reference「更多参数」区尾部附加项（宿主的张数/预设等），与面板内更多项同一展开区。 */
+    moreExtra?: ReactNode;
 };
 
 /**
@@ -58,7 +65,8 @@ type VideoSettingsPanelProps = {
  * 通用 OpenAI 组装不下发音频/水印开关：无声明模型两开关禁用明示，不摆假控件；
  * Gemini/插件路径两开关真实下发，保持可用。登记上限外输入在服务层发送前拦截。
  */
-export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", layout = "default", modelPicker, moreExtra }: VideoSettingsPanelProps) {
+    const [moreOpen, setMoreOpen] = useState(false);
     const { t } = useTranslation();
     const capability = videoModelCapability(modelOptionName(config.model || ""));
     // 渠道门控与组装分流对齐（video.ts：插件脚本 > Gemini > 平台 contract/规格 > 通用）。
@@ -133,30 +141,245 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
               : t("settingsPanels.video.verificationSpecGenericUnpaid", { defaultValue: "规格已登记 · 通用组装 · 付费未验" })
         : "";
 
+    const hintBlock = declared ? (
+        <div className="space-y-1.5 rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
+            <p className="font-medium" style={{ color: theme.node.text }}>{verificationLabel}</p>
+            <p>{t(`settingsPanels.video.contractHints.${declared.hintKey}`, { defaultValue: declared.hintDefault })}</p>
+            {declared.unavailableModes?.length ? (
+                <p>
+                    {t("settingsPanels.video.unavailableModesHint", {
+                        defaultValue: "登记模式 {{modes}} 无 contract 入口，画布不提供该控件。",
+                        modes: declared.unavailableModes.join(" / "),
+                    })}
+                </p>
+            ) : null}
+        </div>
+    ) : capability ? (
+        <p className="rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
+            {t("settingsPanels.video.genericChannelHint", {
+                defaultValue: "当前渠道不是平台登记规格的适用路径（非平台渠道/插件/Gemini），参数按通用口径组装，平台登记规格与上限不适用于本次请求。",
+            })}
+        </p>
+    ) : null;
+    const switchesSeedBlock = (
+        <>
+        <div className="flex items-center justify-between gap-3">
+            <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                {t("settingsPanels.video.generateAudio")}
+                {audioSupported ? null : (
+                    <span className="ml-2 font-normal opacity-75">
+                        {declared
+                            ? t("settingsPanels.video.contractAudioUnsupported", { defaultValue: "该模型无音频开关参数，不下发" })
+                            : t("settingsPanels.video.genericAudioUnsupported", { defaultValue: "当前组装路径不下发音频开关，已禁用" })}
+                    </span>
+                )}
+            </div>
+            <span onMouseDown={(event) => event.stopPropagation()}>
+                <Switch size="small" disabled={!audioSupported} checked={audioSupported && config.videoGenerateAudio !== "false"} onChange={(checked) => onConfigChange("videoGenerateAudio", checked ? "true" : "false")} />
+            </span>
+        </div>
+        <div className="flex items-center justify-between gap-3">
+            <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                {t("settingsPanels.video.watermark")}
+                {watermarkSupported ? null : (
+                    <span className="ml-2 font-normal opacity-75">
+                        {declared
+                            ? t("settingsPanels.video.contractWatermarkUnsupported", { defaultValue: "该模型无水印参数，不下发" })
+                            : t("settingsPanels.video.genericWatermarkUnsupported", { defaultValue: "当前组装路径不下发水印开关，已禁用" })}
+                    </span>
+                )}
+            </div>
+            <span onMouseDown={(event) => event.stopPropagation()}>
+                <Switch size="small" disabled={!watermarkSupported} checked={watermarkSupported && config.videoWatermark === "true"} onChange={(checked) => onConfigChange("videoWatermark", checked ? "true" : "false")} />
+            </span>
+        </div>
+        {seedSupported ? (
+            <div className="space-y-2.5">
+                <div className="space-y-0.5">
+                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                        {t("settingsPanels.video.seed")}
+                    </div>
+                    <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                        {t("settingsPanels.video.seedHint")}
+                    </div>
+                </div>
+                <SeedInput value={config.seed || ""} placeholder={t("settingsPanels.video.seedPlaceholder")} theme={theme} onChange={(value) => onConfigChange("seed", value)} />
+            </div>
+        ) : null}
+        </>
+    );
+
+    if (layout === "reference") {
+        // 参考图排版：模型+模式双下拉 / 分辨率半宽 / 时长分段+滑杆 / 宽高比单行条，
+        // 其余真实参数（契约专属/音频/水印/Seed/W/H/张数预设）收「更多参数」，不丢不编。
+        const modeSelect =
+            contractModel?.id === "pixverse-video" ? (
+                <RefSelect theme={theme} value={config.videoSubMode || "auto"} onChange={(value) => onConfigChange("videoSubMode", value)} options={pixverseSubModeOptions.map((item) => ({ value: item.value, label: t(`settingsPanels.video.contractSubModes.${item.value}`, { defaultValue: item.labelDefault }) }))} />
+            ) : showMode ? (
+                <RefSelect theme={theme} value={videoMode} onChange={(value) => onConfigChange("videoMode", value)} options={videoModeOptions.map((item) => ({ value: item.value, label: t(`settingsPanels.video.modes.${item.labelKey}`) }))} />
+            ) : contractModel && contractModel.modelVersions.length && contractModel.entryWired ? (
+                <RefSelect theme={theme} value={config.videoModelVersion || contractModel.defaultModelVersion || contractModel.modelVersions[0]} onChange={(value) => onConfigChange("videoModelVersion", value)} options={contractModel.modelVersions.map((version) => ({ value: version, label: version }))} />
+            ) : null;
+        const ratioOrder = ["adaptive", "auto", "9:16", "3:4", "1:1", "4:3", "16:9", "21:9"];
+        const ratioItems = (specModel ? specModel.ratios : videoRatioOptions.map((item) => item.value))
+            .slice()
+            .sort((a, b) => {
+                const ia = ratioOrder.indexOf(a);
+                const ib = ratioOrder.indexOf(b);
+                return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+            })
+            .map((value) => {
+                const [w, h] = value.split(":").map(Number);
+                return { value, width: w || 0, height: h || 0, label: value === "adaptive" || value === "auto" ? t("settingsPanels.video.adaptive") : value };
+            });
+        const tickCount = Math.min(28, Math.max(2, secondsMax - secondsMin + 1));
+        return (
+            <ImageSettingsTheme theme={theme}>
+                <div className="space-y-6" style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
+                    {hintBlock}
+                    {modelPicker || modeSelect ? (
+                        <div className="space-y-2.5">
+                            <SettingTitle color={theme.node.muted}>{modelPicker && modeSelect ? t("settingsPanels.video.modelAndMode", { defaultValue: "模型与模式" }) : modelPicker ? t("settingsPanels.video.model", { defaultValue: "模型" }) : t("settingsPanels.video.mode")}</SettingTitle>
+                            <div className="grid grid-cols-2 gap-3">
+                                {modelPicker ? <div className={modeSelect ? "min-w-0" : "col-span-2 min-w-0"}>{modelPicker}</div> : null}
+                                {modeSelect ? <div className={modelPicker ? "min-w-0" : "w-full min-w-0"}>{modeSelect}</div> : null}
+                            </div>
+                        </div>
+                    ) : null}
+                    <div className="space-y-2.5">
+                        <SettingTitle color={theme.node.muted}>{t("settingsPanels.video.resolution")}</SettingTitle>
+                        <div className="w-[calc(50%-6px)]">
+                            <RefSelect theme={theme} value={resolution} disabled={fixedResolution} onChange={selectResolution} options={shownResolutionOptions.map((item) => ({ value: item.value, label: specModel || minimaxVideo ? item.label : `${item.value}p` }))} />
+                        </div>
+                        {fixedResolution ? (
+                            <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                                {t("settingsPanels.video.contractFixedResolution", { defaultValue: "该模型输出分辨率固定为 {{resolution}}，不可调。", resolution })}
+                            </p>
+                        ) : null}
+                        {resolutionDowngraded ? (
+                            <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                                {t("settingsPanels.video.resolutionDowngradeHint", { defaultValue: "当前存档分辨率 {{from}} 超出该模型登记档位，生成时将按 {{to}} 发送（降档）。", from: String(config.vquality), to: resolution })}
+                            </p>
+                        ) : null}
+                    </div>
+                    <div className="space-y-2.5">
+                        <SettingTitle color={theme.node.muted}>{t("settingsPanels.video.duration")}</SettingTitle>
+                        <div className="flex items-center justify-between gap-3">
+                            <div className="flex rounded-xl p-1" style={{ background: theme.node.fill }} role="radiogroup" aria-label={t("settingsPanels.video.duration")}>
+                                <button
+                                    type="button"
+                                    aria-pressed={!smartDurationSelected}
+                                    className="cursor-pointer rounded-lg px-3.5 py-1.5 text-sm font-medium transition hover:opacity-85"
+                                    style={{ background: !smartDurationSelected ? theme.toolbar.activeBg : "transparent", color: !smartDurationSelected ? theme.node.text : theme.node.muted }}
+                                    onMouseDown={(event) => event.stopPropagation()}
+                                    onClick={() => {
+                                        if (smartDurationSelected) onConfigChange("videoSeconds", String(Math.max(secondsMin, Math.min(secondsMax, 6))));
+                                    }}
+                                >
+                                    {t("settingsPanels.video.customDuration", { defaultValue: "自定义" })}
+                                </button>
+                                {declared?.smartDuration ? (
+                                    <button
+                                        type="button"
+                                        aria-pressed={smartDurationSelected}
+                                        className="cursor-pointer rounded-lg px-3.5 py-1.5 text-sm font-medium transition hover:opacity-85"
+                                        style={{ background: smartDurationSelected ? theme.toolbar.activeBg : "transparent", color: smartDurationSelected ? theme.node.text : theme.node.muted }}
+                                        onMouseDown={(event) => event.stopPropagation()}
+                                        onClick={() => onConfigChange("videoSeconds", "-1")}
+                                    >
+                                        {t("settingsPanels.video.autoDuration", { defaultValue: "自动" })}
+                                    </button>
+                                ) : null}
+                            </div>
+                            <span className="rounded-full px-3 py-1 text-sm font-semibold" style={{ background: theme.node.fill, color: theme.node.text }}>
+                                {smartDurationSelected ? t("settingsPanels.video.smart") : `${seconds}s`}
+                            </span>
+                        </div>
+                        <div onMouseDown={(event) => event.stopPropagation()}>
+                            <Slider className="!mx-1" min={secondsMin} max={secondsMax} step={1} value={seconds} disabled={smartDurationSelected} tooltip={{ formatter: (value) => `${value}s` }} onChange={(value) => onConfigChange("videoSeconds", String(Array.isArray(value) ? value[0] : value))} />
+                            <div className="mx-1 flex justify-between" aria-hidden>
+                                {Array.from({ length: tickCount }, (_, index) => (
+                                    <span key={index} className="h-1.5 w-px" style={{ background: theme.node.stroke }} />
+                                ))}
+                            </div>
+                            <div className="mt-1 flex justify-between text-xs" style={{ color: theme.node.muted }}>
+                                <span>{secondsMin}s</span>
+                                <span>{secondsMax}s</span>
+                            </div>
+                        </div>
+                        {declared?.smartDuration ? (
+                            <p className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                                {t("settingsPanels.video.contractSmartDurationHint", { defaultValue: "平台按内容决定时长；拖动滑杆改回固定秒数。" })}
+                            </p>
+                        ) : null}
+                    </div>
+                    {showRatio ? (
+                        <div className="space-y-2.5">
+                            <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.aspectRatio")}</SettingTitle>
+                            <div className="flex rounded-2xl p-1.5" style={{ background: theme.node.fill }}>
+                                {ratioItems.map((item) => {
+                                    const selected = selectedRatio === item.value;
+                                    return (
+                                        <button
+                                            key={item.value}
+                                            type="button"
+                                            aria-pressed={selected}
+                                            className="flex min-w-0 flex-1 cursor-pointer flex-col items-center gap-1 rounded-xl px-0.5 py-2 transition hover:opacity-80"
+                                            style={{ background: selected ? theme.toolbar.activeBg : "transparent", color: selected ? theme.node.text : theme.node.muted }}
+                                            onMouseDown={(event) => event.stopPropagation()}
+                                            onClick={() => (specModel ? onConfigChange("size", item.value) : applySize(resolution, item.value))}
+                                        >
+                                            {item.width && item.height ? <AspectIcon width={item.width} height={item.height} color={selected ? theme.node.text : theme.node.muted} small /> : <span className="grid h-5 place-items-center"><span className="rounded-[2px] border-[1.5px]" style={{ width: 14, height: 14, borderColor: selected ? theme.node.text : theme.node.muted }} /></span>}
+                                            <span className="text-[11px] leading-none">{item.label}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    ) : null}
+                    <div>
+                        <button type="button" aria-expanded={moreOpen} className="flex cursor-pointer items-center gap-1 text-[13px] font-semibold transition hover:opacity-80" style={{ color: theme.node.muted }} onMouseDown={(event) => event.stopPropagation()} onClick={() => setMoreOpen((open) => !open)}>
+                            {t("settingsPanels.image.moreParams", { defaultValue: "更多参数" })}
+                            <ChevronDown className={`size-3.5 transition-transform ${moreOpen ? "rotate-180" : ""}`} />
+                        </button>
+                        {moreOpen ? (
+                            <div className="mt-4 space-y-5">
+                                {contractModel ? <ContractModelFields capability={contractModel} config={config} onConfigChange={onConfigChange} theme={theme} hideModeVersion /> : null}
+                                {specModel ? null : (
+                                    <>
+                                        <div className="space-y-2.5">
+                                            <SettingTitle color={theme.node.muted}>{t("settingsPanels.video.size")}</SettingTitle>
+                                            <div className="grid w-[calc(50%-6px)] grid-cols-[1fr_auto_1fr] items-center gap-2.5">
+                                                <DimensionInput prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("width", value, dimensions, onConfigChange)} />
+                                                <span className="text-lg opacity-45">↔</span>
+                                                <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("height", value, dimensions, onConfigChange)} />
+                                            </div>
+                                        </div>
+                                        {minimaxVideo ? null : (
+                                            <div className="space-y-2.5">
+                                                <SettingTitle color={theme.node.muted}>{t("settingsPanels.video.customResolution", { defaultValue: "自定义分辨率" })}</SettingTitle>
+                                                <div className="w-[calc(50%-6px)]">
+                                                    <ResolutionInput value={resolution} theme={theme} onChange={selectResolution} />
+                                                </div>
+                                            </div>
+                                        )}
+                                    </>
+                                )}
+                                {switchesSeedBlock}
+                                {moreExtra}
+                            </div>
+                        ) : null}
+                    </div>
+                </div>
+            </ImageSettingsTheme>
+        );
+    }
+
     return (
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.video.title")}</div> : null}
-                {declared ? (
-                    <div className="space-y-1.5 rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
-                        <p className="font-medium" style={{ color: theme.node.text }}>{verificationLabel}</p>
-                        <p>{t(`settingsPanels.video.contractHints.${declared.hintKey}`, { defaultValue: declared.hintDefault })}</p>
-                        {declared.unavailableModes?.length ? (
-                            <p>
-                                {t("settingsPanels.video.unavailableModesHint", {
-                                    defaultValue: "登记模式 {{modes}} 无 contract 入口，画布不提供该控件。",
-                                    modes: declared.unavailableModes.join(" / "),
-                                })}
-                            </p>
-                        ) : null}
-                    </div>
-                ) : capability ? (
-                    <p className="rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
-                        {t("settingsPanels.video.genericChannelHint", {
-                            defaultValue: "当前渠道不是平台登记规格的适用路径（非平台渠道/插件/Gemini），参数按通用口径组装，平台登记规格与上限不适用于本次请求。",
-                        })}
-                    </p>
-                ) : null}
+                {hintBlock}
                 <SettingGroup title={t("settingsPanels.video.quality")} color={theme.node.muted}>
                     <div className="grid grid-cols-4 gap-2.5">
                         {shownResolutionOptions.map((item) => (
@@ -249,56 +472,14 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </SettingGroup>
                 ) : null}
                 {contractModel ? <ContractModelFields capability={contractModel} config={config} onConfigChange={onConfigChange} theme={theme} /> : null}
-                <div className="flex items-center justify-between gap-3">
-                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
-                        {t("settingsPanels.video.generateAudio")}
-                        {audioSupported ? null : (
-                            <span className="ml-2 font-normal opacity-75">
-                                {declared
-                                    ? t("settingsPanels.video.contractAudioUnsupported", { defaultValue: "该模型无音频开关参数，不下发" })
-                                    : t("settingsPanels.video.genericAudioUnsupported", { defaultValue: "当前组装路径不下发音频开关，已禁用" })}
-                            </span>
-                        )}
-                    </div>
-                    <span onMouseDown={(event) => event.stopPropagation()}>
-                        <Switch size="small" disabled={!audioSupported} checked={audioSupported && config.videoGenerateAudio !== "false"} onChange={(checked) => onConfigChange("videoGenerateAudio", checked ? "true" : "false")} />
-                    </span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                    <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
-                        {t("settingsPanels.video.watermark")}
-                        {watermarkSupported ? null : (
-                            <span className="ml-2 font-normal opacity-75">
-                                {declared
-                                    ? t("settingsPanels.video.contractWatermarkUnsupported", { defaultValue: "该模型无水印参数，不下发" })
-                                    : t("settingsPanels.video.genericWatermarkUnsupported", { defaultValue: "当前组装路径不下发水印开关，已禁用" })}
-                            </span>
-                        )}
-                    </div>
-                    <span onMouseDown={(event) => event.stopPropagation()}>
-                        <Switch size="small" disabled={!watermarkSupported} checked={watermarkSupported && config.videoWatermark === "true"} onChange={(checked) => onConfigChange("videoWatermark", checked ? "true" : "false")} />
-                    </span>
-                </div>
-                {seedSupported ? (
-                    <div className="space-y-2.5">
-                        <div className="space-y-0.5">
-                            <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
-                                {t("settingsPanels.video.seed")}
-                            </div>
-                            <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
-                                {t("settingsPanels.video.seedHint")}
-                            </div>
-                        </div>
-                        <SeedInput value={config.seed || ""} placeholder={t("settingsPanels.video.seedPlaceholder")} theme={theme} onChange={(value) => onConfigChange("seed", value)} />
-                    </div>
-                ) : null}
+                {switchesSeedBlock}
             </div>
         </ImageSettingsTheme>
     );
 }
 
 /** 契约模型专属参数区：子模式/版本/运动模式/TTS/转绘预设/原声保留，按模型逐项出。 */
-function ContractModelFields({ capability, config, onConfigChange, theme }: { capability: VideoModelCapability; config: AiConfig; onConfigChange: VideoSettingsPanelProps["onConfigChange"]; theme: CanvasTheme }) {
+function ContractModelFields({ capability, config, onConfigChange, theme, hideModeVersion = false }: { capability: VideoModelCapability; config: AiConfig; onConfigChange: VideoSettingsPanelProps["onConfigChange"]; theme: CanvasTheme; hideModeVersion?: boolean }) {
     const { t } = useTranslation();
     const needsSpeakers = capability.id === "pixverse-image-avatar" || capability.id === "pixverse-lipsync";
     const needsPresets = capability.id === "pixverse-video-restyle";
@@ -323,7 +504,7 @@ function ContractModelFields({ capability, config, onConfigChange, theme }: { ca
 
     return (
         <>
-            {capability.id === "pixverse-video" ? (
+            {!hideModeVersion && capability.id === "pixverse-video" ? (
                 <SettingGroup title={t("settingsPanels.video.contractSubMode", { defaultValue: "生成模式" })} color={theme.node.muted}>
                     <div className="grid grid-cols-4 gap-2.5">
                         {pixverseSubModeOptions.map((item) => (
@@ -334,7 +515,7 @@ function ContractModelFields({ capability, config, onConfigChange, theme }: { ca
                     </div>
                 </SettingGroup>
             ) : null}
-            {capability.modelVersions.length && capability.entryWired ? (
+            {!hideModeVersion && capability.modelVersions.length && capability.entryWired ? (
                 <SettingGroup title={t("settingsPanels.video.contractModelVersion", { defaultValue: "模型版本" })} color={theme.node.muted}>
                     <div className="grid grid-cols-4 gap-2.5">
                         {capability.modelVersions.map((version) => (

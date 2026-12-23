@@ -86,7 +86,15 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
             // 否则正常角色卡也会破图、并被源缺失提示误报。无 storageKey（外链/dataURL）时 resolveImageUrl 原样返回 fallback。
             if (node.type === CanvasNodeType.Character && metadata?.storageKey) {
                 void ensureImagePreview(metadata.storageKey);
-                return { ...node, metadata: { ...metadata, content: await resolveImageUrl(metadata.storageKey, content) } };
+                // 多图批次（生图面板数量 >1）同口径换新地址，否则重开后批次切换只剩死 blob。
+                const images = await Promise.all(
+                    (metadata.images || []).map(async (image) => {
+                        if (!image.content) return image;
+                        void ensureImagePreview(image.storageKey);
+                        return { ...image, content: await resolveImageUrl(image.storageKey, image.content) };
+                    }),
+                );
+                return { ...node, metadata: { ...metadata, content: await resolveImageUrl(metadata.storageKey, content), images } };
             }
             if (node.type !== CanvasNodeType.Image || !metadata || !content) return node;
             const images = await Promise.all(
