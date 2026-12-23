@@ -187,6 +187,11 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [runTaskStatus, runQueuePosition] = runTaskKey ? runTaskKey.split(":") : [undefined, "0"];
     const runStatus = nodeRunStatus(data, runTaskStatus, Number(runQueuePosition) || 0);
     const isBatchRoot = batchCount > 1;
+    // 框外标题行状态（预览定版）：图标+名称在节点框外上方左，状态点+文案在右；媒体铺满整卡无内部标题条。
+    const isMediaNode = data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video || data.type === CanvasNodeType.Audio;
+    const hasMediaContent = hasImageContent || hasVideoContent || hasAudioContent;
+    const nodeStatus = data.metadata?.status === "error" ? { dot: theme.error.strong, label: t("canvas.node.failed") } : data.metadata?.status === "loading" ? { dot: theme.selection.stroke, label: t(data.metadata?.uploading ? "canvas.node.uploading" : "canvas.node.generating") } : isMediaNode && (data.metadata?.status === "success" || hasMediaContent) ? { dot: "#22c55e", label: t("canvas.node.statusGenerated") } : isMediaNode ? { dot: theme.node.muted, label: t("canvas.node.statusPending") } : null;
+    const showTitleBadges = showNodeTitles || isSelected || hovered || isEditingTitle;
     // Nodes with the interaction/move toggle ignore content pointer events in move mode and allow interaction in interactive mode.
     // forceInteractive states such as editing stay interactive, as do empty nodes so their upload and generation actions remain usable.
     const supportsInteractionToggle = Boolean(definition?.interactionToggle);
@@ -489,8 +494,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                 else onContextMenu(event, data.id);
             }}
         >
-            {!referenceSelectionState && (showNodeTitles || isSelected || hovered || isEditingTitle) && (
-                <div className="absolute left-3 top-[-28px] z-[65] flex max-w-[calc(100%-24px)] items-center gap-1.5" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+            {!referenceSelectionState && (
+                <div className="absolute inset-x-2 top-[-30px] z-[65] flex items-center gap-1.5" data-node-title-row onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+                    {definition?.icon ? <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-3.5" style={{ color: theme.node.muted }}>{definition.icon}</span> : null}
                     {isEditingTitle ? (
                         <input
                             ref={titleInputRef}
@@ -522,23 +528,23 @@ export const CanvasNode = React.memo(function CanvasNode({
                             {data.title || t("canvas.node.untitled")}
                         </button>
                     )}
-                    {sanitizeRating(data.metadata?.rating) ? (
+                    {showTitleBadges && sanitizeRating(data.metadata?.rating) ? (
                         <span className="flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none" style={{ background: theme.toolbar.panel, color: theme.selection.stroke, border: `1px solid ${theme.toolbar.border}` }} aria-label={t("canvas.contextMenu.ratingValue", { value: sanitizeRating(data.metadata?.rating), defaultValue: "{{value}} 星" })}>
                             <Star className="size-3" fill="currentColor" />
                             {sanitizeRating(data.metadata?.rating)}
                         </span>
                     ) : null}
-                    {shotNo !== null ? (
+                    {showTitleBadges && shotNo !== null ? (
                         <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none" style={{ background: theme.node.activeStroke, color: theme.node.panel }}>
                             {t("canvas.shell.shotBadge", { no: shotNo })}
                         </span>
                     ) : null}
-                    {mediaSize ? (
+                    {showTitleBadges && mediaSize ? (
                         <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none" style={{ background: theme.toolbar.panel, color: theme.node.muted, border: `1px solid ${theme.toolbar.border}` }}>
                             {mediaSize.width}×{mediaSize.height}
                         </span>
                     ) : null}
-                    {taskId ? (
+                    {showTitleBadges && taskId ? (
                         <button
                             type="button"
                             className="flex max-w-[132px] shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none transition hover:opacity-80"
@@ -554,6 +560,12 @@ export const CanvasNode = React.memo(function CanvasNode({
                             <span className="truncate">{taskId}</span>
                         </button>
                     ) : null}
+                    {nodeStatus ? (
+                        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }} data-node-status>
+                            <span className="size-2 rounded-full" style={{ background: nodeStatus.dot }} />
+                            {nodeStatus.label}
+                        </span>
+                    ) : null}
                 </div>
             )}
 
@@ -561,7 +573,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 className="relative h-full w-full overflow-visible rounded-3xl border-2"
                 style={{
                     background: isGroup ? (groupColor ? `${groupColor}14` : "transparent") : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
-                    borderColor: isGroup ? (isGroupDropTarget || isActive ? theme.selection.stroke : groupColor || theme.node.stroke) : hasImageContent ? imageBorderColor : isConnectionTarget ? theme.selection.stroke : isSelected || isFocusRelated ? theme.node.activeStroke : connectionDragState === "connectable" ? theme.node.activeStroke : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
+                    borderColor: isGroup ? (isGroupDropTarget || isActive ? theme.selection.stroke : groupColor || theme.node.stroke) : imageBorderColor,
                     borderStyle: isGroup ? "dashed" : "solid",
                     boxShadow: isGroupDropTarget ? `0 0 0 2px ${theme.selection.stroke}66, inset 0 0 0 999px ${theme.selection.stroke}10` : isConnectionTarget ? `0 0 0 1px ${theme.selection.stroke}55` : isSelected || isFocusRelated ? `0 18px 48px rgba(0,0,0,.22)` : connectionDragState === "connectable" ? `0 0 0 2px ${theme.node.activeStroke}66` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
                 }}
@@ -986,14 +998,17 @@ function NodePanelShell({ nodeId, nodeWidth, scale, positionKey, nodeRootRef, ch
             const panelRect = panel.getBoundingClientRect();
             if (!nodeRect || !panelRect.height) return;
             const margin = 12;
+            // 左侧悬浮左栏+工具竖条共占约 110px（相对画布容器，侧栏打开时容器右移），面板左避让到容器左缘+122。
+            const stripRect = document.querySelector<HTMLElement>("[data-canvas-left-toolbar]")?.getBoundingClientRect();
+            const leftMargin = (stripRect ? stripRect.left - 62 : 0) + 122;
             const spaceBelow = window.innerHeight - nodeRect.bottom - margin;
             const spaceAbove = nodeRect.top - margin;
             const flip = panelRect.height > spaceBelow && spaceAbove > spaceBelow;
             let shiftX = placementRef.current.shiftX;
-            if (panelRect.left < margin) shiftX += margin - panelRect.left;
+            if (panelRect.left < leftMargin) shiftX += leftMargin - panelRect.left;
             else if (panelRect.right > window.innerWidth - margin) shiftX -= panelRect.right - (window.innerWidth - margin);
-            // 面板比视口还宽时左对齐边距，避免左右来回修正。
-            if (panelRect.width > window.innerWidth - margin * 2) shiftX += margin - panelRect.left;
+            // 面板比可用宽度还宽时左对齐避让边距，避免左右来回修正。
+            if (panelRect.width > window.innerWidth - leftMargin - margin) shiftX += leftMargin - panelRect.left;
             if (flip !== placementRef.current.flip || Math.abs(shiftX - placementRef.current.shiftX) > 0.5) setPlacement({ flip, shiftX });
         };
         measure();

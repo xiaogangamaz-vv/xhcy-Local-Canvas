@@ -205,7 +205,7 @@ function VideoNodeFace({ node, theme, onRetry, pluginContext }: CanvasNodeConten
     };
     if (failed)
         return (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-3 rounded-[18px] px-6 text-center" style={{ background: theme.node.fill, color: theme.node.text }}>
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 rounded-[22px] px-6 text-center" style={{ background: theme.node.fill, color: theme.node.text }}>
                 <VideoOff className="size-7 opacity-35" />
                 <span className="text-xs leading-5">{t(failed === "missing" ? "canvas.node.mediaSourceMissing" : "canvas.node.videoLoadFailed")}</span>
                 <div className="flex items-center gap-2">
@@ -229,7 +229,7 @@ function VideoNodeFace({ node, theme, onRetry, pluginContext }: CanvasNodeConten
     const showVideo = playing || hovering || posterFailed;
     return (
         <div
-            className="relative h-full w-full overflow-hidden rounded-[18px] bg-black"
+            className="relative h-full w-full overflow-hidden rounded-[22px] bg-black"
             onMouseEnter={(event) => {
                 // 拖拽中（按键按下）掠过不触发预览；原生播放器降级态不做悬停仲裁，避免与手动暂停打架。
                 if (hoverPlayEnabled && !playing && !posterFailed && !event.buttons) setHovering(true);
@@ -249,7 +249,7 @@ function VideoNodeFace({ node, theme, onRetry, pluginContext }: CanvasNodeConten
                     controls={playing || posterFailed}
                     autoPlay={playing}
                     preload={posterFailed && !playing ? "metadata" : undefined}
-                    className="h-full w-full rounded-[18px] bg-black object-contain"
+                    className="h-full w-full rounded-[22px] bg-black object-contain"
                     data-canvas-video={node.id}
                     data-canvas-no-zoom
                     onError={handleSourceError}

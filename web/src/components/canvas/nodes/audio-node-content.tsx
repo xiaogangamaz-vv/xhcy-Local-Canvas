@@ -204,10 +204,7 @@ function AudioNodeFace({ node, theme, onRetry, onEmptyAudioAction, onAudioToolRe
         );
     return (
         <div className="flex h-full w-full flex-col gap-2 overflow-y-auto px-4 py-3" style={{ background: theme.node.fill, color: theme.node.text }}>
-            <div className="flex min-w-0 items-center gap-2 text-sm opacity-70">
-                <Music2 className="size-4 shrink-0" />
-                <span className="truncate">{node.title || t("canvas.node.audio")}</span>
-            </div>
+            {/* 标题已移到节点框外上方（预览定版），卡内不再重复标题行。 */}
             <AudioWaveformTools key={attempt} node={node} theme={theme} src={retrySource || content} onToolResult={onAudioToolResult} onSourceError={handleSourceError} />
         </div>
     );

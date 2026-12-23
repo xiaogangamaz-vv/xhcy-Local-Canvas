@@ -223,10 +223,10 @@ function measureFocusFrame(container: HTMLDivElement | null, nodeId: string) {
     const nodeRect = container.querySelector<HTMLElement>(`[data-node-id="${nodeId}"]`)?.getBoundingClientRect();
     const panelRect = container.querySelector<HTMLElement>(`[data-node-id="${nodeId}"] [data-node-panel]`)?.getBoundingClientRect();
     const toolbarRect = document.querySelector<HTMLElement>(`[data-node-toolbar="${nodeId}"]`)?.getBoundingClientRect();
-    const dockRect = document.querySelector<HTMLElement>("[data-canvas-bottom-toolbar]")?.getBoundingClientRect();
     const below = nodeRect && panelRect ? panelRect.bottom - nodeRect.bottom : 0;
     const above = nodeRect && toolbarRect ? nodeRect.top - toolbarRect.top : 0;
-    return { above, below, bottomInset: dockRect && below > 0 ? Math.max(0, container.getBoundingClientRect().bottom - dockRect.top) : 0 };
+    // 工具条已悬浮左侧竖排，底部不再遮挡节点面板，bottomInset 归零。
+    return { above, below, bottomInset: 0 };
 }
 
 function InfiniteCanvasPage() {
@@ -5322,7 +5322,6 @@ function InfiniteCanvasPage() {
                     customActions={customActions}
                     onRunCustomAction={handleRunCustomAction}
                     onOpenCustomActions={() => setCustomActionsOpen(true)}
-                    style={{ bottom: chromeTimelineOpen ? 252 : undefined }}
                 />
 
                 {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} style={minimapStyle} /> : null}
