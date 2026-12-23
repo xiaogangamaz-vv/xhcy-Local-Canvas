@@ -1,8 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { IMAGE_PARAM_PRESETS, STYLE_CHIPS, isChipActive, runBatchOptimize, toggleStyleChip } from "./style-chips";
-import { imageSizePresets } from "@/lib/media-size";
+import { STYLE_CHIPS, isChipActive, runBatchOptimize, toggleStyleChip } from "./style-chips";
 
 describe("style-chips 风格/特效芯片", () => {
     test("芯片开关：拼接、移除、空提示词", () => {
@@ -13,11 +12,6 @@ describe("style-chips 风格/特效芯片", () => {
         expect(toggleStyleChip(added, chip, "zh-CN")).toBe("红裙模特");
         expect(toggleStyleChip("", chip, "en")).toBe(chip.fragment.en);
         expect(toggleStyleChip("a cat", chip, "en")).toBe(`a cat, ${chip.fragment.en}`);
-    });
-
-    test("参数预设尺寸都在既有档位表内", () => {
-        const known = new Set(Object.values(imageSizePresets).flatMap((tier) => Object.values(tier)));
-        for (const preset of IMAGE_PARAM_PRESETS) expect(known.has(preset.patch.size)).toBe(true);
     });
 
     test("批量优化：空跳过、失败不连坐、空结果显形、进度回调", async () => {

@@ -10,7 +10,6 @@ import { isImeComposing } from "@/lib/keyboard-event";
 import { evaluateReferenceLimit } from "@/lib/canvas/reference-limit";
 import { evaluateWritingInput } from "@/lib/canvas/script-entry";
 import { buildRewritePresetPrompt, REWRITE_PRESET_IDS, type RewritePresetId } from "@/lib/canvas/prompt-assist";
-import { IMAGE_PARAM_PRESETS, STYLE_CHIPS, isChipActive, toggleStyleChip } from "@/lib/canvas/style-chips";
 import { buildMarkManifest, sanitizeMarkPoints } from "@/lib/canvas/compare-marks";
 import { evaluateVideoModeCompliance } from "@/lib/canvas/video-mode-compliance";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -99,7 +98,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const isEditingExistingContent = hasTextContent || hasImageContent || isCharacter;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
-    // UI 换新（泳道 B）：风格芯片/参数预设/风格模板收进工具行「风格」展开区，默认收起保面板干净。
+    // 风格模板（内置+自存）收进工具行「风格」展开区，默认收起保面板干净。
     const [styleOpen, setStyleOpen] = useState(false);
     // 生成面板可拉伸成窗（#14）：面板内编辑区高度、展开窗宽高均可拖拽调整（会话内记忆）。
     const [editorHeight, setEditorHeight] = useState(160);
@@ -362,8 +361,8 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                             aria-pressed={styleOpen}
                             className={toolButtonClass}
                             style={{ background: styleOpen ? theme.toolbar.activeBg : theme.node.fill, color: theme.node.text }}
-                            title={t("canvas.promptPanel.styleTools", { defaultValue: "风格/特效与参数预设" })}
-                            aria-label={t("canvas.promptPanel.styleTools", { defaultValue: "风格/特效与参数预设" })}
+                            title={t("canvas.promptPanel.styleTools", { defaultValue: "风格模板" })}
+                            aria-label={t("canvas.promptPanel.styleTools", { defaultValue: "风格模板" })}
                             onMouseDown={(event) => event.stopPropagation()}
                             onClick={() => setStyleOpen(!styleOpen)}
                         >
@@ -484,46 +483,6 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 </div>
             ) : null}
 
-            {mode === "image" && styleOpen ? (
-                <div className="mt-2 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px]" style={{ color: theme.node.muted }}>{t("canvas.promptPanel.styleChips", { defaultValue: "风格/特效" })}</span>
-                        {STYLE_CHIPS.map((chip) => {
-                            const active = isChipActive(prompt, chip, i18n.language);
-                            return (
-                                <button
-                                    key={chip.id}
-                                    type="button"
-                                    aria-pressed={active}
-                                    className="rounded-full border px-2 py-0.5 text-[11px] transition hover:opacity-80"
-                                    style={{ borderColor: active ? theme.selection.stroke : theme.toolbar.border, color: active ? theme.selection.stroke : theme.node.text, background: active ? theme.toolbar.activeBg : "transparent" }}
-                                    title={i18n.language.toLowerCase().startsWith("en") ? chip.fragment.en : chip.fragment.zh}
-                                    onMouseDown={(event) => event.stopPropagation()}
-                                    onClick={() => updatePrompt(toggleStyleChip(prompt, chip, i18n.language))}
-                                >
-                                    {i18n.language.toLowerCase().startsWith("en") ? chip.label.en : chip.label.zh}
-                                </button>
-                            );
-                        })}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px]" style={{ color: theme.node.muted }}>{t("canvas.promptPanel.paramPresets", { defaultValue: "参数预设" })}</span>
-                        {IMAGE_PARAM_PRESETS.map((preset) => (
-                            <button
-                                key={preset.id}
-                                type="button"
-                                className="rounded-full border px-2 py-0.5 text-[11px] transition hover:opacity-80"
-                                style={{ borderColor: theme.toolbar.border, color: theme.node.text, background: "transparent" }}
-                                title={`${preset.patch.size} · ${preset.patch.quality} · ×${preset.patch.count}`}
-                                onMouseDown={(event) => event.stopPropagation()}
-                                onClick={() => onConfigChange(node.id, { size: preset.patch.size, quality: preset.patch.quality, count: preset.patch.count })}
-                            >
-                                {i18n.language.toLowerCase().startsWith("en") ? preset.label.en : preset.label.zh}
-                            </button>
-                        ))}
-                    </div>
-                </div>
-            ) : null}
             {mode === "image" && styleOpen ? (
                 <div className="mt-1.5">
                     <CanvasStyleTemplatesBar prompt={prompt} onApply={updatePrompt} />

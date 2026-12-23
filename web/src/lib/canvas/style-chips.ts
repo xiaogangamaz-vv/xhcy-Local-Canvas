@@ -1,8 +1,8 @@
 /**
- * 风格/特效芯片 + 参数预设 + 批量优化纯逻辑（收尾批泳道 A 第 4 项）。
+ * 风格/特效芯片 + 批量优化纯逻辑（收尾批泳道 A 第 4 项）。
  * 芯片是提示词片段开关：点选把片段拼到提示词尾（逗号分隔），再点移除；
- * 片段文案自写中英双份，按界面语言取。参数预设是 size/quality/count 的一键组合，
- * 只写节点参数不触发生成。批量优化逐项调用注入的优化函数，单项失败不连坐、
+ * 片段文案自写中英双份，按界面语言取（节点面板两排预设胶囊已下线，
+ * 芯片数据供灵感面板与色彩预设继续使用）。批量优化逐项调用注入的优化函数，单项失败不连坐、
  * 失败原文逐条带回（与分镜批量同口径）；实际文本模型调用由接线方注入并先经用户确认。
  */
 
@@ -53,20 +53,6 @@ export function toggleStyleChip(prompt: string, chip: StyleChip, locale: string)
     if (!base) return fragment;
     return locale.toLowerCase().startsWith("en") ? `${base}, ${fragment}` : `${base}，${fragment}`;
 }
-
-export type ImageParamPreset = {
-    id: string;
-    label: { zh: string; en: string };
-    patch: { size: string; quality: string; count: number };
-};
-
-/** 参数预设：尺寸走 media-size 既有档位口径（1k/2k 精确像素），质量 auto/high 与图片设置面板同值域。 */
-export const IMAGE_PARAM_PRESETS: readonly ImageParamPreset[] = [
-    { id: "square-1k", label: { zh: "方图 1K ×4", en: "Square 1K ×4" }, patch: { size: "1024x1024", quality: "auto", count: 4 } },
-    { id: "portrait-2k", label: { zh: "竖图 2K ×2", en: "Portrait 2K ×2" }, patch: { size: "1360x2048", quality: "high", count: 2 } },
-    { id: "landscape-2k", label: { zh: "横图 2K ×2", en: "Landscape 2K ×2" }, patch: { size: "2048x1152", quality: "high", count: 2 } },
-    { id: "detail-4k", label: { zh: "细节 4K ×1", en: "Detail 4K ×1" }, patch: { size: "2880x2880", quality: "high", count: 1 } },
-];
 
 export type BatchOptimizeItem = { nodeId: string; title: string; prompt: string };
 

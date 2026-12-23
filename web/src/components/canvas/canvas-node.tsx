@@ -989,13 +989,15 @@ function ConnectionHandleDot({ side, visible, onMouseDown }: { side: "left" | "r
 /**
  * 节点下方宽参数面板壳（UI 换新泳道 B）：宽约节点 1.6 倍（钳 520–860 屏幕 px），
  * counter-scale 保持屏幕尺寸恒定。视口钳制：下方空间不足且上方更大时 flip 到节点上方；
- * 横向溢出时 shift 回视口内（边距 12px）。判定用节点 rect 的两侧可用空间（防 flip 振荡），
+ * 横向溢出时 shift 回视口内（边距 12px）；上下都放不下（不 flip）时纵向 shift 上移，
+ * 保证面板底边（模型胶囊/数量/生成行）不被视口底边与底部悬浮工具栏盖住
+ * （2026-12-23 用户实测遮挡）。判定用节点 rect 的两侧可用空间（防 flip 振荡），
  * shift 用面板实测 rect 增量修正（已含当前 shift，收敛到目标）。面板内容高度变化
  * （展开风格区/警告条）经 ResizeObserver 重测；缩放/节点移动经 scale 与位置依赖重测。
  */
 function NodePanelShell({ nodeId, nodeWidth, scale, positionKey, nodeRootRef, children }: { nodeId: string; nodeWidth: number; scale: number; positionKey: string; nodeRootRef: React.RefObject<HTMLDivElement | null>; children: ReactNode }) {
     const panelRef = useRef<HTMLDivElement>(null);
-    const [placement, setPlacement] = useState<{ flip: boolean; shiftX: number }>({ flip: false, shiftX: 0 });
+    const [placement, setPlacement] = useState<{ flip: boolean; shiftX: number; shiftY: number }>({ flip: false, shiftX: 0, shiftY: 0 });
     const placementRef = useRef(placement);
     placementRef.current = placement;
     const panelWidth = Math.round(Math.min(860, Math.max(520, nodeWidth * 1.6)));
@@ -1019,7 +1021,19 @@ function NodePanelShell({ nodeId, nodeWidth, scale, positionKey, nodeRootRef, ch
             else if (panelRect.right > window.innerWidth - margin) shiftX -= panelRect.right - (window.innerWidth - margin);
             // 面板比可用宽度还宽时左对齐避让边距，避免左右来回修正。
             if (panelRect.width > window.innerWidth - leftMargin - margin) shiftX += leftMargin - panelRect.left;
-            if (flip !== placementRef.current.flip || Math.abs(shiftX - placementRef.current.shiftX) > 0.5) setPlacement({ flip, shiftX });
+            // 纵向钳制：flip 切换时旧 shiftY 失效先归零重测；底边溢出上移、顶边溢出下移，
+            // 面板比视口还高时顶对齐边距（提示词区自身滚动，极端矮视口下底行靠上移钳制优先保底边）。
+            let shiftY = flip === placementRef.current.flip ? placementRef.current.shiftY : 0;
+            if (flip !== placementRef.current.flip) {
+                // 本帧 rect 还是旧 placement 的，归零后下一帧 ResizeObserver/重渲染再钳制。
+            } else if (panelRect.height > window.innerHeight - margin * 2) {
+                shiftY -= panelRect.bottom - (window.innerHeight - margin);
+            } else if (panelRect.bottom > window.innerHeight - margin) {
+                shiftY -= panelRect.bottom - (window.innerHeight - margin);
+            } else if (panelRect.top < margin) {
+                shiftY += margin - panelRect.top;
+            }
+            if (flip !== placementRef.current.flip || Math.abs(shiftX - placementRef.current.shiftX) > 0.5 || Math.abs(shiftY - placementRef.current.shiftY) > 0.5) setPlacement({ flip, shiftX, shiftY });
         };
         measure();
         const observer = new ResizeObserver(measure);
@@ -1037,7 +1051,7 @@ function NodePanelShell({ nodeId, nodeWidth, scale, positionKey, nodeRootRef, ch
             className={`absolute left-1/2 z-[70] ${placement.flip ? "bottom-full pb-4" : "top-full pt-4"}`}
             style={{
                 width: panelWidth,
-                transform: `translateX(calc(-50% + ${placement.shiftX / scale}px)) scale(${1 / scale})`,
+                transform: `translate(calc(-50% + ${placement.shiftX / scale}px), ${placement.shiftY / scale}px) scale(${1 / scale})`,
                 transformOrigin: placement.flip ? "bottom center" : "top center",
             }}
             data-node-panel={nodeId}

@@ -9,6 +9,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { imageBackgroundConfigValue, imageBackgroundMode, type ImageBackgroundMode } from "@/lib/media-size";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
+import { isFloatingLayerTarget } from "@/lib/canvas/floating-layer";
 
 type CanvasImageSettingsPopoverProps = {
     config: AiConfig;
@@ -47,6 +48,7 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
             const target = event.target;
             if (!(target instanceof Node)) return;
             if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+            if (isFloatingLayerTarget(target)) return;
             if (document.activeElement instanceof HTMLElement && panelRef.current?.contains(document.activeElement)) document.activeElement.blur();
             setOpen(false);
             onOpenChange?.(false);

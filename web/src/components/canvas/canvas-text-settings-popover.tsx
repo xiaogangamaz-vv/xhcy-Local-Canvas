@@ -9,6 +9,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { GENERATION_COUNT_MAX } from "@/lib/canvas/generation-count";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
+import { isFloatingLayerTarget } from "@/lib/canvas/floating-layer";
 
 type CanvasTextSettingsPopoverProps = {
     config: AiConfig;
@@ -33,6 +34,7 @@ export function CanvasTextSettingsPopover({ config, onConfigChange, count, onCou
         const closeOnOutsidePointer = (event: PointerEvent) => {
             const target = event.target;
             if (!(target instanceof Node) || buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+            if (isFloatingLayerTarget(target)) return;
             setOpen(false);
         };
         syncPosition();

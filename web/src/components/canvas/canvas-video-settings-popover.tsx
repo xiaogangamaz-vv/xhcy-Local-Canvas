@@ -10,6 +10,7 @@ import { VIDEO_COUNT_MAX, VIDEO_COUNT_MIN, VIDEO_QUALITY_TIER_OPTIONS, clampVide
 import { CanvasVideoPresetDialog, type VideoPresetInsertMode } from "./canvas-video-preset-dialog";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
+import { isFloatingLayerTarget } from "@/lib/canvas/floating-layer";
 
 type CanvasVideoSettingsPopoverProps = {
     config: AiConfig;
@@ -43,6 +44,7 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, onInsertPro
             const target = event.target;
             if (!(target instanceof Node)) return;
             if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+            if (isFloatingLayerTarget(target)) return;
             setOpen(false);
         };
 

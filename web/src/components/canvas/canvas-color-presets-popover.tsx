@@ -7,6 +7,7 @@ import { DIRECTOR_PRESETS, type DirectorPreset } from "@/lib/canvas/director-pre
 import { isChipActive, toggleStyleChip, type StyleChip } from "@/lib/canvas/style-chips";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { isFloatingLayerTarget } from "@/lib/canvas/floating-layer";
 
 /**
  * 色彩预设网格（UI 换新泳道 B，图4）：分类胶囊 + 搜索 + 缩略卡网格 + 卡底色板条。
@@ -56,6 +57,7 @@ export function CanvasColorPresetsPopover({ prompt, onApply }: { prompt: string;
             const target = event.target;
             if (!(target instanceof Node)) return;
             if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+            if (isFloatingLayerTarget(target)) return;
             setOpen(false);
         };
         syncPosition();

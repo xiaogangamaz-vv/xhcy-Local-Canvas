@@ -8,6 +8,7 @@ import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel, normalizeMinimaxAud
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { isFloatingLayerTarget } from "@/lib/canvas/floating-layer";
 
 export type CanvasAudioSettingKey = "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" | "audioEmotion" | "audioPitch" | "audioVol" | "audioModifyPitch" | "audioModifyIntensity" | "audioModifyTimbre" | "audioSoundEffect";
 
@@ -32,6 +33,7 @@ export function CanvasAudioSettingsPopover({ config, onConfigChange, buttonClass
             const target = event.target;
             if (!(target instanceof Node)) return;
             if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+            if (isFloatingLayerTarget(target)) return;
             setOpen(false);
         };
 
