@@ -1,9 +1,10 @@
-import { App, Button, Form, Input, Modal, Radio, Select, Switch, Tabs } from "antd";
+import { App, Button, Form, Input, Modal, Radio, Select, Switch } from "antd";
 import { Download, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
+import { PanelTabs, StatusTag } from "@/components/panel-ui";
 import { videoResolutionOptions } from "@/components/video-settings-panel";
 import { ChannelEditorDrawer } from "@/components/layout/channel-editor-drawer";
 import { ConfigLocalProxy } from "@/components/layout/config-local-proxy";
@@ -12,7 +13,21 @@ import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution } from "@/lib/media-size";
-import { createModelChannel, isSelectableTextModel, modelOptionLabel, modelOptionsFromChannels, normalizeModelOptionValue, selectableModelsByCapability, LOCAL_PROXY_PACKAGE, useConfigStore, type AiConfig, type ApiCallFormat, type ConfigTabKey, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import {
+    createModelChannel,
+    isSelectableTextModel,
+    modelOptionLabel,
+    modelOptionsFromChannels,
+    normalizeModelOptionValue,
+    selectableModelsByCapability,
+    LOCAL_PROXY_PACKAGE,
+    useConfigStore,
+    type AiConfig,
+    type ApiCallFormat,
+    type ConfigTabKey,
+    type ModelCapability,
+    type ModelChannel,
+} from "@/stores/use-config-store";
 import { useCanvasPreferencesStore } from "@/stores/use-canvas-preferences-store";
 
 type ModelGroup = {
@@ -34,6 +49,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const configInputRef = useRef<HTMLInputElement>(null);
     const [activeTab, setActiveTab] = useState<ConfigTabKey>(initialTab);
     const [editingChannelId, setEditingChannelId] = useState("");
+    const [deletingChannel, setDeletingChannel] = useState<ModelChannel | null>(null);
     const config = useConfigStore((state) => state.config);
     // 悬停播放/默认工具是用户级观看偏好，与画布工具栏外观设置同一 store，不造第二份。
     const videoHoverPlay = useCanvasPreferencesStore((state) => state.videoHoverPlay);
@@ -95,8 +111,8 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
 
     return (
         <>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-3 dark:border-stone-800">
-                <div className="text-xs text-stone-500">{t("config.fileSecurity")}</div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
+                <div className="text-xs text-muted-foreground">{t("config.fileSecurity")}</div>
                 <div className="flex gap-2">
                     <Button icon={<Upload className="size-4" />} onClick={() => configInputRef.current?.click()}>
                         {t("config.import")}
@@ -107,7 +123,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                     <input ref={configInputRef} type="file" accept="application/json,.json" className="hidden" onChange={(event) => event.target.files?.[0] && void loadConfigFile(event.target.files[0])} />
                 </div>
             </div>
-            <Tabs
+            <PanelTabs
                 activeKey={activeTab}
                 onChange={(key) => setActiveTab(key as ConfigTabKey)}
                 items={[
@@ -117,25 +133,28 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                         children: (
                             <div>
                                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                                    <div className="text-xs text-stone-500">{t("config.channels.description")}</div>
+                                    <div className="text-xs text-muted-foreground">{t("config.channels.description")}</div>
                                     <Button type="primary" icon={<Plus className="size-4" />} onClick={addChannel}>
                                         {t("config.channels.add")}
                                     </Button>
                                 </div>
                                 <div className="space-y-2">
                                     {config.channels.map((channel) => (
-                                        <div key={channel.id} className="flex items-center justify-between gap-3 rounded-lg border border-stone-200 px-4 py-3 dark:border-stone-800">
+                                        <div key={channel.id} className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-card-foreground transition-colors hover:bg-accent/60">
                                             <div className="min-w-0">
                                                 <div className="truncate text-sm font-semibold">{channel.name || t("config.channels.unnamed")}</div>
-                                                <div className="mt-1 truncate text-xs text-stone-500">
-                                                    {apiFormatLabel(channel.apiFormat)} · {t("config.channels.modelCount", { count: channel.models.length })} · {channel.baseUrl || t("config.channels.missingUrl")}
+                                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                                                    <StatusTag>{apiFormatLabel(channel.apiFormat)}</StatusTag>
+                                                    <StatusTag>{t("config.channels.modelCount", { count: channel.models.length })}</StatusTag>
+                                                    {channel.baseUrl ? <span className="min-w-0 truncate">{channel.baseUrl}</span> : <StatusTag tone="warning">{t("config.channels.missingUrl")}</StatusTag>}
+                                                    {!channel.apiKey.trim() ? <StatusTag tone="warning">{t("config.channels.missingKey", { defaultValue: "未填 API Key" })}</StatusTag> : null}
                                                 </div>
                                             </div>
                                             <div className="flex shrink-0 gap-2">
                                                 <Button size="small" icon={<Pencil className="size-3.5" />} onClick={() => setEditingChannelId(channel.id)}>
                                                     {t("common.edit")}
                                                 </Button>
-                                                <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => deleteChannel(channel.id)} />
+                                                <Button size="small" danger icon={<Trash2 className="size-3.5" />} aria-label={t("common.delete")} onClick={() => setDeletingChannel(channel)} />
                                             </div>
                                         </div>
                                     ))}
@@ -157,7 +176,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                         label: t("config.tabs.preferences"),
                         children: (
                             <Form layout="vertical" requiredMark={false}>
-                                <div className="mb-2 text-sm font-semibold">{t("config.preferences.defaultModels")}</div>
+                                <div className="mb-3 text-sm font-semibold">{t("config.preferences.defaultModels")}</div>
                                 <div className="mb-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                                     {modelGroups.map((group) => (
                                         <Form.Item key={group.modelKey} label={t(group.labelKey)} className="mb-0">
@@ -186,7 +205,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                         ]}
                                     />
                                 </Form.Item>
-                                <div className="mb-2 text-sm font-semibold">{t("config.preferences.generation")}</div>
+                                <div className="mt-6 mb-3 text-sm font-semibold">{t("config.preferences.generation")}</div>
                                 <div className="grid gap-4 md:grid-cols-4">
                                     <Form.Item label={t("config.preferences.canvasImageCount")} extra={t("config.preferences.canvasImageCountDescription")} className="mb-4">
                                         <Input
@@ -234,7 +253,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                         </Radio>
                                     </Radio.Group>
                                 </Form.Item>
-                                <div className="mb-2 text-sm font-semibold">{t("config.preferences.canvas")}</div>
+                                <div className="mt-6 mb-3 text-sm font-semibold">{t("config.preferences.canvas")}</div>
                                 <Form.Item label={t("config.preferences.defaultCanvasTool")} extra={t("config.preferences.defaultCanvasToolDescription")} className="mb-4 md:max-w-md">
                                     <Radio.Group value={defaultCanvasTool} onChange={(event) => setDefaultCanvasTool(event.target.value)} className="flex gap-4">
                                         <Radio value="pan">{t("canvas.toolbar.pan")}</Radio>
@@ -242,13 +261,13 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                     </Radio.Group>
                                 </Form.Item>
                                 <Form.Item className="mb-4">
-                                    <div className="flex items-center justify-between gap-3">
+                                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-muted/40 px-4 py-3">
                                         <span className="text-sm">{t("canvas.toolbar.videoHoverPlay")}</span>
                                         <Switch checked={videoHoverPlay} onChange={setVideoHoverPlay} />
                                     </div>
                                 </Form.Item>
                                 <Form.Item className="mb-4">
-                                    <div className="flex items-center justify-between gap-3">
+                                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-muted/40 px-4 py-3">
                                         <span className="text-sm">{t("config.preferences.autoFocusOnSelect")}</span>
                                         <Switch checked={config.autoFocusOnSelect} onChange={(checked) => updateConfig("autoFocusOnSelect", checked)} />
                                     </div>
@@ -281,6 +300,29 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                     </Button>
                 </div>
             ) : null}
+            <Modal
+                open={Boolean(deletingChannel)}
+                centered
+                title={t("config.channels.deleteTitle", { defaultValue: "删除渠道" })}
+                onCancel={() => setDeletingChannel(null)}
+                footer={
+                    <>
+                        <Button onClick={() => setDeletingChannel(null)}>{t("common.cancel")}</Button>
+                        <Button
+                            danger
+                            type="primary"
+                            onClick={() => {
+                                if (deletingChannel) deleteChannel(deletingChannel.id);
+                                setDeletingChannel(null);
+                            }}
+                        >
+                            {t("common.delete")}
+                        </Button>
+                    </>
+                }
+            >
+                <p className="text-sm leading-6 text-muted-foreground">{t("config.channels.deleteDescription", { name: deletingChannel?.name || t("config.channels.unnamed"), defaultValue: "确定删除渠道「{{name}}」吗？该渠道的模型配置会一并移除。" })}</p>
+            </Modal>
             <ChannelEditorDrawer open={Boolean(editingChannel)} channel={editingChannel} onSave={saveChannel} onClose={() => setEditingChannelId("")} />
         </>
     );
@@ -296,7 +338,7 @@ export function AppConfigModal() {
             title={
                 <div>
                     <div className="text-lg font-semibold">{t("config.title")}</div>
-                    <div className="mt-1 text-xs font-normal text-stone-500">{t("config.modalDescription")}</div>
+                    <div className="mt-1 text-xs font-normal text-muted-foreground">{t("config.modalDescription")}</div>
                 </div>
             }
             open={isConfigOpen}
@@ -304,6 +346,7 @@ export function AppConfigModal() {
             centered
             onCancel={() => setConfigDialogOpen(false)}
             styles={{ body: { maxHeight: "72vh", overflowY: "auto", paddingRight: 12 } }}
+            classNames={{ body: "thin-scrollbar" }}
             footer={null}
         >
             <AppConfigPanel showDoneButton initialTab={configTab} />

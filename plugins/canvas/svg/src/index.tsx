@@ -91,6 +91,8 @@ export default definePlugin({
             minimapColor: "#14b8a6",
             // 背景/边框透明,矢量图直接融入画布
             transparentBackground: true,
+            // 卡内自带编辑面，单击不落宿主 image 生图面板（批2 PL11/PL13 错位修复）
+            hidePanel: true,
             Content: SvgContent,
         },
     ],

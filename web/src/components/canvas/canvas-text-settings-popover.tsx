@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { reasoningEffortLabel, TextSettingsPanel, type TextSettingKey, type TextSettingValue } from "@/components/text-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { GENERATION_COUNT_MAX } from "@/lib/canvas/generation-count";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 
@@ -96,7 +97,7 @@ function TextSettingsPortal({ buttonRect, panelRef, placement, theme, config, co
             {onCountChange ? (
                 <div className="mt-4 space-y-2.5">
                     <div className="text-sm font-medium" style={{ color: theme.node.muted }}>{t("settingsPanels.text.count")}</div>
-                    <InputNumber className="w-full" min={1} max={15} precision={0} value={count} onChange={(value) => onCountChange(value || 1)} />
+                    <InputNumber className="w-full" min={1} max={GENERATION_COUNT_MAX} precision={0} value={count} onChange={(value) => onCountChange(value || 1)} />
                 </div>
             ) : null}
         </div>,

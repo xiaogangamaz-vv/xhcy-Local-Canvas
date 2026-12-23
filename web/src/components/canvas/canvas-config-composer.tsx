@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
-import { Button, Image } from "antd";
-import { FileText, Group, Image as ImageIcon, Music2, Search, Video, X } from "lucide-react";
+import { Dropdown, Image } from "antd";
+import { ChevronDown, FileText, Group, Image as ImageIcon, Languages, LoaderCircle, Music2, Search, Sparkles, Video, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
@@ -17,6 +17,13 @@ import { AudioAuditionButton } from "./canvas-prompt-chip-input";
 import { copyChipSelection, dropChip, makeChipDraggable } from "@/lib/canvas/prompt-chip-dom";
 import { createPromptHistory, filterMentionCandidates, pushPromptHistory, redoPromptHistory, undoPromptHistory } from "@/lib/canvas/prompt-editor-history";
 import { DirectorPicker } from "./director-picker";
+import { CanvasPromptLibrary } from "./canvas-prompt-library";
+import { CanvasColorPresetsPopover } from "./canvas-color-presets-popover";
+import { ConfigGenerateButton, ConfigModelControls, buildConfigNodeConfig } from "./canvas-config-node-panel";
+import { GenerationConfigHint } from "./generation-config-hint";
+import { usePromptAssist } from "./use-prompt-assist";
+import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { clampGenerationCount, generationCountMax } from "@/lib/canvas/generation-count";
 import { AutoLinkBar, useAutoLink } from "./use-autolink";
 import { SlashMenu } from "./slash-menu";
 import { applySlashCommand, filterSlashCommands, matchSlashQuery, slashCommandsForMode, type SlashCommandId } from "@/lib/canvas/slash-commands";
@@ -57,6 +64,14 @@ type CanvasConfigComposerProps = {
     onAutoLinkRemove?: (nodeId: string, sourceNodeId: string) => void;
     /** Slash 指令预填的参数补丁（画幅等）写回配置节点。 */
     onSlashConfigPatch?: (patch: Partial<CanvasNodeMetadata>) => void;
+    /** 配置节点本体 + 生成接线（批2 CF14/CF15）：宿主传入才渲染工具行优化/翻译与底行
+        模型胶囊/数量/白色生成钮，与普通节点提示词面板同构；未接线不渲染假入口。 */
+    node?: CanvasNodeData;
+    isRunning?: boolean;
+    canGenerate?: boolean;
+    onConfigChange?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
+    onGenerate?: (nodeId: string) => void;
+    onStop?: (nodeId: string) => void;
 };
 
 type Token =
@@ -70,7 +85,7 @@ type MentionState = {
 // @ 引用正则的唯一定义在 lib/canvas/reference-usage（生成侧与未用判定共用同一份），这里只转发保持旧入口。
 export { CONFIG_REFERENCE_PATTERN };
 
-export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, onAddReference, directorSelections, onDirectorSelectionsChange, stylePalette, styleGrading, onStylePaletteChange, onStyleGradingChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange, mode, onFocusNode, onAutoLinkReference, onAutoLinkRemove, onSlashConfigPatch }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, onAddReference, directorSelections, onDirectorSelectionsChange, stylePalette, styleGrading, onStylePaletteChange, onStyleGradingChange, referenceRoles, referenceOrder, onReferenceRolesChange, onReferenceOrderChange, mode, onFocusNode, onAutoLinkReference, onAutoLinkRemove, onSlashConfigPatch, node, isRunning = false, canGenerate = false, onConfigChange, onGenerate, onStop }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
@@ -237,23 +252,46 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
         emit(serializeEditor(editor), true);
     };
 
+    const globalConfig = useEffectiveConfig();
+    const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
+    const effectiveMode = mode || "image";
+    const nodeConfig = node ? buildConfigNodeConfig(globalConfig, node, effectiveMode) : null;
+    const { assistAction, runPromptAssist } = usePromptAssist({ node: node ?? { id: nodeId, type: "config", title: "", position: { x: 0, y: 0 }, width: 0, height: 0 }, mode: effectiveMode, prompt: value, onApply: onChange });
+    const currentCount = node ? clampGenerationCount(effectiveMode === "text" ? node.metadata?.textCount || 1 : node.metadata?.count || Number(nodeConfig?.count) || 1, effectiveMode) : 1;
+    const toolButtonClass = "grid size-9 shrink-0 place-items-center rounded-xl transition hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40";
+    const toolButtonStyle = { background: theme.node.fill, color: theme.node.text } as const;
+
     const stopCanvasInteraction = (event: PointerEvent | MouseEvent) => event.stopPropagation();
 
     return (
         <div
             data-canvas-no-zoom
-            className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
+            className="rounded-[20px] border p-3.5 shadow-2xl backdrop-blur"
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={stopCanvasInteraction}
             onPointerDown={stopCanvasInteraction}
             onWheel={(event) => event.stopPropagation()}
         >
-            <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-baseline gap-2">
-                    <div className="shrink-0 text-xs font-semibold">{t("canvas.composer.title")}</div>
-                    <div className="truncate text-[11px] opacity-55">{t("canvas.composer.description")}</div>
-                </div>
-                <Button size="small" type="text" className="!h-7 !w-7 !min-w-7 !p-0" icon={<X className="size-3.5" />} onClick={onClose} />
+            {/* 工具行（批2 CF14，与提示词面板同序同形：工具行/参考条/提示词/底行）：
+                提示词库/优化/翻译/色彩预设（生图模式）+ 右端关闭；无节点标题行（CF11）。 */}
+            <div className="mb-1 flex items-center gap-1.5">
+                <CanvasPromptLibrary onSelect={onChange} />
+                {node && effectiveMode !== "audio" ? (
+                    <>
+                        <button type="button" className={toolButtonClass} style={toolButtonStyle} disabled={!value.trim() || Boolean(assistAction)} title={!value.trim() ? t("canvas.promptPanel.assistEmpty") : t("canvas.promptPanel.optimizeTitle")} aria-label={t("canvas.promptPanel.optimize")} onMouseDown={(event) => event.stopPropagation()} onClick={() => void runPromptAssist("optimize")}>
+                            {assistAction === "optimize" ? <LoaderCircle className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+                        </button>
+                        <button type="button" className={toolButtonClass} style={toolButtonStyle} disabled={!value.trim() || Boolean(assistAction)} title={!value.trim() ? t("canvas.promptPanel.assistEmpty") : t("canvas.promptPanel.translateTitle")} aria-label={t("canvas.promptPanel.translate")} onMouseDown={(event) => event.stopPropagation()} onClick={() => void runPromptAssist("translate")}>
+                            {assistAction === "translate" ? <LoaderCircle className="size-4 animate-spin" /> : <Languages className="size-4" />}
+                        </button>
+                    </>
+                ) : null}
+                {effectiveMode === "image" ? <CanvasColorPresetsPopover prompt={value} onApply={onChange} /> : null}
+                <span className="flex-1" />
+                <button type="button" className={toolButtonClass} style={toolButtonStyle} title={t("common.close", { defaultValue: "关闭" })} aria-label={t("common.close", { defaultValue: "关闭" })} onMouseDown={(event) => event.stopPropagation()} onClick={onClose}>
+                    <X className="size-4" />
+                </button>
             </div>
             <CanvasNodeReferenceBar nodeId={nodeId} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} onAddReference={onAddReference} annotation={referenceAnnotation} mode={mode} mentionText={value} onFocusNode={onFocusNode} />
             <div className="relative rounded-xl">
@@ -388,6 +426,34 @@ export function CanvasConfigComposer({ nodeId, nodes, connections = [], value, i
                     document.addEventListener("pointercancel", stop, { signal: controller.signal });
                 }}
             />
+            {node && nodeConfig && onConfigChange && onGenerate && onStop ? (
+                <>
+                    <GenerationConfigHint config={nodeConfig} className="mt-2" />
+                    {/* 底行（批2 CF15）：左模型胶囊+参数、右数量+白色生成钮（无价格），与提示词面板同构。 */}
+                    <div className="mt-2.5 flex min-w-0 items-center justify-between gap-2">
+                        <ConfigModelControls node={node} config={nodeConfig} mode={effectiveMode} onConfigChange={onConfigChange} compact />
+                        <div className="flex shrink-0 items-center gap-2">
+                            <Dropdown
+                                trigger={["click"]}
+                                menu={{
+                                    items: Array.from({ length: generationCountMax(effectiveMode) }, (_, index) => index + 1).map((count) => ({
+                                        key: String(count),
+                                        label: `${count}x`,
+                                        onClick: () => onConfigChange(node.id, effectiveMode === "text" ? { textCount: count } : { count }),
+                                    })),
+                                    selectedKeys: [String(currentCount)],
+                                }}
+                            >
+                                <button type="button" className="flex h-10 items-center gap-0.5 rounded-full px-2.5 text-[13px] font-semibold transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} title={t("canvas.videoParams.count")} aria-label={t("canvas.videoParams.count")} onMouseDown={(event) => event.stopPropagation()}>
+                                    {currentCount}x
+                                    <ChevronDown className="size-3.5 opacity-60" />
+                                </button>
+                            </Dropdown>
+                            <ConfigGenerateButton isRunning={isRunning} disabled={!isRunning && !canGenerate} onClick={() => (isRunning ? onStop(node.id) : isAiConfigReady(nodeConfig, nodeConfig.model) ? onGenerate(node.id) : openConfigDialog(true))} />
+                        </div>
+                    </div>
+                </>
+            ) : null}
             {onDirectorSelectionsChange ? <DirectorPicker selections={cleanDirectorSelections} onSelectionsChange={onDirectorSelectionsChange} palette={stylePalette} gradingId={styleGrading} onPaletteChange={onStylePaletteChange} onGradingChange={onStyleGradingChange} /> : null}
             {imagePreview ? <Image src={imagePreview} alt={t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>

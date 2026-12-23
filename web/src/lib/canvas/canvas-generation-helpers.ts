@@ -10,6 +10,7 @@ import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-p
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import type { ReferenceImage } from "@/types/image";
 import { CanvasNodeType, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
+import { clampGenerationCount } from "@/lib/canvas/generation-count";
 
 export const NODE_STATUS_IDLE = "idle" as const;
 export const NODE_STATUS_LOADING = "loading" as const;
@@ -148,7 +149,7 @@ export async function hydrateAssistantImages(sessions: CanvasAssistantSession[])
 }
 
 export function getGenerationCount(count: string) {
-    return Math.max(1, Math.min(15, Math.floor(Math.abs(Number(count)) || 1)));
+    return clampGenerationCount(count);
 }
 
 export function getInputSummary(inputs: NodeGenerationInput[]) {

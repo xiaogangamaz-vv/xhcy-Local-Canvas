@@ -6,8 +6,8 @@ import { join } from "node:path";
 /**
  * 快捷键映射一致性（审计缺口：此前只有方向键移动的局部单测，整张快捷键表零对账）。
  *
- * 产品有两处「声明」：顶栏快捷键弹窗（canvas-top-bar.tsx，全量表）与缩放控件
- * 弹窗（canvas-zoom-controls.tsx，子集）；「绑定」分散在画布页 keydown 处理
+ * 产品只有一处「声明」：合并后的快捷键说明（canvas-shortcuts-dialog.tsx，全量表，
+ * 批1 起顶栏/缩放双 Modal 合并为一份）；「绑定」分散在画布页 keydown 处理
  * （project.tsx）、Chrome 快捷键 effect（Ctrl/Cmd+J）、xhcy-canvas 的
  * Space/Ctrl 状态跟踪与滚轮缩放里。本文件把声明与绑定逐项对账：
  * 任一侧单独改动（弹窗加了新键但没实现、或实现改了键但弹窗没跟）都会在这里变红。
@@ -18,7 +18,8 @@ import { join } from "node:path";
 const DIR = (import.meta as unknown as { dir: string }).dir;
 const read = (relative: string) => readFileSync(join(DIR, relative), "utf8");
 
-const TOPBAR = read("./canvas-top-bar.tsx");
+const TOPBAR = read("./canvas-shortcuts-dialog.tsx");
+const TOPBAR_SHELL = read("./canvas-top-bar.tsx");
 const ZOOM = read("./canvas-zoom-controls.tsx");
 const PAGE = read("../../pages/canvas/project.tsx");
 const XHCY = read("./xhcy-canvas.tsx");
@@ -39,8 +40,16 @@ type Row = {
 
 const ROWS: Row[] = [
     {
+        name: "command palette (Ctrl/Cmd+K)",
+        declaration: 'keys: ["Ctrl / Cmd", "K"]',
+        bindings: [
+            ["chrome effect", /event\.key\.toLowerCase\(\) === "k"/],
+            ["chrome effect", /toggleCommandPalette\(\)/],
+        ],
+    },
+    {
         name: "undo (Ctrl/Cmd+Z)",
-        declaration: 'keys={["Ctrl / Cmd", "Z"]}',
+        declaration: 'keys: ["Ctrl / Cmd", "Z"]',
         bindings: [
             ["page handler", /key === "z"/],
             ["page handler", /undoCanvas\(\)/],
@@ -48,7 +57,7 @@ const ROWS: Row[] = [
     },
     {
         name: "redo (Ctrl/Cmd+Shift+Z)",
-        declaration: 'keys={["Ctrl / Cmd", "Shift", "Z"]}',
+        declaration: 'keys: ["Ctrl / Cmd", "Shift", "Z"]',
         bindings: [
             ["page handler", /key === "z"/],
             ["page handler", /event\.shiftKey\) redoCanvas\(\)/],
@@ -56,7 +65,7 @@ const ROWS: Row[] = [
     },
     {
         name: "redo (Ctrl/Cmd+Y)",
-        declaration: 'keys={["Ctrl / Cmd", "Y"]}',
+        declaration: 'keys: ["Ctrl / Cmd", "Y"]',
         bindings: [
             ["page handler", /key === "y"/],
             ["page handler", /redoCanvas\(\)/],
@@ -64,7 +73,7 @@ const ROWS: Row[] = [
     },
     {
         name: "select all (Ctrl/Cmd+A)",
-        declaration: 'keys={["Ctrl / Cmd", "A"]}',
+        declaration: 'keys: ["Ctrl / Cmd", "A"]',
         bindings: [
             ["page handler", /key === "a"/],
             ["page handler", /setSelectedNodeIds\(new Set\(nodesRef\.current\.map/],
@@ -72,7 +81,7 @@ const ROWS: Row[] = [
     },
     {
         name: "copy / paste (Ctrl/Cmd+C / V)",
-        declaration: 'keys={["Ctrl / Cmd", "C / V"]}',
+        declaration: 'keys: ["Ctrl / Cmd", "C / V"]',
         bindings: [
             ["page handler", /key === "c"/],
             ["page handler", /copySelectedNodes\(\)/],
@@ -82,7 +91,7 @@ const ROWS: Row[] = [
     },
     {
         name: "group (Ctrl/Cmd+G)",
-        declaration: 'keys={["Ctrl / Cmd", "G"]}',
+        declaration: 'keys: ["Ctrl / Cmd", "G"]',
         bindings: [
             ["page handler", /key === "g"/],
             ["page handler", /groupSelection\(\)/],
@@ -90,7 +99,7 @@ const ROWS: Row[] = [
     },
     {
         name: "ungroup (Ctrl/Cmd+Shift+G)",
-        declaration: 'keys={["Ctrl / Cmd", "Shift", "G"]}',
+        declaration: 'keys: ["Ctrl / Cmd", "Shift", "G"]',
         bindings: [
             ["page handler", /key === "g"/],
             ["page handler", /ungroupSelection\(\)/],
@@ -98,7 +107,7 @@ const ROWS: Row[] = [
     },
     {
         name: "open agent (Ctrl+J, binding also accepts Cmd+J)",
-        declaration: 'keys={["Ctrl", "J"]}',
+        declaration: 'keys: ["Ctrl", "J"]',
         bindings: [
             ["chrome effect", /event\.key\.toLowerCase\(\) === "j"/],
             ["chrome effect", /toggleAgentPanel\(\)/],
@@ -106,7 +115,7 @@ const ROWS: Row[] = [
     },
     {
         name: "delete (Delete / Backspace)",
-        declaration: 'keys={["Delete / Backspace"]}',
+        declaration: 'keys: ["Delete / Backspace"]',
         bindings: [
             ["page handler", /event\.key === "Delete"/],
             ["page handler", /event\.key === "Backspace"/],
@@ -115,7 +124,7 @@ const ROWS: Row[] = [
     },
     {
         name: "escape clears selection and transient UI",
-        declaration: 'keys={["Esc"]}',
+        declaration: 'keys: ["Esc"]',
         bindings: [
             ["page handler", /event\.key === "Escape"/],
             ["page handler", /setSelectionBox\(null\)/],
@@ -123,7 +132,7 @@ const ROWS: Row[] = [
     },
     {
         name: "space (hold) + drag toggles the pan tool",
-        declaration: 'keys={["Ctrl / Space", t("canvas.shortcut.drag")]}',
+        declaration: 'keys: ["Ctrl / Space", t("canvas.shortcut.drag")]',
         bindings: [
             ["xhcy-canvas", /event\.code !== "Space"/],
             ["xhcy-canvas", /setIsSpacePressed\(true\)/],
@@ -133,7 +142,7 @@ const ROWS: Row[] = [
     },
     {
         name: "mouse wheel zooms",
-        declaration: 'keys={[t("canvas.shortcut.wheel")]}',
+        declaration: 'keys: [t("canvas.shortcut.wheel")]',
         bindings: [
             ["xhcy-canvas", /const handleWheel/],
             ["xhcy-canvas", /event\.deltaY/],
@@ -142,24 +151,24 @@ const ROWS: Row[] = [
     },
     {
         name: "zoom slider gives precise zoom",
-        declaration: 'keys={[t("canvas.shortcut.zoomSlider")]}',
+        declaration: 'keys: [t("canvas.shortcut.zoomSlider")]',
         bindings: [["zoom controls", /type="range"/], ["zoom controls", /onScaleChange\(/]],
     },
     {
         name: "drag on empty canvas box-selects",
-        declaration: 'keys={[t("canvas.shortcut.drag")]} value={t("canvas.shortcut.boxSelect")}',
+        declaration: 'keys: [t("canvas.shortcut.drag")], value: t("canvas.shortcut.boxSelect")',
         bindings: [["page", /setSelectionBox\(/]],
     },
     {
         name: "shift/cmd + click adds to the selection",
-        declaration: 'keys={["Shift / Cmd", t("canvas.shortcut.click")]}',
+        declaration: 'keys: ["Shift / Cmd", t("canvas.shortcut.click")]',
         bindings: [["page", /event\.shiftKey \|\| event\.metaKey \|\| event\.ctrlKey/]],
     },
     {
         // TG-SC1 (closed 2026-12-13): arrow-key move was bound in canvas-node.tsx
         // but declared in neither table; now declared in the top-bar table.
         name: "arrow keys move the selected nodes (TG-SC1)",
-        declaration: 'keys={["↑ ↓ ← →"]} value={t("canvas.shortcut.moveSelected")}',
+        declaration: 'keys: ["↑ ↓ ← →"], value: t("canvas.shortcut.moveSelected")',
         bindings: [
             ["canvas node", /ARROW_DELTAS/],
             ["canvas node", /const delta = ARROW_DELTAS\[event\.key\]/],
@@ -168,36 +177,36 @@ const ROWS: Row[] = [
     {
         // TG-SC2 (closed 2026-12-13): Enter-to-open-panel, same drift, same fix.
         name: "enter opens the focused node's panel (TG-SC2)",
-        declaration: 'keys={["Enter"]} value={t("canvas.shortcut.openNodePanel")}',
+        declaration: 'keys: ["Enter"], value: t("canvas.shortcut.openNodePanel")',
         bindings: [
             ["canvas node", /event\.key === "Enter"/],
             ["canvas node", /pluginContext\?\.openPanel\(\)/],
         ],
     },
     // 第二批新增（泳道A）：分类在 canvas-shell-actions，绑定证据为 handler 分支 + 分类函数。
-    { name: "tab creates a node", declaration: 'keys={["Tab"]} value={t("canvas.shortcut.createNode")}', bindings: [["page handler", /classifyShellShortcut\(event\)/], ["page handler", /shellAction === "createNode"/]] },
-    { name: "duplicate selection (Ctrl/Cmd+D)", declaration: 'keys={["Ctrl / Cmd", "D"]} value={t("canvas.shortcut.duplicate")}', bindings: [["page handler", /shellAction === "duplicateSelection"/], ["page handler", /duplicateSelectedNodes\(\)/]] },
-    { name: "alt + drag duplicates node", declaration: 'keys={["Alt", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.altDuplicate")}', bindings: [["page", /altDuplicate: event\.altKey/]] },
-    { name: "merge groups (Ctrl/Cmd+Alt+G)", declaration: 'keys={["Ctrl / Cmd", "Alt", "G"]} value={t("canvas.shortcut.mergeGroups")}', bindings: [["page handler", /shellAction === "mergeGroups"/], ["page handler", /mergeSelectedGroups\(\)/]] },
-    { name: "keyboard connect mode (Ctrl/Cmd+L)", declaration: 'keys={["Ctrl / Cmd", "L"]} value={t("canvas.shortcut.connectMode")}', bindings: [["page handler", /shellAction === "connectMode"/], ["page handler", /startKeyboardConnect\(\)/]] },
-    { name: "search nodes (Ctrl/Cmd+F)", declaration: 'keys={["Ctrl / Cmd", "F"]} value={t("canvas.shortcut.searchNodes")}', bindings: [["page handler", /shellAction === "searchNodes"/], ["page handler", /setNodeSearchOpen\(true\)/]] },
-    { name: "select tool (V)", declaration: 'keys={["V"]} value={t("canvas.shortcut.toolSelect")}', bindings: [["page handler", /shellAction === "toolSelect"/]] },
-    { name: "pan tool (H)", declaration: 'keys={["H"]} value={t("canvas.shortcut.toolPan")}', bindings: [["page handler", /shellAction === "toolPan"/]] },
-    { name: "hold space + drag pans", declaration: 'keys={["Space", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.spacePan")}', bindings: [["page", /spacePanRef\.current\.held = true/]] },
-    { name: "fit canvas (Ctrl/Cmd+0)", declaration: 'keys={["Ctrl / Cmd", "0"]} value={t("canvas.shortcut.fitCanvas")}', bindings: [["page handler", /shellAction === "fitCanvas"/], ["page handler", /resetViewport\(\)/]] },
-    { name: "fit selection (.)", declaration: 'keys={["."]} value={t("canvas.shortcut.fitSelection")}', bindings: [["page handler", /shellAction === "fitSelection"/], ["page handler", /fitViewportToNodes\(selected, size\)/]] },
+    { name: "tab creates a node", declaration: 'keys: ["Tab"], value: t("canvas.shortcut.createNode")', bindings: [["page handler", /classifyShellShortcut\(event\)/], ["page handler", /shellAction === "createNode"/]] },
+    { name: "duplicate selection (Ctrl/Cmd+D)", declaration: 'keys: ["Ctrl / Cmd", "D"], value: t("canvas.shortcut.duplicate")', bindings: [["page handler", /shellAction === "duplicateSelection"/], ["page handler", /duplicateSelectedNodes\(\)/]] },
+    { name: "alt + drag duplicates node", declaration: 'keys: ["Alt", t("canvas.shortcut.drag")], value: t("canvas.shortcut.altDuplicate")', bindings: [["page", /altDuplicate: event\.altKey/]] },
+    { name: "merge groups (Ctrl/Cmd+Alt+G)", declaration: 'keys: ["Ctrl / Cmd", "Alt", "G"], value: t("canvas.shortcut.mergeGroups")', bindings: [["page handler", /shellAction === "mergeGroups"/], ["page handler", /mergeSelectedGroups\(\)/]] },
+    { name: "keyboard connect mode (Ctrl/Cmd+L)", declaration: 'keys: ["Ctrl / Cmd", "L"], value: t("canvas.shortcut.connectMode")', bindings: [["page handler", /shellAction === "connectMode"/], ["page handler", /startKeyboardConnect\(\)/]] },
+    { name: "search nodes (Ctrl/Cmd+F)", declaration: 'keys: ["Ctrl / Cmd", "F"], value: t("canvas.shortcut.searchNodes")', bindings: [["page handler", /shellAction === "searchNodes"/], ["page handler", /setNodeSearchOpen\(true\)/]] },
+    { name: "select tool (V)", declaration: 'keys: ["V"], value: t("canvas.shortcut.toolSelect")', bindings: [["page handler", /shellAction === "toolSelect"/]] },
+    { name: "pan tool (H)", declaration: 'keys: ["H"], value: t("canvas.shortcut.toolPan")', bindings: [["page handler", /shellAction === "toolPan"/]] },
+    { name: "hold space + drag pans", declaration: 'keys: ["Space", t("canvas.shortcut.drag")], value: t("canvas.shortcut.spacePan")', bindings: [["page", /spacePanRef\.current\.held = true/]] },
+    { name: "fit canvas (Ctrl/Cmd+0)", declaration: 'keys: ["Ctrl / Cmd", "0"], value: t("canvas.shortcut.fitCanvas")', bindings: [["page handler", /shellAction === "fitCanvas"/], ["page handler", /resetViewport\(\)/]] },
+    { name: "fit selection (.)", declaration: 'keys: ["."], value: t("canvas.shortcut.fitSelection")', bindings: [["page handler", /shellAction === "fitSelection"/], ["page handler", /fitViewportToNodes\(selected, size\)/]] },
     // LibTV 对照补齐：画布整理快捷键，分类在 canvas-shell-actions（tidyCanvas）。
-    { name: "tidy canvas (Shift+Alt/Option+F)", declaration: 'keys={["Shift", "Alt / Option", "F"]} value={t("canvas.shortcut.tidyCanvas")}', bindings: [["page handler", /shellAction === "tidyCanvas"/], ["page handler", /tidyCanvas\(\)/]] },
+    { name: "tidy canvas (Shift+Alt/Option+F)", declaration: 'keys: ["Shift", "Alt / Option", "F"], value: t("canvas.shortcut.tidyCanvas")', bindings: [["page handler", /shellAction === "tidyCanvas"/], ["page handler", /tidyCanvas\(\)/]] },
     {
         name: "dropping media files uploads them as nodes",
-        declaration: 'keys={[t("canvas.shortcut.dropMedia")]}',
+        declaration: 'keys: [t("canvas.shortcut.dropMedia")]',
         bindings: [["page", /event\.dataTransfer\.files/]],
     },
 ];
 
 const SOURCES: Record<string, string> = { "page handler": HANDLER, "chrome effect": CHROME, page: PAGE, "xhcy-canvas": XHCY, "zoom controls": ZOOM, "canvas node": NODE };
 
-describe("every shortcut declared in the top-bar table has a real binding", () => {
+describe("every shortcut declared in the shared dialog table has a real binding", () => {
     for (const row of ROWS) {
         test(row.name, () => {
             expect(TOPBAR).toContain(row.declaration);
@@ -208,30 +217,31 @@ describe("every shortcut declared in the top-bar table has a real binding", () =
     }
 
     test("the top-bar menu labels repeat the undo/redo shortcuts next to the actions", () => {
-        expect(TOPBAR).toContain('shortcut="⌘ Z"');
-        expect(TOPBAR).toContain('shortcut="⌘ ⇧ Z / ⌘ Y"');
+        expect(TOPBAR_SHELL).toContain('shortcut="⌘ Z"');
+        expect(TOPBAR_SHELL).toContain('shortcut="⌘ ⇧ Z / ⌘ Y"');
     });
 });
 
-describe("the zoom-controls shortcut table is a subset of the top-bar table", () => {
-    // 缩放弹窗用 label 文案写键位；抽出其中带 Ctrl/Delete 的条目，逐个必须能在
-    // 顶栏全量表里找到对应声明（两套表不许各自漂移出对方没有的键）。
-    const zoomCombos = [...ZOOM.matchAll(/label=(?:`([^`]+)`|"([^"]+)")/g)]
-        .map((match) => (match[1] ?? match[2] ?? "").replace(/\$\{[^}]+\}/g, ""))
-        .filter((label) => /Ctrl|Delete/.test(label))
-        .map((label) => label.replace(/\s*\+\s*/g, "+").replace(/\s+/g, " ").trim());
-
-    test("zoom modal declares a non-empty set of key combos", () => {
-        expect(zoomCombos.length).toBeGreaterThanOrEqual(4);
+describe("shortcut help is a single shared dialog (batch1 merge)", () => {
+    test("zoom controls and top bar hold no shortcut table of their own", () => {
+        expect(ZOOM).not.toContain("<Modal");
+        expect(ZOOM).not.toContain("function Shortcut");
+        expect(ZOOM).not.toContain("<Shortcut");
+        expect(TOPBAR_SHELL).not.toContain("<Modal");
+        expect(TOPBAR_SHELL).not.toContain("onOpenShortcuts");
     });
 
-    test.each([
-        ["Ctrl/Cmd+C/V", /"Ctrl \/ Cmd", "C \/ V"/],
-        ["Ctrl/Cmd+G", /"Ctrl \/ Cmd", "G"/],
-        ["Ctrl/Cmd+Shift+G", /"Ctrl \/ Cmd", "Shift", "G"/],
-        ["Delete/Backspace", /"Delete \/ Backspace"/],
-    ])("zoom modal combo %s is also declared in the top-bar table", (_name: string, pattern: RegExp) => {
-        expect(TOPBAR).toMatch(pattern);
+    test("zoom ? button opens the shared dialog through the mutex bus", () => {
+        expect(ZOOM).toContain("openShortcuts");
+        expect(ZOOM).toContain("useCanvasChromeStore");
+    });
+
+    test("the shared dialog declares the full table with theme-token key caps (no hard-coded light gradient)", () => {
+        const rows = [...TOPBAR.matchAll(/\{ keys: \[/g)];
+        expect(rows.length).toBeGreaterThanOrEqual(30);
+        expect(TOPBAR).not.toContain("#fff");
+        expect(TOPBAR).not.toContain("linear-gradient");
+        expect(TOPBAR).toContain("theme.node.fill");
     });
 });
 

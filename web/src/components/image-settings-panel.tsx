@@ -8,6 +8,7 @@ import { type CanvasTheme } from "@/lib/canvas-theme";
 import { computeMediaSize, extremeMediaRatioOptions, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, readMediaDimensions } from "@/lib/media-size";
 import { GROK_IMAGINE_EXACT_SIZES, GROK_IMAGINE_IMAGE_MODEL_ID, imageRatioSupport, isLayerDecompositionModel, isPlatformImageChannel, isSeedreamV5SizeTierModel, LAYER_DECOMPOSITION_SIZE_TIERS, platformDeclaredQualityValues, platformDeclaresBackground, platformImageModelNote } from "@/services/api/image-platform-compat";
 import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { GENERATION_COUNT_MAX } from "@/lib/canvas/generation-count";
 
 const qualityOptions = [
     { value: "auto", labelKey: "auto" },
@@ -39,7 +40,7 @@ type ImageSettingsPanelProps = {
     modelPicker?: ReactNode;
 };
 
-export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 15, quickCount = 10, hideBackgroundSwitch = false, layout = "default", modelPicker }: ImageSettingsPanelProps) {
+export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = GENERATION_COUNT_MAX, quickCount, hideBackgroundSwitch = false, layout = "default", modelPicker }: ImageSettingsPanelProps) {
     const { t } = useTranslation();
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
     const [moreOpen, setMoreOpen] = useState(false);
@@ -59,6 +60,8 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const visibleScaleOptions = isPlatform && isSeedreamV5SizeTierModel(requestConfig.model) ? mediaScaleOptions.filter((value) => value !== "4k") : mediaScaleOptions;
     const visibleQualityOptions = platformQualityValues ? qualityOptions.filter((item) => item.value === "auto" || platformQualityValues.includes(item.value)) : qualityOptions;
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
+    // 快选胶囊与数字输入同上限（批2 P36）：快选铺到 maxCount-1，最后一格是数字输入。
+    const effectiveQuickCount = Math.min(quickCount ?? maxCount - 1, maxCount);
     const activeSize = config.size || "auto";
     const transparentBackground = config.background === "transparent";
     const selectedScale = inferMediaScale(activeSize);
@@ -330,7 +333,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.count")}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
-                        {Array.from({ length: quickCount }, (_, index) => index + 1).map((value) => (
+                        {Array.from({ length: effectiveQuickCount }, (_, index) => index + 1).map((value) => (
                             <OptionPill key={value} selected={count === value} theme={theme} onClick={() => onConfigChange("count", String(value))}>
                                 {t("settingsPanels.image.images", { count: value })}
                             </OptionPill>

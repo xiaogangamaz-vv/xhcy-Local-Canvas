@@ -1,4 +1,5 @@
-import { Alert, Button, Progress, Spin } from "antd";
+import { Button } from "antd";
+import { LoaderCircle, TriangleAlert } from "lucide-react";
 import type { TFunction } from "i18next";
 import { Database, HardDrive, Layers3, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -44,58 +45,77 @@ export function ConfigLocalStorage({ active }: { active: boolean }) {
 
     return (
         <div className="space-y-3">
-            <section className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
+            <section className="rounded-3xl border border-border bg-card p-5 text-card-foreground">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                         <div className="flex items-center gap-2 text-sm font-semibold">
                             <Database className="size-4" />
                             {t("config.localStorage.title")}
                         </div>
-                        <div className="mt-1 text-xs text-stone-500">{t("config.localStorage.description")}</div>
+                        <div className="mt-1 text-xs leading-5 text-muted-foreground">{t("config.localStorage.description")}</div>
                     </div>
                     <Button icon={<RefreshCw className="size-4" />} loading={loading} onClick={() => void refresh()}>
                         {t("config.localStorage.refresh")}
                     </Button>
                 </div>
-                {error ? <Alert className="mt-4" type="error" showIcon message={t("config.localStorage.readFailed")} description={error} /> : null}
+                {error ? (
+                    <div role="alert" className="mt-4 flex gap-2 rounded-2xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                        <span>
+                            <span className="font-medium">{t("config.localStorage.readFailed")}</span>
+                            <span className="mt-0.5 block break-words text-xs">{error}</span>
+                        </span>
+                    </div>
+                ) : null}
                 {!usage && loading ? (
-                    <div className="flex min-h-48 items-center justify-center"><Spin /></div>
+                    <div className="flex min-h-48 items-center justify-center text-muted-foreground">
+                        <LoaderCircle className="size-6 animate-spin" />
+                    </div>
                 ) : usage ? (
                     <>
                         <div className="mt-4 grid gap-3 sm:grid-cols-3">
                             <StorageMetric icon={<Database className="size-4" />} label={t("config.localStorage.indexedDbUsage")} value={formatStorageBytes(indexedDbBytes)} hint={t("config.localStorage.contentEstimate")} />
                             <StorageMetric icon={<HardDrive className="size-4" />} label={t("config.localStorage.siteUsage")} value={formatStorageBytes(usage.usage)} hint={t("config.localStorage.siteUsageHint")} />
-                            <StorageMetric icon={<Layers3 className="size-4" />} label={t("config.localStorage.quota")} value={formatStorageBytes(usage.quota)} hint={usage.quota ? t("config.localStorage.quotaHint") : t("config.localStorage.quotaUnavailable")} />
+                            <StorageMetric
+                                icon={<Layers3 className="size-4" />}
+                                label={t("config.localStorage.quota")}
+                                value={formatStorageBytes(usage.quota)}
+                                hint={usage.quota ? t("config.localStorage.quotaHint") : t("config.localStorage.quotaUnavailable")}
+                            />
                         </div>
                         {usage.quota ? (
                             <div className="mt-4">
-                                <div className="mb-1 flex justify-between text-xs text-stone-500">
+                                <div className="mb-1.5 flex justify-between text-xs text-muted-foreground">
                                     <span>{t("config.localStorage.quotaProgress")}</span>
                                     <span className="tabular-nums">{percent.toFixed(2)}%</span>
                                 </div>
-                                <Progress percent={percent} showInfo={false} />
+                                <div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={Math.round(percent)} aria-valuemin={0} aria-valuemax={100}>
+                                    <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+                                </div>
                             </div>
                         ) : null}
                     </>
                 ) : null}
             </section>
             {usage?.databases.map((database) => (
-                <section key={database.name} className="overflow-hidden rounded-lg border border-stone-200 dark:border-stone-800">
-                    <div className="flex items-center justify-between gap-3 border-b border-stone-200 px-4 py-3 dark:border-stone-800">
+                <section key={database.name} className="overflow-hidden rounded-3xl border border-border bg-card text-card-foreground">
+                    <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
                         <div className="min-w-0">
                             <div className="truncate text-sm font-semibold">{t("config.localStorage.mainDatabase")}</div>
-                            <div className="mt-0.5 truncate font-mono text-[11px] text-stone-500">{database.name} · v{database.version}</div>
+                            <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                                {database.name} · v{database.version}
+                            </div>
                         </div>
                         <div className="shrink-0 text-sm font-medium tabular-nums">{formatStorageBytes(database.bytes)}</div>
                     </div>
-                    <div className="divide-y divide-stone-200 dark:divide-stone-800">
+                    <div className="divide-y divide-border">
                         {database.stores.map((store) => (
-                            <div key={store.name} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-4 px-4 py-3 text-sm">
+                            <div key={store.name} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-4 px-5 py-3 text-sm transition-colors hover:bg-accent/60">
                                 <div className="min-w-0">
                                     <div className="truncate font-medium">{storeLabel(store.name, t)}</div>
-                                    <div className="mt-0.5 truncate font-mono text-[11px] text-stone-500">{store.name}</div>
+                                    <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{store.name}</div>
                                 </div>
-                                <div className="text-right text-xs text-stone-500 tabular-nums">{t("config.localStorage.records", { count: store.records })}</div>
+                                <div className="text-right text-xs text-muted-foreground tabular-nums">{t("config.localStorage.records", { count: store.records })}</div>
                                 <div className="w-20 text-right font-medium tabular-nums">{formatStorageBytes(store.bytes)}</div>
                             </div>
                         ))}
@@ -108,10 +128,13 @@ export function ConfigLocalStorage({ active }: { active: boolean }) {
 
 function StorageMetric({ icon, label, value, hint }: { icon: ReactNode; label: string; value: string; hint: string }) {
     return (
-        <div className="rounded-lg bg-stone-100/70 p-3 dark:bg-stone-900/70">
-            <div className="flex items-center gap-2 text-xs text-stone-500">{icon}{label}</div>
+        <div className="rounded-2xl border border-border bg-muted/40 p-4">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                {icon}
+                {label}
+            </div>
             <div className="mt-2 text-xl font-semibold tabular-nums">{value}</div>
-            <div className="mt-1 text-[11px] text-stone-500">{hint}</div>
+            <div className="mt-1 text-[11px] leading-4 text-muted-foreground">{hint}</div>
         </div>
     );
 }

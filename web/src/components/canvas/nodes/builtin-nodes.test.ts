@@ -39,6 +39,13 @@ describe("builtin node registry", () => {
         expect(definition?.defaultSize).toEqual({ width: 360, height: 300 });
     });
 
+
+    test("director3d node does not fall into the image prompt panel on click/create (batch2 D07)", () => {
+        const definition = getNodeDefinition(CanvasNodeType.Director3d);
+        expect(definition?.hidePanel).toBe(true);
+        expect(definition?.useBuiltinPanel).toBeUndefined();
+    });
+
     test("unregistered types resolve no renderer, so the skeleton fallback applies", () => {
         const definition = getNodeDefinition("test-plugin:missing");
         expect(definition).toBeUndefined();

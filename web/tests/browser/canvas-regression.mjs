@@ -466,21 +466,22 @@ async function suiteSearch(page) {
     check("special characters are literal: .* hits the prompt text, not everything", (await search(".*")).length === 1);
     check("an unbalanced bracket query returns nothing and does not crash", (await search("(?")).length === 0);
     const noHits = (await search("不存在xyz")).length === 0;
+    await sleep(700);
     const emptyText = await page.locator(PANEL).innerText();
-    check("empty result shows the empty-state text", noHits && emptyText.includes("画布暂无节点"));
+    check("empty result shows the empty-state text", noHits && (emptyText.includes("没有匹配的节点") || emptyText.includes("No matching nodes")), emptyText.slice(0, 200));
     check("clearing the query restores all rows", (await search("")).length === 4);
 
     // 类型过滤与关键词叠加：苹果 + 图片类型 → 只剩图片节点。
     await search("苹果");
-    await page.locator(`${PANEL} .ant-select`).first().click();
+    await page.locator(`${PANEL} button[aria-haspopup="listbox"]`).first().click();
     await sleep(400);
-    await page.locator(".ant-select-item-option", { hasText: "图片" }).first().click();
+    await page.locator(`${PANEL} [role="option"]`, { hasText: "图片" }).first().click();
     await sleep(450);
     const filtered = await rowTitles();
     check("type filter stacks with the keyword (苹果 + 图片 = 1 row)", filtered.length === 1 && filtered[0].includes("苹果图"));
-    await page.locator(`${PANEL} .ant-select`).first().click();
+    await page.locator(`${PANEL} button[aria-haspopup="listbox"]`).first().click();
     await sleep(400);
-    await page.locator(".ant-select-item-option", { hasText: "全部" }).first().click();
+    await page.locator(`${PANEL} [role="option"]`, { hasText: "全部" }).first().click();
     await sleep(450);
     check("resetting the type filter restores keyword-only results", (await rowCount()) === 2);
 

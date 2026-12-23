@@ -17,6 +17,7 @@ import { ImageToolSettingsModal, type ImageToolbarSettingsTool } from "./canvas-
 import { VideoToolSettingsModal } from "./canvas-video-toolbar-settings-modal";
 import { VIDEO_QUICK_TOOLS_NEW_TOOL_IDS, VIDEO_QUICK_TOOLS_STORAGE_KEY, migrateVideoQuickToolsConfig, buildVideoToolbarTools, defaultVideoQuickToolIds, moveVideoQuickToolId, readVideoQuickToolsConfig, resetVideoQuickToolsConfig, setVideoQuickToolVisible, sortByVideoQuickToolOrder, type VideoQuickToolId } from "@/lib/canvas/video-toolbar-tools";
 import { probeVideoSource, type VideoAudioPresence } from "@/lib/canvas/video-split";
+import { useViewportClamp } from "./use-viewport-clamp";
 import { IMAGE_QUICK_TOOLS_LEGACY_STORAGE_KEY, IMAGE_QUICK_TOOLS_NEW_TOOL_IDS, IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, moveImageQuickToolId, readImageQuickToolsConfig, resetImageQuickToolsConfig, setImageQuickToolVisible, sortByImageQuickToolOrder, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
 
 type CanvasNodeHoverToolbarProps = {
@@ -147,6 +148,7 @@ export function CanvasNodeHoverToolbar({
     const copyText = useCopyText();
     const boundTaskStatus = useGenerationTaskStore((state) => (node?.metadata?.taskId ? state.tasks.find((task) => task.id === node.metadata?.taskId)?.status : undefined));
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const [barRef, clampOffset] = useViewportClamp<HTMLDivElement>([node?.id, node?.position.x, node?.position.y, viewport.x, viewport.y, viewport.k]);
 
     useEffect(() => {
         try {
@@ -209,7 +211,9 @@ export function CanvasNodeHoverToolbar({
 
     const activeNode = node;
     const left = viewport.x + (node.position.x + node.width / 2) * viewport.k;
-    const top = viewport.y + node.position.y * viewport.k - 14;
+    // 避让框外标题行（批2 H03）：标题/状态行在节点上方 -30 世界 px，工具条底边落在标题行
+    // 上方 8 屏幕 px，不再遮标题/状态；贴视口顶时靠钳制下移保可见（此时才可能压标题）。
+    const top = viewport.y + (node.position.y - 30) * viewport.k - 8;
     const isImage = node.type === CanvasNodeType.Image;
     const isVideo = node.type === CanvasNodeType.Video;
     const isAudio = node.type === CanvasNodeType.Audio;
@@ -300,7 +304,7 @@ export function CanvasNodeHoverToolbar({
     const videoRetryTools = nodeToolbarTools.filter((tool) => tool.id === "retry" || tool.id === "queryVideoTask");
     // 图片工具栏按用户已选顺序渲染（quickImageToolIds 序），不再是工具定义序。
     const toolbarTools = hasImage
-        ? [...sortByImageQuickToolOrder([...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)), quickImageToolIds), ...copyTaskIdTool]
+        ? [...sortByImageQuickToolOrder([...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)), quickImageToolIds), ...extraTools, ...copyTaskIdTool]
         : videoTools
           ? [...sortByVideoQuickToolOrder(videoTools.filter((tool) => quickVideoToolIdSet.has(tool.id)), quickVideoToolIds), ...videoRetryTools, ...extraTools, ...copyTaskIdTool]
           : [...baseToolbarTools, ...nodeToolbarTools, ...extraTools, ...copyTaskIdTool];
@@ -356,9 +360,10 @@ export function CanvasNodeHoverToolbar({
     return (
         <>
             <div
-                className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border text-[15px]"
+                ref={barRef}
+                className="thin-scrollbar absolute z-[70] flex h-12 max-w-[calc(100vw-24px)] -translate-x-1/2 -translate-y-full items-center overflow-x-auto overflow-y-visible rounded-[18px] border text-[15px]"
                 data-node-toolbar={node.id}
-                style={{ left, top, background: theme.toolbar.surface, color: theme.toolbar.surfaceText, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow, "--xhcy-surface-hover": theme.toolbar.surfaceHover } as CSSProperties}
+                style={{ left, top, marginLeft: clampOffset.x, marginTop: clampOffset.y, background: theme.toolbar.surface, color: theme.toolbar.surfaceText, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow, "--xhcy-surface-hover": theme.toolbar.surfaceHover } as CSSProperties}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
                     if (!imageToolSettingsOpen && !videoToolSettingsOpen) onLeave();
@@ -375,7 +380,7 @@ export function CanvasNodeHoverToolbar({
             {node.type === CanvasNodeType.Group && onGroupColor ? (
                 <div
                     className="absolute z-[70] flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-2.5 py-1.5"
-                    style={{ left, top: top + 8, background: theme.toolbar.surface, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow }}
+                    style={{ left, top: viewport.y + node.position.y * viewport.k + 8, background: theme.toolbar.surface, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow }}
                     role="group"
                     aria-label={t("canvas.nodeToolbar.groupColor")}
                     onMouseEnter={() => onKeep(node.id)}

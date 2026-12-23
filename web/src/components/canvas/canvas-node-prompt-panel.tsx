@@ -4,13 +4,12 @@ import { App, Dropdown, Modal } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
-import { defaultConfig, modelOptionLabel, resolveModelForCapability, resolveTextAssistModel, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { modelOptionLabel, selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import type { GenerationTaskOrigin } from "@/stores/use-generation-task-store";
-import { requestImageQuestion } from "@/services/api/image";
 import { isImeComposing } from "@/lib/keyboard-event";
 import { evaluateReferenceLimit } from "@/lib/canvas/reference-limit";
 import { evaluateWritingInput } from "@/lib/canvas/script-entry";
-import { buildPromptAssistMessages, buildRewritePresetPrompt, cleanPromptAssistResult, REWRITE_PRESET_IDS, type PromptAssistAction, type RewritePresetId } from "@/lib/canvas/prompt-assist";
+import { buildRewritePresetPrompt, REWRITE_PRESET_IDS, type RewritePresetId } from "@/lib/canvas/prompt-assist";
 import { IMAGE_PARAM_PRESETS, STYLE_CHIPS, isChipActive, toggleStyleChip } from "@/lib/canvas/style-chips";
 import { buildMarkManifest, sanitizeMarkPoints } from "@/lib/canvas/compare-marks";
 import { evaluateVideoModeCompliance } from "@/lib/canvas/video-mode-compliance";
@@ -19,13 +18,12 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { GenerationConfigHint } from "./generation-config-hint";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
-import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
+import { CanvasAudioSettingsPopover } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { insertVideoPresetPrompt } from "@/lib/canvas/video-camera-presets";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
-import type { TextSettingKey, TextSettingValue } from "@/components/text-settings-panel";
 import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 import { resolveReferenceRoleOwner, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { sanitizeReferenceOrder, sanitizeReferenceRoles } from "@/lib/canvas/reference-roles";
@@ -34,13 +32,16 @@ import type { ReferenceAddPayload } from "@/lib/canvas/reference-sources";
 import { CanvasReferenceLimitBar } from "./canvas-reference-limit-bar";
 import { buildNodeGenerationContext } from "./canvas-node-generation";
 import { CanvasDubbingDialog } from "./canvas-dubbing-dialog";
+import { audioConfigPatch, buildConfigNodeConfig, textConfigPatch, videoConfigPatch } from "./canvas-config-node-panel";
+import { usePromptAssist } from "./use-prompt-assist";
 import { CanvasStyleTemplatesBar } from "./canvas-style-templates-bar";
 import { CanvasColorPresetsPopover } from "./canvas-color-presets-popover";
 import { AutoLinkBar, useAutoLink } from "./use-autolink";
 import { applySlashCommand, type SlashCommandId } from "@/lib/canvas/slash-commands";
 import { buildImagePresetPrompt, imagePresetDefaultValues } from "@/lib/canvas/image-presets";
 import { inferMediaRatio, inferMediaScale } from "@/lib/media-size";
-import { VIDEO_COUNT_MAX, clampVideoCount } from "@/lib/canvas/video-generation-params";
+import { clampVideoCount } from "@/lib/canvas/video-generation-params";
+import { clampGenerationCount, generationCountMax } from "@/lib/canvas/generation-count";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -86,10 +87,9 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
-    const updateConfig = useConfigStore((state) => state.updateConfig);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = modeOverride ?? defaultMode(node.type);
-    const config = buildNodeConfig(globalConfig, node, mode);
+    const config = buildConfigNodeConfig(globalConfig, node, mode);
     const configReady = isAiConfigReady(config, config.model);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
@@ -120,14 +120,6 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     };
     const { message, modal } = App.useApp();
     const [dubbingOpen, setDubbingOpen] = useState(false);
-    // 提示词优化/翻译进行中动作（防重复点）；切节点/卸载时中止在途请求，结果不回填到别的节点。
-    const [assistAction, setAssistAction] = useState<PromptAssistAction | null>(null);
-    const assistAbortRef = useRef<AbortController | null>(null);
-    const promptRef = useRef(prompt);
-    promptRef.current = prompt;
-    useEffect(() => {
-        return () => assistAbortRef.current?.abort();
-    }, [node.id]);
     // 配音入口（E1）：文本/音频节点的操作面——整段、按行或按分镜台词逐句生成音频节点。
     const canDub = node.type === CanvasNodeType.Text || node.type === CanvasNodeType.Audio;
     // 参考图角色标注归属直连的配置节点（参考条展开的是它的输入）；写回走既有 onConfigChange 按节点 id 打补丁。
@@ -154,6 +146,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         if (isEditingExistingContent) onConfigChange(node.id, { composerContent: value });
         else onPromptChange(node.id, value);
     };
+    const { assistAction, runPromptAssist } = usePromptAssist({ node, mode, prompt, onApply: updatePrompt });
 
     // AutoLink 智能引用：按名称/主体/标签匹配画布素材，真连线+尾部提及芯片，可关/可逐个移除。
     const autoLink = useAutoLink({
@@ -258,46 +251,6 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         submit();
     };
 
-    // 提示词优化/翻译：走既有文本渠道（requestImageQuestion，与反推提示词的文本生成同路径），
-    // 结果回填提示词框供核对，不自动生成。文本模型用 resolveTextAssistModel 在渠道就绪的文本
-    // 模型里选：textModel 失效时回退到可用模型并记回设置，不再永远弹配置弹窗用不了。
-    const runPromptAssist = async (action: PromptAssistAction) => {
-        const snapshot = prompt.trim();
-        if (!snapshot || assistAction || mode === "audio") return;
-        const { model: chosen, fellBack } = resolveTextAssistModel(globalConfig, node.metadata?.model);
-        if (!chosen) {
-            message.warning(t("canvas.promptPanel.assistNoTextModel"));
-            openConfigDialog(true);
-            return;
-        }
-        if (fellBack) updateConfig("textModel", chosen);
-        const textConfig = { ...buildNodeConfig(globalConfig, node, "text"), model: chosen };
-        const controller = new AbortController();
-        assistAbortRef.current = controller;
-        setAssistAction(action);
-        try {
-            const answer = await requestImageQuestion(textConfig, buildPromptAssistMessages({ action, mode, prompt: snapshot }), () => undefined, { signal: controller.signal });
-            if (controller.signal.aborted) return;
-            const cleaned = cleanPromptAssistResult(answer);
-            // requestImageQuestion 空返回时回的是 apiErrors.noContent 占位文案，不能当结果回填覆盖提示词。
-            if (!cleaned || cleaned === t("apiErrors.noContent")) throw new Error(t("canvas.promptPanel.assistEmptyResult"));
-            if (promptRef.current.trim() !== snapshot) {
-                message.warning(t("canvas.promptPanel.assistPromptChanged"));
-                return;
-            }
-            updatePrompt(cleaned);
-            message.success(t("canvas.promptPanel.assistDone"));
-        } catch (error) {
-            if (controller.signal.aborted) return;
-            message.error(t("canvas.promptPanel.assistFailed", { model: modelOptionLabel(globalConfig, chosen), error: error instanceof Error ? error.message : String(error) }));
-        } finally {
-            if (assistAbortRef.current === controller) {
-                assistAbortRef.current = null;
-                setAssistAction(null);
-            }
-        }
-    };
-
     // AI 改写预设：只把改写指令填入提示词框（原文由节点正文/连线文本在生成时拼入），不自动调用。
     const applyRewritePreset = (presetId: RewritePresetId) => {
         const hasSourceText = hasTextContent || connectedNodes.some((item) => item.type === CanvasNodeType.Text && Boolean((item.metadata?.content || item.metadata?.prompt)?.trim()));
@@ -332,17 +285,10 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
     })();
     // 视频底部胶囊（参考图「模型 · 自适应 · 720p · 30s」）：模型选择进弹层第一行。
     const videoCapsuleLabel = [modelOptionLabel(globalConfig, config.model), videoSizeLabel(config.size), videoResolutionLabel(config.vquality), videoSecondsLabel(config.videoSeconds)].filter(Boolean).join(" · ");
-    // 底部数量（图2「1x」）：值域与各模式既有设置面一致——图片/文本弹层可到 15，底部快选 1–10；
-    // 视频 VIDEO_COUNT_MAX、音频既有 1–4。写回字段与原入口同口径。
-    const currentCount =
-        mode === "text"
-            ? Math.max(1, Math.min(15, node.metadata?.textCount || 1))
-            : mode === "video"
-              ? clampVideoCount(config.count)
-              : mode === "audio"
-                ? Math.max(1, Math.min(4, node.metadata?.count || 1))
-                : Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
-    const countMax = mode === "video" ? VIDEO_COUNT_MAX : mode === "audio" ? 4 : 10;
+    // 底部数量（图2「1x」）：上限唯一口径在 lib/canvas/generation-count（批2 P36，
+    // 底行快选与参数弹层同上限：图/文 15、视频/音频 4）。写回字段与原入口同口径。
+    const currentCount = mode === "text" ? clampGenerationCount(node.metadata?.textCount || 1, mode) : mode === "video" ? clampVideoCount(config.count) : mode === "audio" ? clampGenerationCount(node.metadata?.count || 1, mode) : clampGenerationCount(config.count, mode);
+    const countMax = generationCountMax(mode);
 
     // UI 换新（泳道 B，图2）：顶部工具图标行。既有工具全保留：放大编辑/提示词库/优化/翻译/
     // 改写（text）/配音（text·audio）自底部上移；风格展开、色彩预设、快捷菜单为图片模式工具。
@@ -357,9 +303,6 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            {/* @ 提及排除只在配置节点 composer 路径生效，本面板不传 mentionText：直连条目按 mode 判定，
-                配置展开条目是上次输入（previous 置灰），与生成侧口径一致。 */}
-            <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} onAddReference={onAddReference} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
             <div className="mb-1 flex items-center gap-1.5">
                 <CanvasPromptLibrary onSelect={updatePrompt} />
                 {mode !== "audio" ? (
@@ -451,6 +394,9 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                     </button>
                 ) : null}
             </div>
+            {/* @ 提及排除只在配置节点 composer 路径生效，本面板不传 mentionText：直连条目按 mode 判定，
+                配置展开条目是上次输入（previous 置灰），与生成侧口径一致。 */}
+            <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} onAddReference={onAddReference} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
             <div onKeyDownCapture={handlePromptKeyDownCapture}>
                 <CanvasPromptChipInput
                     value={prompt}
@@ -721,67 +667,6 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
 
 function defaultMode(type: CanvasNodeData["type"]): CanvasNodeGenerationMode {
     return type === CanvasNodeType.Text ? "text" : type === CanvasNodeType.Video ? "video" : type === CanvasNodeType.Audio ? "audio" : "image";
-}
-
-function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: CanvasNodeGenerationMode): AiConfig {
-    return {
-        ...globalConfig,
-        model: resolveModelForCapability(globalConfig, node.metadata?.model, mode),
-        reasoningEffort: node.metadata?.reasoningEffort || globalConfig.reasoningEffort || defaultConfig.reasoningEffort,
-        temperature: node.metadata?.temperature ?? globalConfig.temperature,
-        topP: node.metadata?.topP ?? globalConfig.topP,
-        maxTokens: node.metadata?.maxTokens ?? globalConfig.maxTokens,
-        seed: node.metadata?.seed ?? globalConfig.seed,
-        quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
-        size: node.metadata?.size || globalConfig.size || defaultConfig.size,
-        background: node.metadata?.background ?? globalConfig.background ?? defaultConfig.background,
-        videoSeconds: node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
-        vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
-        videoGenerateAudio: node.metadata?.generateAudio || globalConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio,
-        videoWatermark: node.metadata?.watermark || globalConfig.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode,
-        videoSubMode: node.metadata?.videoSubMode ?? globalConfig.videoSubMode,
-        videoModelVersion: node.metadata?.videoModelVersion ?? globalConfig.videoModelVersion,
-        videoMotionMode: node.metadata?.videoMotionMode ?? globalConfig.videoMotionMode,
-        videoTtsSpeakerId: node.metadata?.videoTtsSpeakerId ?? globalConfig.videoTtsSpeakerId,
-        videoTtsContent: node.metadata?.videoTtsContent ?? globalConfig.videoTtsContent,
-        videoRestyleId: node.metadata?.videoRestyleId ?? globalConfig.videoRestyleId,
-        videoOriginalSound: node.metadata?.videoOriginalSound ?? globalConfig.videoOriginalSound,
-        videoKeyframeId: node.metadata?.videoKeyframeId ?? globalConfig.videoKeyframeId,
-        videoMaskId: node.metadata?.videoMaskId ?? globalConfig.videoMaskId,
-        audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
-        audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
-        audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,
-        audioInstructions: node.metadata?.audioInstructions || globalConfig.audioInstructions || defaultConfig.audioInstructions,
-        audioEmotion: node.metadata?.audioEmotion ?? globalConfig.audioEmotion,
-        audioPitch: node.metadata?.audioPitch ?? globalConfig.audioPitch,
-        audioVol: node.metadata?.audioVol ?? globalConfig.audioVol,
-        audioModifyPitch: node.metadata?.audioModifyPitch ?? globalConfig.audioModifyPitch,
-        audioModifyIntensity: node.metadata?.audioModifyIntensity ?? globalConfig.audioModifyIntensity,
-        audioModifyTimbre: node.metadata?.audioModifyTimbre ?? globalConfig.audioModifyTimbre,
-        audioSoundEffect: node.metadata?.audioSoundEffect ?? globalConfig.audioSoundEffect,
-        count: String(node.metadata?.count || (mode === "image" ? globalConfig.canvasImageCount || globalConfig.count : globalConfig.count) || defaultConfig.count),
-    };
-}
-
-function textConfigPatch(key: TextSettingKey, value: TextSettingValue): Partial<CanvasNodeMetadata> {
-    if (key === "reasoningEffort") return { reasoningEffort: value as CanvasNodeMetadata["reasoningEffort"] };
-    if (key === "seed") return { seed: value === undefined ? "" : String(value) };
-    return { [key]: value } as Partial<CanvasNodeMetadata>;
-}
-
-function videoConfigPatch(key: keyof AiConfig, value: string) {
-    if (key === "count") return { count: Number(value) || 1 };
-    if (key === "videoSeconds") return { seconds: value };
-    if (key === "videoGenerateAudio") return { generateAudio: value };
-    if (key === "videoWatermark") return { watermark: value };
-    if (key === "videoMode") return { videoMode: value };
-    return { [key]: value };
-}
-
-function audioConfigPatch(key: CanvasAudioSettingKey, value: string) {
-    // CanvasAudioSettingKey 与节点 metadata 字段同名（含 MiniMax 语音参数），直落同名字段。
-    return { [key]: value };
 }
 
 /**

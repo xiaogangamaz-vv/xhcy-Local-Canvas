@@ -1,11 +1,14 @@
 import { memo, useCallback, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Compass, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 
-export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, onViewportChange, style }: { nodes: CanvasNodeData[]; viewport: ViewportTransform; viewportSize: { width: number; height: number }; onViewportChange: (viewport: ViewportTransform) => void; style?: CSSProperties }) {
+export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, onViewportChange, onClose, style }: { nodes: CanvasNodeData[]; viewport: ViewportTransform; viewportSize: { width: number; height: number }; onViewportChange: (viewport: ViewportTransform) => void; onClose?: () => void; style?: CSSProperties }) {
+    const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const containerRef = useRef<HTMLDivElement>(null);
     const [isDragging, setIsDragging] = useState(false);
@@ -96,10 +99,35 @@ export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, on
     };
 
     return (
-        <div className="absolute bottom-24 left-6 z-50 overflow-hidden rounded-lg border shadow-2xl backdrop-blur-sm" style={{ width, height, background: theme.toolbar.panel, borderColor: theme.toolbar.border, ...style }}>
+        <div
+            role="img"
+            aria-label={t("canvas.miniMapTitle")}
+            className="absolute bottom-24 left-6 z-50 overflow-hidden rounded-2xl border shadow-2xl backdrop-blur"
+            style={{ width, background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow, ...style }}
+        >
+            <div className="flex h-8 items-center gap-1.5 border-b px-2.5" style={{ borderColor: theme.toolbar.border, color: theme.node.muted }}>
+                <Compass className="size-3.5" />
+                <span className="text-xs font-medium" style={{ color: theme.node.text }}>
+                    {t("canvas.miniMapTitle")}
+                </span>
+                <span className="text-[11px]">{t("canvas.miniMapNodeCount", { count: nodes.length })}</span>
+                {onClose ? (
+                    <button
+                        type="button"
+                        aria-label={t("canvas.miniMapClose")}
+                        onClick={onClose}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        className="ml-auto grid size-6 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.node.muted }}
+                    >
+                        <X className="size-3.5" />
+                    </button>
+                ) : null}
+            </div>
             <div
                 ref={containerRef}
-                className="relative h-full w-full cursor-crosshair"
+                className="relative w-full cursor-crosshair"
+                style={{ height }}
                 onPointerDown={(event) => {
                     event.preventDefault();
                     event.currentTarget.setPointerCapture(event.pointerId);
@@ -112,6 +140,18 @@ export const Minimap = memo(function Minimap({ nodes, viewport, viewportSize, on
                 onPointerUp={() => setIsDragging(false)}
                 onPointerLeave={() => setIsDragging(false)}
             >
+                {!nodes.length ? (
+                    <div className="pointer-events-none absolute inset-0 grid place-items-center px-4 text-center">
+                        <div>
+                            <div className="text-xs font-medium" style={{ color: theme.node.muted }}>
+                                {t("canvas.miniMapEmpty")}
+                            </div>
+                            <div className="mt-0.5 text-[11px]" style={{ color: theme.node.faint }}>
+                                {t("canvas.miniMapEmptyHint")}
+                            </div>
+                        </div>
+                    </div>
+                ) : null}
                 {nodes.map((node) => {
                     const pos = toMinimap(node.position.x, node.position.y);
                     const color = getNodeDefinition(node.type)?.minimapColor || theme.node.muted;

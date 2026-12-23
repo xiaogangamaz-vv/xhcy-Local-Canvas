@@ -12,6 +12,7 @@ import { STYLE_CHIPS, styleChipFragment } from "@/lib/canvas/style-chips";
 import { STYLE_GRADING_PRESETS } from "@/lib/canvas/style-palette";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { ALL_PROMPTS_OPTION } from "@/services/api/prompts";
+import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
 
@@ -49,7 +50,10 @@ export function CanvasInspirationPanel({
     const { t, i18n } = useTranslation();
     const { message } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [open, setOpen] = useState(false);
+    // 开关走面板互斥总线（批1）：打开灵感关其他浮层/时间线，空画布/命令面板也能召唤。
+    const open = useCanvasChromeStore((state) => state.inspirationOpen);
+    const toggleInspiration = useCanvasChromeStore((state) => state.toggleInspiration);
+    const closeInspiration = useCanvasChromeStore((state) => state.closeInspiration);
     const [category, setCategory] = useState<CategoryFilter>("all");
     const [landing, setLanding] = useState<InspirationLanding>("new-node");
     const [keyword, setKeyword] = useState("");
@@ -98,11 +102,11 @@ export function CanvasInspirationPanel({
             if (event.key !== "Escape") return;
             event.preventDefault();
             event.stopPropagation();
-            setOpen(false);
+            closeInspiration();
         };
         window.addEventListener("keydown", onKeyDown, true);
         return () => window.removeEventListener("keydown", onKeyDown, true);
-    }, [open]);
+    }, [closeInspiration, open]);
 
     const styleItems = useMemo<Array<InspirationItem & { source: string }>>(() => {
         const chips = STYLE_CHIPS.map((chip) => ({
@@ -143,7 +147,7 @@ export function CanvasInspirationPanel({
 
     const applyItem = (item: InspirationItem) => {
         const result = onApply({ item, landing });
-        if (result.ok) setOpen(false);
+        if (result.ok) closeInspiration();
     };
 
     const cardClass = "group flex min-w-0 flex-col gap-1.5 rounded-xl border p-3 text-left transition hover:opacity-90";
@@ -156,7 +160,7 @@ export function CanvasInspirationPanel({
                     type="button"
                     aria-label={t("canvas.inspiration.open", { defaultValue: "打开灵感面板" })}
                     aria-pressed={open}
-                    onClick={() => setOpen((value) => !value)}
+                    onClick={toggleInspiration}
                     className="relative flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium shadow-sm transition hover:opacity-90"
                     style={{ background: open ? theme.toolbar.activeBg : theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                 >
@@ -167,7 +171,7 @@ export function CanvasInspirationPanel({
 
             {open ? (
                 <div className="fixed inset-0 z-[65]" data-canvas-shortcuts-ignore>
-                    <button type="button" aria-label={t("canvas.inspiration.close", { defaultValue: "关闭灵感面板" })} className="absolute inset-0 h-full w-full cursor-default" style={{ background: "rgba(0,0,0,.28)" }} onClick={() => setOpen(false)} />
+                    <button type="button" aria-label={t("canvas.inspiration.close", { defaultValue: "关闭灵感面板" })} className="absolute inset-0 h-full w-full cursor-default" style={{ background: "rgba(0,0,0,.28)" }} onClick={closeInspiration} />
                     <section
                         role="dialog"
                         aria-label={t("canvas.inspiration.panel", { defaultValue: "灵感面板" })}
@@ -199,7 +203,7 @@ export function CanvasInspirationPanel({
                                 <Search className="size-3.5 shrink-0" style={{ color: theme.node.muted }} />
                                 <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder={t("canvas.inspiration.search", { defaultValue: "搜索灵感" })} aria-label={t("canvas.inspiration.search", { defaultValue: "搜索灵感" })} className="min-w-0 flex-1 bg-transparent text-[12px] outline-none" />
                             </label>
-                            <button type="button" aria-label={t("canvas.inspiration.close", { defaultValue: "关闭灵感面板" })} onClick={() => setOpen(false)} className="grid size-7 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.muted }}>
+                            <button type="button" aria-label={t("canvas.inspiration.close", { defaultValue: "关闭灵感面板" })} onClick={closeInspiration} className="grid size-7 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.muted }}>
                                 <X className="size-4" />
                             </button>
                         </header>
@@ -335,7 +339,7 @@ export function CanvasInspirationPanel({
                                                     style={cardStyle}
                                                     onClick={() => {
                                                         onInsertTemplate(card.id);
-                                                        setOpen(false);
+                                                        closeInspiration();
                                                     }}
                                                 >
                                                     <span className="truncate text-[13px] font-medium">{card.title}</span>

@@ -1,8 +1,9 @@
-import { App, Button, Checkbox, Input, Modal, Tabs } from "antd";
+import { App, Button, Checkbox, Input, Modal } from "antd";
 import { RefreshCw, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { PanelEmpty, PanelTabs, StatusTag } from "@/components/panel-ui";
 import { fetchAgentModelList } from "@/services/api/canvas-agent";
 import { fetchChannelModels } from "@/services/api/image";
 import { useAgentStore } from "@/stores/use-agent-store";
@@ -129,10 +130,11 @@ export function ModelSelectModal({
             onCancel={onClose}
             title={
                 <span>
-                    {t("config.modelSelect.title")} <span className="ml-2 text-xs font-normal text-stone-500">{t("config.modelSelect.selected", { selected: selected.size, total: new Set([...existing, ...fetched]).size })}</span>
+                    {t("config.modelSelect.title")} <span className="ml-2 text-xs font-normal text-muted-foreground">{t("config.modelSelect.selected", { selected: selected.size, total: new Set([...existing, ...fetched]).size })}</span>
                 </span>
             }
             styles={{ body: { maxHeight: "62vh", overflowY: "auto" } }}
+            classNames={{ body: "thin-scrollbar" }}
             footer={[
                 <Button key="cancel" onClick={onClose}>
                     {t("common.cancel")}
@@ -143,16 +145,16 @@ export function ModelSelectModal({
             ]}
         >
             <div className="flex flex-wrap items-center gap-3">
-                <Input className="min-w-[200px] flex-1" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("config.modelSelect.search")} prefix={<Search className="size-4 text-stone-400" />} allowClear />
+                <Input className="min-w-[200px] flex-1" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("config.modelSelect.search")} prefix={<Search className="size-4 text-muted-foreground" />} allowClear />
                 <Input className="min-w-[180px] flex-1" value={manual} onChange={(event) => setManual(event.target.value)} onPressEnter={addManual} placeholder={t("config.modelSelect.modelName")} />
                 <Button onClick={addManual}>{t("config.modelSelect.add")}</Button>
                 <Button icon={<RefreshCw className="size-4" />} loading={loading} onClick={() => void fetchModels()}>
                     {t("config.modelSelect.fetch")}
                 </Button>
             </div>
-            <div className="mt-2 text-xs text-stone-500">{t("config.modelSelect.description")}</div>
+            <div className="mt-2 text-xs leading-5 text-muted-foreground">{t("config.modelSelect.description")}</div>
             {missingAfterFetch.length ? (
-                <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                <div role="alert" className="mt-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-300">
                     {t("config.customModels.missingNotice", {
                         count: missingAfterFetch.length,
                         names: missingAfterFetch.join("、"),
@@ -161,18 +163,18 @@ export function ModelSelectModal({
                 </div>
             ) : null}
 
-            <Tabs
-                className="mt-3"
-                activeKey={activeTab}
-                onChange={setActiveTab}
-                items={[
-                    { key: "new", label: t("config.modelSelect.fetchedTab", { count: fetched.length }) },
-                    { key: "existing", label: t("config.modelSelect.existingTab", { count: existing.length }) },
-                ]}
-            />
-
+            <div className="mt-4">
+                <PanelTabs
+                    activeKey={activeTab}
+                    onChange={setActiveTab}
+                    items={[
+                        { key: "new", label: t("config.modelSelect.fetchedTab", { count: fetched.length }) },
+                        { key: "existing", label: t("config.modelSelect.existingTab", { count: existing.length }) },
+                    ]}
+                />
+            </div>
             <div className="mb-3 flex items-center justify-between gap-2">
-                <span className="text-xs text-stone-500">{t("config.modelSelect.visibleSelected", { selected: visibleSelectedCount, total: visibleList.length })}</span>
+                <span className="text-xs text-muted-foreground">{t("config.modelSelect.visibleSelected", { selected: visibleSelectedCount, total: visibleList.length })}</span>
                 <div className="flex gap-2">
                     <Button size="small" disabled={!visibleList.length} onClick={() => selectVisible(true)}>
                         {t("config.modelSelect.selectVisible")}
@@ -184,19 +186,32 @@ export function ModelSelectModal({
             </div>
 
             {visibleList.length ? (
-                <div className="grid grid-cols-1 gap-x-8 gap-y-3 md:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                     {visibleList.map((name) => (
-                        <Checkbox key={name} checked={selected.has(name)} onChange={(event) => toggle(name, event.target.checked)}>
+                        <Checkbox
+                            key={name}
+                            checked={selected.has(name)}
+                            onChange={(event) => toggle(name, event.target.checked)}
+                            className={`rounded-xl border px-3 py-2 transition-colors hover:bg-accent ${selected.has(name) ? "border-foreground/50 bg-accent" : "border-border"}`}
+                        >
                             <span className="truncate" title={name}>
                                 {name}
-                                {missingAfterFetch.includes(name) ? <span className="ml-2 text-xs text-amber-600 dark:text-amber-400">{t("config.customModels.missingTag", { defaultValue: "渠道未返回/不可用" })}</span> : null}
-                                {manualNames.includes(name) ? <span className="ml-2 text-xs text-stone-500">{t("config.customModels.customTag", { defaultValue: "自定义" })}</span> : null}
+                                {missingAfterFetch.includes(name) ? (
+                                    <span className="ml-2 align-middle">
+                                        <StatusTag tone="warning">{t("config.customModels.missingTag", { defaultValue: "渠道未返回/不可用" })}</StatusTag>
+                                    </span>
+                                ) : null}
+                                {manualNames.includes(name) ? (
+                                    <span className="ml-2 align-middle">
+                                        <StatusTag>{t("config.customModels.customTag", { defaultValue: "自定义" })}</StatusTag>
+                                    </span>
+                                ) : null}
                             </span>
                         </Checkbox>
                     ))}
                 </div>
             ) : (
-                <div className="py-8 text-center text-sm text-stone-500">{t(activeTab === "new" ? "config.modelSelect.fetchedEmpty" : "config.modelSelect.existingEmpty")}</div>
+                <PanelEmpty title={t(activeTab === "new" ? "config.modelSelect.fetchedEmpty" : "config.modelSelect.existingEmpty")} />
             )}
         </Modal>
     );

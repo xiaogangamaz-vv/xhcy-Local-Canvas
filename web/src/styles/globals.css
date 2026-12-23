@@ -225,9 +225,9 @@ body {
     .prompt-filter-tag.ant-tag-checkable {
         margin: 0;
         border: 1px solid transparent;
-        border-radius: 6px;
-        padding: 5px 10px;
-        color: #57534e;
+        border-radius: 999px;
+        padding: 5px 12px;
+        color: #525252;
         font-size: 14px;
         line-height: 1;
         transition:
@@ -238,20 +238,20 @@ body {
     }
 
     .prompt-filter-tag.ant-tag-checkable:hover {
-        background: rgba(28, 25, 23, 0.06);
-        color: #1c1917;
+        background: rgba(23, 23, 23, 0.06);
+        color: #171717;
     }
 
     .prompt-filter-tag.ant-tag-checkable.is-active,
     .prompt-filter-tag.ant-tag-checkable-checked {
-        background: #111111;
-        border-color: #111111;
+        background: #171717;
+        border-color: #171717;
         color: #ffffff;
         font-weight: 600;
     }
 
     .dark .prompt-filter-tag.ant-tag-checkable {
-        color: #e7e5e4;
+        color: #d4d4d4;
     }
 
     .dark .prompt-filter-tag.ant-tag-checkable:hover {
@@ -261,17 +261,17 @@ body {
 
     .dark .prompt-filter-tag.ant-tag-checkable.is-active,
     .dark .prompt-filter-tag.ant-tag-checkable-checked {
-        background: rgba(250, 250, 249, 0.96);
+        background: rgba(250, 250, 250, 0.96);
         border-color: rgba(255, 255, 255, 0.88);
         box-shadow:
             0 0 0 1px rgba(255, 255, 255, 0.18),
             0 6px 18px rgba(0, 0, 0, 0.22);
-        color: #0c0a09 !important;
+        color: #171717 !important;
         font-weight: 700;
     }
 
     .thin-scrollbar {
-        scrollbar-color: rgba(120, 113, 108, 0.45) transparent;
+        scrollbar-color: rgba(115, 115, 115, 0.45) transparent;
         scrollbar-width: thin;
     }
 
@@ -281,7 +281,7 @@ body {
     }
 
     .thin-scrollbar::-webkit-scrollbar-thumb {
-        background: rgba(120, 113, 108, 0.45);
+        background: rgba(115, 115, 115, 0.45);
         border-radius: 999px;
     }
 
@@ -291,7 +291,7 @@ body {
     }
 
     .hover-scrollbar:hover {
-        scrollbar-color: rgba(120, 113, 108, 0.5) transparent;
+        scrollbar-color: rgba(115, 115, 115, 0.5) transparent;
     }
 
     .hover-scrollbar::-webkit-scrollbar {
@@ -305,12 +305,12 @@ body {
     }
 
     .hover-scrollbar:hover::-webkit-scrollbar-track {
-        background: rgba(120, 113, 108, 0.12);
+        background: rgba(115, 115, 115, 0.12);
         border-radius: 999px;
     }
 
     .hover-scrollbar:hover::-webkit-scrollbar-thumb {
-        background: rgba(120, 113, 108, 0.5);
+        background: rgba(115, 115, 115, 0.5);
     }
 
     .hover-scrollbar-hint {
@@ -318,7 +318,7 @@ body {
     }
 
     .hover-scrollbar-hint::after {
-        background: rgba(120, 113, 108, 0.42);
+        background: rgba(115, 115, 115, 0.42);
         border-radius: 999px;
         bottom: 4px;
         content: "";
@@ -337,7 +337,7 @@ body {
 
     .canvas-control-select.ant-select .ant-select-selector,
     .canvas-control-number.ant-input-number {
-        border-color: rgba(120, 113, 108, 0.32) !important;
+        border-color: rgba(115, 115, 115, 0.32) !important;
         box-shadow: none !important;
     }
 
@@ -431,22 +431,22 @@ body {
 
     .canvas-control-select.ant-select-focused .ant-select-selector,
     .canvas-control-number.ant-input-number-focused {
-        border-color: #a8a29e !important;
+        border-color: #a3a3a3 !important;
     }
 
     .dark .canvas-control-select.ant-select .ant-select-selector,
     .dark .canvas-control-number.ant-input-number {
-        border-color: rgba(214, 211, 209, 0.2) !important;
+        border-color: rgba(212, 212, 212, 0.2) !important;
     }
 
     .dark .canvas-control-select.ant-select-focused .ant-select-selector,
     .dark .canvas-control-number.ant-input-number-focused {
-        border-color: #78716c !important;
+        border-color: #737373 !important;
     }
 
     .canvas-image-settings-popover .ant-popover-inner {
         border-radius: 18px;
-        box-shadow: 0 18px 54px rgba(28, 25, 23, 0.16);
+        box-shadow: 0 18px 54px rgba(15, 15, 15, 0.16);
         padding: 18px;
     }
 
@@ -716,6 +716,61 @@ body {
     padding: 0.5rem 0.8rem;
     border-radius: 0.6rem;
     font-size: 0.75rem;
+}
+
+/* antd 浮层新语言（批3b）：细边框 + 大圆角 + 中性阴影，与画布浮层同一形态。
+   背景色由 app-theme.ts 的组件 token 给（elevated/spotlight），这里只补 token
+   覆盖不到的边框、半径与字号；颜色走 --border 变量随深浅主题切换。 */
+.ant-modal .ant-modal-content {
+    border: 1px solid var(--border);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+}
+
+.ant-drawer .ant-drawer-content {
+    border: 1px solid var(--border);
+}
+
+.ant-drawer-bottom .ant-drawer-content {
+    border-bottom: 0;
+    border-radius: 20px 20px 0 0;
+}
+
+.ant-drawer-right .ant-drawer-content {
+    border-right: 0;
+    border-radius: 20px 0 0 20px;
+}
+
+.ant-drawer-left .ant-drawer-content {
+    border-left: 0;
+    border-radius: 0 20px 20px 0;
+}
+
+.ant-drawer-top .ant-drawer-content {
+    border-top: 0;
+    border-radius: 0 0 20px 20px;
+}
+
+.ant-tooltip .ant-tooltip-inner {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+    /* spotlight 底深浅主题都是深色，文字固定浅色（token 的 colorTextLightSolid
+       在深色下是主按钮的黑字，不能借用） */
+    color: #fafafa;
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 6px 10px;
+}
+
+.ant-message .ant-message-notice-content {
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
+    font-size: 13px;
+}
+
+.ant-message .ant-message-notice-content .anticon {
+    font-size: 15px;
 }
 
 /* 画布手势（平移/滚轮缩放/空格平移）期间的合成降级：body.canvas-interacting 由

@@ -46,7 +46,7 @@ import { CanvasVideoSplitDialog, type VideoSplitMode, type VideoSplitResult } fr
 import { historyEntryToNodeDraft } from "@/lib/canvas/create-menu-search";
 import { buildEmptyCanvasTemplate, type EmptyCanvasTemplateId } from "@/lib/canvas/empty-canvas-templates";
 import type { UnifiedGenerationHistoryEntry } from "@/lib/canvas/generation-history";
-import { PANORAMA_NODE_TYPE, registerPreinstalledNodes } from "@/lib/canvas/preinstalled-nodes";
+import { MEMO_NODE_TYPE, PANORAMA_NODE_TYPE, registerPreinstalledNodes } from "@/lib/canvas/preinstalled-nodes";
 import { importTextDocument, textImportRecovery, TEXT_IMPORT_ACCEPT, TEXT_IMPORT_MAX_BYTES } from "@/lib/canvas/text-document-import";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
@@ -141,6 +141,11 @@ import { CanvasRefreshShell } from "@/components/canvas/canvas-refresh-shell";
 import { CanvasTopBar } from "@/components/canvas/canvas-top-bar";
 import { CanvasLeftRail } from "@/components/canvas/canvas-left-rail";
 import { CanvasInspirationPanel } from "@/components/canvas/canvas-inspiration-panel";
+import { CanvasCommandPalette, type CanvasCommand } from "@/components/canvas/canvas-command-palette";
+import { CanvasEmptyState } from "@/components/canvas/canvas-empty-state";
+import { CanvasShortcutsDialog } from "@/components/canvas/canvas-shortcuts-dialog";
+import type { CommandPaletteIconId } from "@/lib/canvas/canvas-command-palette";
+import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { planInspirationApply, type InspirationApplyRequest } from "@/lib/canvas/inspiration";
 import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
 import { CANVAS_SIDE_PANEL_MOTION_MS } from "@/stores/use-canvas-side-panel-store";
@@ -250,14 +255,25 @@ function InfiniteCanvasPage() {
         const timer = setTimeout(() => useAgentStore.setState({ agentTouchedNodeIds: [] }), 6000);
         return () => clearTimeout(timer);
     }, [agentTouchedNodeIds]);
-    const toggleAgentPanel = useAgentStore((state) => state.togglePanel);
-    const openAgentPanel = useAgentStore((state) => state.openPanel);
+    // 面板互斥总线（批1）：Agent 开关也走总线，打开时关其他浮层/时间线（钉住豁免被关）。
+    const toggleAgentPanel = useCanvasChromeStore((state) => state.toggleAgentPanel);
+    const openAgentPanel = useCanvasChromeStore((state) => state.openAgentPanel);
+    const agentPanelPinned = useAgentStore((state) => state.panelPinned);
+    const sidePanelOpen = useCanvasSidePanelStore((state) => state.panelOpen);
     const chromeActivePanel = useCanvasChromeStore((state) => state.activePanel);
     const chromeTogglePanel = useCanvasChromeStore((state) => state.togglePanel);
     const chromeClosePanel = useCanvasChromeStore((state) => state.closePanel);
     const chromeTimelineOpen = useCanvasChromeStore((state) => state.timelineOpen);
     const chromeSetTimelineOpen = useCanvasChromeStore((state) => state.setTimelineOpen);
     const chromeToggleTimeline = useCanvasChromeStore((state) => state.toggleTimeline);
+    const inspirationOpen = useCanvasChromeStore((state) => state.inspirationOpen);
+    const openInspiration = useCanvasChromeStore((state) => state.openInspiration);
+    const commandPaletteOpen = useCanvasChromeStore((state) => state.commandPaletteOpen);
+    const toggleCommandPalette = useCanvasChromeStore((state) => state.toggleCommandPalette);
+    const closeCommandPalette = useCanvasChromeStore((state) => state.closeCommandPalette);
+    const openShortcuts = useCanvasChromeStore((state) => state.openShortcuts);
+    const closeFloatingPanels = useCanvasChromeStore((state) => state.closeFloatingPanels);
+    const dismissFloatingForLayoutOpen = useCanvasChromeStore((state) => state.dismissFloatingForLayoutOpen);
     const generationTasks = useGenerationTaskStore((state) => state.tasks);
     // Top-bar task badge mirrors the task panel's own pill counts: in-flight tasks plus
     // failed / submission-unknown tasks from the last hour (RECENT_WINDOW_MS in generation-task-panel).
@@ -361,6 +377,7 @@ function InfiniteCanvasPage() {
     const [portMenu, setPortMenu] = useState<{ x: number; y: number; handle: ConnectionHandle } | null>(null);
     const [nodeSearchOpen, setNodeSearchOpen] = useState(false);
     const [nodeSearchQuery, setNodeSearchQuery] = useState("");
+    const [commandQuery, setCommandQuery] = useState("");
     const [keyboardConnectNodeId, setKeyboardConnectNodeId] = useState<string | null>(null);
     // 端口按下记录：区分「单击端口弹菜单」与「拖线」；鼠标世界坐标供 Tab 新建落点。
     const connectStartRef = useRef<{ x: number; y: number; at: number; handle: ConnectionHandle } | null>(null);
@@ -542,19 +559,76 @@ function InfiniteCanvasPage() {
         if (!searchParams.has("agentUrl") && !localAgentEnabled && !fragmentBootstrap) openAgentPanel();
     }, [fragmentBootstrap, localAgentEnabled, openAgentPanel, projectLoaded, searchParams]);
 
-    // Chrome shortcuts: Ctrl/Cmd+J toggles the Agent dock (TapNow convention); Esc closes an open library/task popup.
+    // Chrome shortcuts: Ctrl/Cmd+J toggles the Agent dock (TapNow convention);
+    // Ctrl/Cmd+K toggles the command palette (even while typing, except inside
+    // antd modal/popover/dropdown layers which own the keyboard);
+    // Esc closes exactly the top floating panel (mutex bus), never while typing
+    // or inside a modal — those layers handle their own Esc first.
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
+            const target = event.target instanceof Element ? event.target : null;
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "j") {
                 event.preventDefault();
                 toggleAgentPanel();
-            } else if (event.key === "Escape" && chromeActivePanel) {
-                chromeClosePanel();
+            } else if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+                if (target?.closest(".ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
+                event.preventDefault();
+                toggleCommandPalette();
+            }
+        };
+        const onEscapeCapture = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || event.defaultPrevented) return;
+            const target = event.target instanceof Element ? event.target : null;
+            if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) return;
+            if (target?.closest("[contenteditable='true'],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
+            if (referencePickerNodeId) return;
+            if (useCanvasChromeStore.getState().shortcutsOpen) return;
+            if (nodeSearchOpen) {
+                event.preventDefault();
+                event.stopPropagation();
+                setNodeSearchOpen(false);
+                return;
+            }
+            if (useCanvasChromeStore.getState().closeTopFloatingPanel()) {
+                event.preventDefault();
+                event.stopPropagation();
             }
         };
         window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [toggleAgentPanel, chromeActivePanel, chromeClosePanel]);
+        window.addEventListener("keydown", onEscapeCapture, true);
+        return () => {
+            window.removeEventListener("keydown", onKey);
+            window.removeEventListener("keydown", onEscapeCapture, true);
+        };
+    }, [toggleAgentPanel, toggleCommandPalette, nodeSearchOpen, referencePickerNodeId]);
+
+    // 布局层展开收浮层（批1互斥）：侧栏展开、Agent 打开（含主体库等旁路直开）
+    // 或 Agent 钉住时，收起其他浮层；Agent 钉住/侧栏本身永不被浮层关闭。
+    const prevSidePanelOpenRef = useRef(sidePanelOpen);
+    useEffect(() => {
+        if (sidePanelOpen && !prevSidePanelOpenRef.current) dismissFloatingForLayoutOpen();
+        prevSidePanelOpenRef.current = sidePanelOpen;
+    }, [sidePanelOpen, dismissFloatingForLayoutOpen]);
+    const prevAgentPanelOpenRef = useRef(agentPanelOpen);
+    const prevAgentPinnedRef = useRef(agentPanelPinned);
+    useEffect(() => {
+        const agentOpened = agentPanelOpen && !prevAgentPanelOpenRef.current;
+        const agentPinnedNow = agentPanelOpen && agentPanelPinned && !prevAgentPinnedRef.current;
+        if (agentOpened || agentPinnedNow) {
+            dismissFloatingForLayoutOpen();
+            if (agentOpened && !agentPanelPinned) chromeSetTimelineOpen(false);
+        }
+        prevAgentPanelOpenRef.current = agentPanelOpen;
+        prevAgentPinnedRef.current = agentPanelPinned;
+    }, [agentPanelOpen, agentPanelPinned, dismissFloatingForLayoutOpen, chromeSetTimelineOpen]);
+
+    // 命令面板每次打开清空查询；任一浮层打开时节点搜索让位（同为顶部浮层，不叠放）。
+    useEffect(() => {
+        if (commandPaletteOpen) setCommandQuery("");
+    }, [commandPaletteOpen]);
+    useEffect(() => {
+        if (commandPaletteOpen || inspirationOpen || chromeActivePanel || agentPanelOpen) setNodeSearchOpen(false);
+    }, [commandPaletteOpen, inspirationOpen, chromeActivePanel, agentPanelOpen]);
 
     useEffect(() => {
         if (!projectLoaded || applyingHistoryRef.current || historyPausedRef.current) return;
@@ -2113,7 +2187,7 @@ function InfiniteCanvasPage() {
             if (clickedDefinition?.hidePanel) {
                 // Clicking a display-only plugin node selects it without opening a lower panel.
                 setDialogNodeId((current) => (current === clickedNodeId ? current : null));
-            } else if (clickedNode?.type !== CanvasNodeType.Group) {
+            } else if (clickedNode && clickedDefinition && clickedNode.type !== CanvasNodeType.Group) {
                 setDialogNodeId(clickedNodeId);
                 if (useConfigStore.getState().config.autoFocusOnSelect) {
                     // Wait for the generation panel to render so centering accounts for it.
@@ -2553,6 +2627,8 @@ function InfiniteCanvasPage() {
                 } else if (shellAction === "connectMode") {
                     startKeyboardConnect();
                 } else if (shellAction === "searchNodes") {
+                    closeFloatingPanels();
+                    if (useAgentStore.getState().panelOpen && !useAgentStore.getState().panelPinned) toggleAgentPanel();
                     setNodeSearchQuery("");
                     setNodeSearchOpen(true);
                 } else if (shellAction === "toolSelect") {
@@ -2603,7 +2679,7 @@ function InfiniteCanvasPage() {
 
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [copySelectedNodes, deleteConnection, duplicateSelectedNodes, getCanvasCenter, groupSelection, mergeSelectedGroups, message, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, requestDeleteNodes, resetViewport, selectedConnectionId, setConnecting, setReconnect, size, startKeyboardConnect, t, tidyCanvas, undoCanvas, ungroupSelection]);
+    }, [closeFloatingPanels, copySelectedNodes, deleteConnection, duplicateSelectedNodes, getCanvasCenter, groupSelection, mergeSelectedGroups, message, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, requestDeleteNodes, resetViewport, selectedConnectionId, setConnecting, setReconnect, size, startKeyboardConnect, t, tidyCanvas, toggleAgentPanel, undoCanvas, ungroupSelection]);
 
     // Space 按住平移（第二批）：捕获阶段接管画布内左键拖动（含节点上方），不触发节点拖拽/框选；
     // 面板、菜单、输入控件内不接管。xhcy-canvas 的背景 Space 平移被 stopPropagation 挡住，不会双重平移。
@@ -4790,15 +4866,16 @@ function InfiniteCanvasPage() {
     }, []);
     const handleCanvasMouseDownShell = useCallback(
         (event: ReactPointerEvent<HTMLDivElement>) => {
-            chromeClosePanel();
+            // 空白按下关浮层（Agent 浮层豁免：对话中点选节点是正常工作流）。
+            closeFloatingPanels();
             if (!referencePickerNodeId) handleCanvasMouseDown(event);
         },
-        [chromeClosePanel, handleCanvasMouseDown, referencePickerNodeId],
+        [closeFloatingPanels, handleCanvasMouseDown, referencePickerNodeId],
     );
     const handleCanvasDeselectShell = useCallback(() => {
-        chromeClosePanel();
+        closeFloatingPanels();
         deselectCanvas();
-    }, [chromeClosePanel, deselectCanvas]);
+    }, [closeFloatingPanels, deselectCanvas]);
     const handleCanvasDoubleClickShell = useCallback(
         (event: ReactMouseEvent<HTMLDivElement>) => {
             if (referencePickerNodeId) return;
@@ -4866,6 +4943,15 @@ function InfiniteCanvasPage() {
                     onAutoLinkReference={autoLinkReference}
                     onAutoLinkRemove={autoLinkRemove}
                     onSlashConfigPatch={(patch) => handleConfigNodeChange(panelNode.id, patch)}
+                    node={panelNode}
+                    isRunning={runningNodeId === panelNode.id}
+                    canGenerate={Boolean((panelNode.metadata?.composerContent ?? panelNode.metadata?.prompt ?? "").trim()) || ((panelNode.metadata?.generationMode || "image") === "audio" ? (configInputsById.get(panelNode.id) || []).some((input) => input.type === "text") : (configInputsById.get(panelNode.id) || []).length > 0)}
+                    onConfigChange={handleConfigNodeChange}
+                    onStop={confirmStopGeneration}
+                    onGenerate={(nodeId) => {
+                        const target = nodesRef.current.find((item) => item.id === nodeId);
+                        void handleGenerateNode(nodeId, target?.metadata?.generationMode || "image", target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "");
+                    }}
                 />
             ) : (
                 <CanvasNodePromptPanel
@@ -4958,6 +5044,232 @@ function InfiniteCanvasPage() {
     const portMenuCandidates = portMenu ? portConnectCandidates(portMenu.handle, nodes, connections).map((node) => ({ id: node.id, title: node.title || t("canvas.node.untitled"), typeLabel: shellNodeTypeLabel(node) })) : [];
     const nodeSearchResults = nodeSearchOpen ? searchCanvasNodes(nodes, nodeSearchQuery).map((match) => ({ id: match.node.id, title: match.node.title || t("canvas.node.untitled"), typeLabel: shellNodeTypeLabel(match.node) })) : [];
     const keyboardConnectNode = keyboardConnectNodeId ? nodeById.get(keyboardConnectNodeId) : undefined;
+
+    // 命令面板条目（批1，差距表 M14）：打开面板/设置、新建节点、动作、定位节点，
+    // 全部接真实动作不摆假入口；定位节点复用 Ctrl+F 的 searchCanvasNodes 数据。
+    const commandNodeIcon = (type: CanvasNodeTypeId): CommandPaletteIconId =>
+        type === CanvasNodeType.Image
+            ? "image"
+            : type === CanvasNodeType.Video
+              ? "video"
+              : type === CanvasNodeType.Audio
+                ? "audio"
+                : type === CanvasNodeType.Text
+                  ? "text"
+                  : type === CanvasNodeType.Config
+                    ? "config"
+                    : type === CanvasNodeType.Group
+                      ? "group"
+                      : type === CanvasNodeType.Character
+                        ? "character"
+                        : type === CanvasNodeType.Director3d
+                          ? "director3d"
+                          : type === CanvasNodeType.Style
+                            ? "style"
+                            : type === CanvasNodeType.Sequence
+                              ? "sequence"
+                              : type === MEMO_NODE_TYPE
+                                ? "memo"
+                                : type === PANORAMA_NODE_TYPE
+                                  ? "panorama"
+                                  : "node";
+    const panelCommand = (id: "tasks" | "stage" | "board" | "subjects" | "docs" | "history", name: string, icon: CommandPaletteIconId, keywords: string): CanvasCommand => ({
+        id: `open-${id}`,
+        group: t("canvas.commandPalette.groupOpen"),
+        title: t(chromeActivePanel === id ? "canvas.commandPalette.closePanel" : "canvas.commandPalette.openPanel", { name }),
+        keywords,
+        icon,
+        run: () => chromeTogglePanel(id),
+    });
+    const createCommand = (type: CanvasNodeTypeId, name: string, keywords: string): CanvasCommand => ({
+        id: `create-${type}`,
+        group: t("canvas.commandPalette.groupCreate"),
+        title: t("canvas.commandPalette.createNode", { name }),
+        keywords,
+        icon: commandNodeIcon(type),
+        run: () => createNode(type),
+    });
+    const canvasCommands: CanvasCommand[] = commandPaletteOpen
+        ? [
+              panelCommand("tasks", t("canvas.generationTask.title"), "tasks", "tasks renwu shengcheng"),
+              panelCommand("stage", t("canvas.storyboardPanel.title"), "stage", "storyboard stage fenjing jieduan"),
+              panelCommand("board", t("storyboard.board.title"), "board", "storyboard board kanban fenjing"),
+              panelCommand("subjects", t("subjects.title"), "subjects", "subjects zhuti juese"),
+              panelCommand("docs", t("documents.title"), "docs", "documents wendang"),
+              panelCommand("history", t("history.title"), "history", "history lishi kuaizhao"),
+              {
+                  id: "open-inspiration",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t(inspirationOpen ? "canvas.commandPalette.closePanel" : "canvas.commandPalette.openPanel", { name: t("canvas.inspiration.title") }),
+                  keywords: "inspiration linggan tishici fengge moban",
+                  icon: "inspiration",
+                  run: () => useCanvasChromeStore.getState().toggleInspiration(),
+              },
+              {
+                  id: "open-agent",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t(agentPanelOpen ? "canvas.commandPalette.closePanel" : "canvas.commandPalette.openPanel", { name: "Agent" }),
+                  hint: "Ctrl J",
+                  keywords: "agent codex claude duihua",
+                  icon: "agent",
+                  run: toggleAgentPanel,
+              },
+              {
+                  id: "toggle-timeline",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t(chromeTimelineOpen ? "canvas.commandPalette.closePanel" : "canvas.commandPalette.openPanel", { name: t("canvas.shell.timelineTab") }),
+                  keywords: "timeline shijianxian jianji",
+                  icon: "timeline",
+                  run: chromeToggleTimeline,
+              },
+              {
+                  id: "toggle-sidebar",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t(sidePanelOpen ? "canvas.commandPalette.closePanel" : "canvas.commandPalette.openPanel", { name: t("canvas.commandPalette.sidebarName") }),
+                  keywords: "sidebar cebianlan yuansu",
+                  icon: "sidebar",
+                  run: () => useCanvasSidePanelStore.getState().togglePanel(),
+              },
+              {
+                  id: "toggle-minimap",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t(isMiniMapOpen ? "canvas.commandPalette.closePanel" : "canvas.commandPalette.openPanel", { name: t("canvas.miniMapTitle") }),
+                  keywords: "minimap xiaoditu",
+                  icon: "minimap",
+                  run: handleToggleMiniMap,
+              },
+              {
+                  id: "open-settings",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t("canvas.commandPalette.openPanel", { name: t("navigation.config") }),
+                  keywords: "settings config shezhi qudao miyao",
+                  icon: "settings",
+                  run: () => openConfigDialog(false),
+              },
+              {
+                  id: "open-plugins",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t("canvas.commandPalette.openPanel", { name: t("topNav.plugins") }),
+                  keywords: "plugins chajian",
+                  icon: "plugins",
+                  run: handleOpenPlugins,
+              },
+              {
+                  id: "open-custom-actions",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t("canvas.commandPalette.openPanel", { name: t("canvas.customActions.title") }),
+                  keywords: "custom actions zidongyi dongzuo",
+                  icon: "customActions",
+                  run: () => setCustomActionsOpen(true),
+              },
+              {
+                  id: "open-shortcuts",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t("canvas.commandPalette.openPanel", { name: t("canvas.shortcuts") }),
+                  keywords: "shortcuts kuaijiejian",
+                  icon: "shortcuts",
+                  run: openShortcuts,
+              },
+              {
+                  id: "search-nodes",
+                  group: t("canvas.commandPalette.groupOpen"),
+                  title: t("canvas.shortcut.searchNodes"),
+                  hint: "Ctrl F",
+                  keywords: "search sousuo jiedian",
+                  icon: "search",
+                  run: () => {
+                      setNodeSearchQuery("");
+                      setNodeSearchOpen(true);
+                  },
+              },
+              createCommand(CanvasNodeType.Image, t("canvas.toolbar.image"), "image tupian shengtu"),
+              createCommand(CanvasNodeType.Video, t("canvas.toolbar.video"), "video shipin shengshipin"),
+              createCommand(CanvasNodeType.Audio, t("canvas.toolbar.audio"), "audio yinpin peiyin"),
+              createCommand(CanvasNodeType.Text, t("canvas.toolbar.text"), "text wenben juben"),
+              createCommand(CanvasNodeType.Config, t("canvas.toolbar.config"), "config peizhi shengcheng"),
+              createCommand(CanvasNodeType.Group, t("canvas.toolbar.group"), "group fenzu"),
+              createCommand(CanvasNodeType.Character, t("canvas.nodeTypes.character"), "character juese"),
+              createCommand(CanvasNodeType.Director3d, t("canvas.nodeTypes.director3d"), "director 3d daoyan"),
+              createCommand(CanvasNodeType.Style, t("canvas.nodeTypes.style"), "style fengge peise"),
+              createCommand(CanvasNodeType.Sequence, t("timeline4e.nodeTitle"), "sequence timeline jianji chengpian"),
+              createCommand(MEMO_NODE_TYPE, t("canvas.memo.title"), "memo sticky note bianlitie beizhu"),
+              createCommand(PANORAMA_NODE_TYPE, t("canvas.panorama.title"), "panorama 360 quanjing"),
+              {
+                  id: "undo",
+                  group: t("canvas.commandPalette.groupAction"),
+                  title: t("canvas.undo"),
+                  hint: "Ctrl Z",
+                  keywords: "undo chexiao",
+                  icon: "undo",
+                  disabled: !historyState.canUndo,
+                  disabledReason: t("canvas.commandPalette.noUndo"),
+                  run: undoCanvas,
+              },
+              {
+                  id: "redo",
+                  group: t("canvas.commandPalette.groupAction"),
+                  title: t("canvas.redo"),
+                  hint: "Ctrl Shift Z",
+                  keywords: "redo chongzuo huifu",
+                  icon: "redo",
+                  disabled: !historyState.canRedo,
+                  disabledReason: t("canvas.commandPalette.noRedo"),
+                  run: redoCanvas,
+              },
+              { id: "tidy", group: t("canvas.commandPalette.groupAction"), title: t("canvas.toolbar.tidy"), hint: "Shift Alt F", keywords: "tidy zhengli pailie", icon: "tidy", run: tidyCanvas },
+              { id: "fit-canvas", group: t("canvas.commandPalette.groupAction"), title: t("canvas.resetView"), hint: "Ctrl 0", keywords: "fit view shiying quantu", icon: "fit", run: resetViewport },
+              {
+                  id: "fit-selection",
+                  group: t("canvas.commandPalette.groupAction"),
+                  title: t("canvas.shortcut.fitSelection"),
+                  hint: ".",
+                  keywords: "fit selection shiying xuanzhong",
+                  icon: "fit",
+                  disabled: !selectedNodeIds.size,
+                  disabledReason: t("canvas.commandPalette.needSelection"),
+                  run: () => {
+                      const selected = nodes.filter((node) => selectedNodeIds.has(node.id));
+                      if (selected.length) setViewport(fitViewportToNodes(selected, size));
+                  },
+              },
+              {
+                  id: "duplicate-selection",
+                  group: t("canvas.commandPalette.groupAction"),
+                  title: t("canvas.shortcut.duplicate"),
+                  hint: "Ctrl D",
+                  keywords: "duplicate fuzhi",
+                  icon: "duplicate",
+                  disabled: !selectedNodeIds.size,
+                  disabledReason: t("canvas.commandPalette.needSelection"),
+                  run: () => duplicateSelectedNodes(),
+              },
+              {
+                  id: "tool-select",
+                  group: t("canvas.commandPalette.groupAction"),
+                  title: `${t("canvas.toolbar.select")} · ${t("canvas.shortcut.toolSelect")}`,
+                  hint: "V",
+                  keywords: "select xuanze gongju",
+                  icon: "toolSelect",
+                  run: () => setCanvasTool("select"),
+              },
+              { id: "tool-pan", group: t("canvas.commandPalette.groupAction"), title: `${t("canvas.toolbar.pan")} · ${t("canvas.shortcut.toolPan")}`, hint: "H", keywords: "pan move yidong tuodong", icon: "toolPan", run: () => setCanvasTool("pan") },
+              { id: "upload", group: t("canvas.commandPalette.groupAction"), title: t("canvas.importAsset"), keywords: "upload import shangchuan daoru", icon: "upload", run: handleUploadFromShell },
+              { id: "export", group: t("canvas.commandPalette.groupAction"), title: t("canvas.exportCurrent"), keywords: "export daochu", icon: "export", run: () => void exportCurrentProject() },
+              ...searchCanvasNodes(nodes, commandQuery, commandQuery.trim() ? 30 : 8).map(
+                  (match): CanvasCommand => ({
+                      id: `node-${match.node.id}`,
+                      group: t("canvas.commandPalette.groupNode"),
+                      title: match.node.title || t("canvas.node.untitled"),
+                      hint: shellNodeTypeLabel(match.node),
+                      keywords: shellNodeTypeLabel(match.node),
+                      icon: commandNodeIcon(match.node.type),
+                      preMatched: true,
+                      run: () => focusNode(match.node.id),
+                  }),
+              ),
+          ]
+        : [];
+
 
     if (!projectLoaded) return <CanvasRefreshShell />;
 
@@ -5162,6 +5474,8 @@ function InfiniteCanvasPage() {
                     ) : null}
                 </InfiniteCanvas>
 
+                {nodes.length === 0 && !chromeTimelineOpen ? <CanvasEmptyState onCreateNode={createNode} onOpenInspiration={openInspiration} onOpenShortcuts={openShortcuts} /> : null}
+
                 {referencePickerNodeId ? <button type="button" className="absolute left-1/2 top-4 z-[90] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} onClick={exitNodeReferenceSelection}>{t(emptyActionPicker ? (emptyActionPicker.action === "upscale" ? "canvas.node.emptyPickUpscaleHint" : "canvas.node.emptyPickReverseHint") : "canvas.references.selectingHint")}</button> : null}
 
                 {keyboardConnectNode ? (
@@ -5169,6 +5483,8 @@ function InfiniteCanvasPage() {
                         {t("canvas.shell.connectModeHint", { name: keyboardConnectNode.title || t("canvas.node.untitled") })}
                     </div>
                 ) : null}
+
+                {commandPaletteOpen ? <CanvasCommandPalette commands={canvasCommands} query={commandQuery} onQueryChange={setCommandQuery} onClose={closeCommandPalette} /> : null}
 
                 {nodeSearchOpen ? (
                     <CanvasNodeSearchBox
@@ -5286,6 +5602,10 @@ function InfiniteCanvasPage() {
                         canUngroup={canUngroupSelection}
                         onGroup={groupSelection}
                         onUngroup={() => ungroupSelection()}
+                        onDuplicate={() => duplicateSelectedNodes()}
+                        onCopy={copySelectedNodes}
+                        onDownload={() => selectedNodes.forEach((node) => downloadNodeImage(node))}
+                        onDelete={() => requestDeleteNodes(new Set(selectedNodeIds))}
                         onFrameDragStart={handleSelectionFrameDragStart}
                         onConnectStart={handleSelectionConnectStart}
                     />
@@ -5322,9 +5642,10 @@ function InfiniteCanvasPage() {
                     onOpenCustomActions={() => setCustomActionsOpen(true)}
                 />
 
-                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} style={minimapStyle} /> : null}
+                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} onClose={() => setMiniMapManualOpen(false)} style={minimapStyle} /> : null}
 
                 <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={handleToggleMiniMap} style={zoomControlsStyle} />
+                <CanvasShortcutsDialog />
                 <GenerationTaskPanel open={chromeActivePanel === "tasks"} onClose={chromeClosePanel} onFocusNode={focusNode} />
                 <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} connections={connections} onConnectionsChange={setConnections} onFocusNode={focusNode} open={chromeActivePanel === "stage"} onClose={chromeClosePanel} />
                 <StoryboardBoard nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} open={chromeActivePanel === "board"} onClose={chromeClosePanel} connections={connections} onConnectionsChange={setConnections} onGenerateNode={handleGenerateNodeChecked} />

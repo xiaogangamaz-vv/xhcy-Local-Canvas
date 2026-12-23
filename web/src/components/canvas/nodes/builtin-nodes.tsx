@@ -42,7 +42,8 @@ const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
     // 角色卡：点击/创建不自动开面板（hidePanel），点卡内「重新编辑」才经 openPanel 打开
     // 与图片节点同构的下方宽生图面板（useBuiltinPanel image + writeBackToSelf 回写角色图）。
     { type: CanvasNodeType.Character, title: i18n.t("canvas.nodeTypes.character"), icon: <User className={iconClass} />, minimapColor: "#eab308", hidePanel: true, useBuiltinPanel: { mode: "image" as const, writeBackToSelf: true }, resource: builtinResource, InternalContent: CharacterNodeContent },
-    { type: CanvasNodeType.Director3d, title: i18n.t("canvas.nodeTypes.director3d"), icon: <Clapperboard className={iconClass} />, minimapColor: "#f43f5e", InternalContent: Director3dNodeContent },
+    // 3D 导演台：卡内底条已有统计/截图/打开导演台，单击不落 image 生图面板（批2 D07/P42 错位修复）。
+    { type: CanvasNodeType.Director3d, title: i18n.t("canvas.nodeTypes.director3d"), icon: <Clapperboard className={iconClass} />, minimapColor: "#f43f5e", hidePanel: true, InternalContent: Director3dNodeContent },
     // 风格节点：只输出风格（勾选/配色/调色定稿拼后缀），不产出资源、不开提示词面板；连线准入见 canvas-node-geometry。
     { type: CanvasNodeType.Style, title: i18n.t("canvas.nodeTypes.style"), icon: <Palette className={iconClass} />, minimapColor: "#d946ef", hidePanel: true, InternalContent: StyleNodeContent },
     // 智能剪辑节点：成片序列入口（封面/进度摘要 + 全屏编辑器），不产出资源、不开提示词面板；

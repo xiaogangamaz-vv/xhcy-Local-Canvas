@@ -61,6 +61,8 @@ export default definePlugin({
             defaultSize: { width: 280, height: 200 },
             defaultMetadata: { content: "" },
             minimapColor: "#8b5cf6",
+            // 卡内自带编辑面，单击不落宿主 image 生图面板（批2 PL11/PL13 错位修复）
+            hidePanel: true,
             // 作为上游输入被消费时输出文本(可连给生成/其它节点);不需要可删
             resource: (node) => ({ kind: "text", text: node.metadata?.content }),
             Content: TemplateContent,

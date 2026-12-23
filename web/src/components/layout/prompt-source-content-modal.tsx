@@ -1,4 +1,6 @@
-import { App, Button, Empty, Modal, Space, Table, Tag } from "antd";
+import { App, Button, Modal } from "antd";
+import { LoaderCircle } from "lucide-react";
+import { PanelEmpty, PanelPagination, StatusTag } from "@/components/panel-ui";
 import { Copy, FolderPlus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -15,6 +17,7 @@ export function PromptSourceContentModal({ source, onClose }: { source: PromptSo
     const [items, setItems] = useState<Prompt[]>([]);
     const [loading, setLoading] = useState(false);
     const [detail, setDetail] = useState<Prompt | null>(null);
+    const [page, setPage] = useState(1);
     const copyText = useCopyText();
     const addAsset = useAssetStore((state) => state.addAsset);
 
@@ -34,9 +37,17 @@ export function PromptSourceContentModal({ source, onClose }: { source: PromptSo
     );
 
     useEffect(() => {
+        setPage(1);
         if (source) void load(false);
         else setItems([]);
     }, [source, load]);
+
+    const pageSize = 10;
+    const visibleItems = items.slice((page - 1) * pageSize, page * pageSize);
+    useEffect(() => {
+        const maxPage = Math.max(1, Math.ceil(items.length / pageSize));
+        setPage((value) => Math.min(value, maxPage));
+    }, [items.length]);
 
     const saveAsset = (item: Prompt) => {
         addAsset({ kind: "text", title: item.title, coverUrl: item.coverUrl, tags: item.tags, source: item.category, data: { content: item.prompt }, metadata: { source: "prompt-library", promptId: item.id, githubUrl: item.githubUrl } });
@@ -54,7 +65,7 @@ export function PromptSourceContentModal({ source, onClose }: { source: PromptSo
                     <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
                         <div>
                             <div className="text-base font-semibold">{t("config.promptSources.content.title", { name: source?.name || "" })}</div>
-                            <div className="mt-0.5 text-xs font-normal text-stone-500">{t("config.promptSources.content.count", { count: items.length })}</div>
+                            <div className="mt-0.5 text-xs font-normal text-muted-foreground">{t("config.promptSources.content.count", { count: items.length })}</div>
                         </div>
                         <Button size="small" icon={<RefreshCw className="size-3.5" />} loading={loading} onClick={() => void load(true)}>
                             {t("config.promptSources.content.refresh")}
@@ -62,50 +73,27 @@ export function PromptSourceContentModal({ source, onClose }: { source: PromptSo
                     </div>
                 }
             >
-                <Table<Prompt>
-                    rowKey="id"
-                    size="small"
-                    loading={loading}
-                    dataSource={items}
-                    pagination={{ pageSize: 10, showSizeChanger: false, size: "small" }}
-                    scroll={{ y: "56vh" }}
-                    locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("config.promptSources.content.empty")} /> }}
-                    columns={[
-                        {
-                            title: t("config.promptSources.content.cover"),
-                            dataIndex: "coverUrl",
-                            width: 72,
-                            render: (coverUrl: string) => (coverUrl ? <img src={coverUrl} alt="" className="size-12 rounded object-cover" /> : <div className="size-12 rounded bg-stone-100 dark:bg-stone-800" />),
-                        },
-                        {
-                            title: t("config.promptSources.content.titleColumn"),
-                            dataIndex: "title",
-                            render: (title: string, item) => (
-                                <div className="min-w-0">
-                                    <div className="truncate font-medium">{title}</div>
-                                    <div className="mt-0.5 line-clamp-2 text-xs text-stone-500">{item.prompt}</div>
+                {loading && !items.length ? (
+                    <div className="flex min-h-64 items-center justify-center text-muted-foreground">
+                        <LoaderCircle className="size-6 animate-spin" />
+                    </div>
+                ) : visibleItems.length ? (
+                    <div className="thin-scrollbar max-h-[56vh] space-y-2 overflow-y-auto pr-1">
+                        {visibleItems.map((item) => (
+                            <div key={item.id} className="flex items-start gap-3 rounded-2xl border border-border bg-card p-3 text-card-foreground transition-colors hover:bg-accent/60">
+                                {item.coverUrl ? <img src={item.coverUrl} alt="" className="size-12 shrink-0 rounded-xl object-cover" /> : <div className="size-12 shrink-0 rounded-xl bg-muted" />}
+                                <div className="min-w-0 flex-1">
+                                    <div className="truncate text-sm font-medium">{item.title}</div>
+                                    <div className="mt-0.5 line-clamp-2 text-xs leading-5 text-muted-foreground">{item.prompt}</div>
+                                    {item.tags.length ? (
+                                        <div className="mt-1.5 flex flex-wrap gap-1">
+                                            {item.tags.slice(0, 4).map((tag) => (
+                                                <StatusTag key={tag}>{tag}</StatusTag>
+                                            ))}
+                                        </div>
+                                    ) : null}
                                 </div>
-                            ),
-                        },
-                        {
-                            title: t("config.promptSources.content.tags"),
-                            dataIndex: "tags",
-                            width: 200,
-                            render: (tags: string[]) => (
-                                <div className="flex flex-wrap gap-1">
-                                    {tags.slice(0, 4).map((tag) => (
-                                        <Tag key={tag} className="m-0">
-                                            {tag}
-                                        </Tag>
-                                    ))}
-                                </div>
-                            ),
-                        },
-                        {
-                            title: t("config.promptSources.content.actions"),
-                            width: 210,
-                            render: (_, item) => (
-                                <Space size={4} wrap>
+                                <div className="flex shrink-0 flex-wrap justify-end gap-1">
                                     <Button size="small" type="text" icon={<Copy className="size-3.5" />} onClick={() => copyText(item.prompt, t("common.promptCopied"))}>
                                         {t("common.copy")}
                                     </Button>
@@ -115,11 +103,16 @@ export function PromptSourceContentModal({ source, onClose }: { source: PromptSo
                                     <Button size="small" type="text" icon={<FolderPlus className="size-3.5" />} onClick={() => saveAsset(item)}>
                                         {t("common.addToAssets")}
                                     </Button>
-                                </Space>
-                            ),
-                        },
-                    ]}
-                />
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                ) : (
+                    <PanelEmpty title={t("config.promptSources.content.empty")} />
+                )}
+                <div className="mt-4">
+                    <PanelPagination page={page} pageSize={pageSize} total={items.length} onChange={setPage} />
+                </div>
             </Modal>
             <PromptDetailDialog prompt={detail} onClose={() => setDetail(null)} onCopy={(prompt) => copyText(prompt, t("common.promptCopied"))} onSaveAsset={saveAsset} />
         </>

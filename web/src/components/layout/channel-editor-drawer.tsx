@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { normalizeChannelBaseUrl, probeChannelConnection, validateChannelDraft, type ChannelProbeResult } from "@/lib/channel-probe";
 import { addCustomChannelModel, defaultBaseUrlForApiFormat, normalizeChannelModels, reconcileChannelModels, type ApiCallFormat, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { StatusTag } from "@/components/panel-ui";
 import { ModelScriptEditor } from "./model-script-editor";
 import { ModelSelectModal } from "./model-select-modal";
 
@@ -138,6 +139,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             title={t("config.channelEditor.title")}
             onClose={onClose}
             styles={{ body: { paddingTop: 16 } }}
+            classNames={{ body: "thin-scrollbar" }}
             extra={
                 <Space>
                     <Button onClick={onClose}>{t("common.cancel")}</Button>
@@ -166,7 +168,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                         onBlur={() => setTouched((current) => ({ ...current, baseUrl: true }))}
                         placeholder="https://api.example.com"
                     />
-                    {showError("baseUrl") ? <span className="mt-1 block text-xs text-red-500">{t(errors.baseUrl === "required" ? "config.channelEditor.baseUrlRequired" : "config.channelEditor.baseUrlInvalid")}</span> : null}
+                    {showError("baseUrl") ? <span className="mt-1 block text-xs text-destructive">{t(errors.baseUrl === "required" ? "config.channelEditor.baseUrlRequired" : "config.channelEditor.baseUrlInvalid")}</span> : null}
                 </label>
                 <label className="block md:col-span-2">
                     <span className="mb-1 block text-sm font-medium">API Key</span>
@@ -178,7 +180,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                         onBlur={() => setTouched((current) => ({ ...current, apiKey: true }))}
                         placeholder="sk-..."
                     />
-                    {showError("apiKey") ? <span className="mt-1 block text-xs text-red-500">{t("config.channelEditor.apiKeyRequired")}</span> : null}
+                    {showError("apiKey") ? <span className="mt-1 block text-xs text-destructive">{t("config.channelEditor.apiKeyRequired")}</span> : null}
                 </label>
             </div>
 
@@ -187,14 +189,19 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                     {t("config.channelEditor.testConnection")}
                 </Button>
                 {probe.status === "done" && probe.result.ok ? (
-                    <div className="min-w-0 flex-1 pt-1.5 text-sm text-emerald-600 dark:text-emerald-400">
+                    <div className="min-w-0 flex-1 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-600 dark:text-emerald-400">
                         {t("config.channelEditor.probeSuccess", { count: probe.result.models.length })}
                         {probe.result.via === "agent" ? t("config.channelEditor.probeViaAgent") : ""}
-                        {probe.result.models.length ? <span className="block truncate text-xs text-stone-500" title={probe.result.models.join(", ")}>{probe.result.models.slice(0, 5).join(", ")}{probe.result.models.length > 5 ? " …" : ""}</span> : null}
+                        {probe.result.models.length ? (
+                            <span className="block truncate text-xs text-muted-foreground" title={probe.result.models.join(", ")}>
+                                {probe.result.models.slice(0, 5).join(", ")}
+                                {probe.result.models.length > 5 ? " …" : ""}
+                            </span>
+                        ) : null}
                     </div>
                 ) : null}
                 {probe.status === "done" && !probe.result.ok ? (
-                    <div className="min-w-0 flex-1 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-400">
+                    <div role="alert" className="min-w-0 flex-1 rounded-2xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
                         <span className="font-medium">{t(`config.channelEditor.probeKind.${probe.result.kind}`)}</span>
                         <span className="block break-words text-xs">{probe.result.message}</span>
                     </div>
@@ -204,16 +211,16 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             <div className="mt-6 mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                     <div className="text-sm font-semibold">{t("config.channelEditor.models")}</div>
-                    <div className="mt-0.5 text-xs text-stone-500">{t("config.channelEditor.modelDescription", { count: draft.models.length })}</div>
+                    <div className="mt-0.5 text-xs text-muted-foreground">{t("config.channelEditor.modelDescription", { count: draft.models.length })}</div>
                 </div>
                 <Button type="primary" icon={<ListPlus className="size-4" />} onClick={() => setSelectOpen(true)}>
                     {t("config.channelEditor.selectModels")}
                 </Button>
             </div>
 
-            <div className="mb-3 rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+            <div className="mb-3 rounded-2xl border border-border bg-muted/40 p-4">
                 <div className="text-sm font-medium">{t("config.customModels.addTitle", { defaultValue: "添加自定义模型" })}</div>
-                <p className="mt-0.5 text-xs text-stone-500">
+                <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
                     {t("config.customModels.addDescription", {
                         defaultValue: "渠道列表没有的模型可手动登记 ID 并指定能力，加入后出现在模型选择器，生成走本渠道请求路径。自定义工作流属本地形态，本页不做、也不冒充支持。",
                     })}
@@ -232,17 +239,25 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                     <Segmented value={customCapability} options={capabilityOptions} onChange={(value) => setCustomCapability(value as ModelCapability)} />
                     <Button onClick={addCustom}>{t("config.customModels.addButton", { defaultValue: "添加" })}</Button>
                 </div>
-                {customError ? <span className="mt-1 block text-xs text-red-500">{customError}</span> : null}
+                {customError ? <span className="mt-1 block text-xs text-destructive">{customError}</span> : null}
             </div>
 
-            <div className="space-y-2 rounded-lg border border-stone-200 p-2 dark:border-stone-800">
+            <div className="space-y-1 rounded-2xl border border-border bg-card p-2 text-card-foreground">
                 {draft.models.length ? (
                     draft.models.map((model) => (
-                        <div key={model.name} className="flex flex-wrap items-center gap-3 rounded-md px-2 py-1.5 hover:bg-stone-50 dark:hover:bg-stone-900/40">
+                        <div key={model.name} className="flex flex-wrap items-center gap-3 rounded-xl px-2 py-1.5 transition-colors hover:bg-accent">
                             <span className="min-w-0 flex-1 truncate text-sm" title={model.name}>
                                 {model.name}
-                                {model.missing ? <span className="ml-2 text-xs text-amber-600 dark:text-amber-400">{t("config.customModels.missingTag", { defaultValue: "渠道未返回/不可用" })}</span> : null}
-                                {model.custom ? <span className="ml-2 text-xs text-stone-500">{t("config.customModels.customTag", { defaultValue: "自定义" })}</span> : null}
+                                {model.missing ? (
+                                    <span className="ml-2 align-middle">
+                                        <StatusTag tone="warning">{t("config.customModels.missingTag", { defaultValue: "渠道未返回/不可用" })}</StatusTag>
+                                    </span>
+                                ) : null}
+                                {model.custom ? (
+                                    <span className="ml-2 align-middle">
+                                        <StatusTag>{t("config.customModels.customTag", { defaultValue: "自定义" })}</StatusTag>
+                                    </span>
+                                ) : null}
                             </span>
                             {model.missing ? (
                                 <Button size="small" onClick={() => convertToCustom(model.name)}>
@@ -272,11 +287,18 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                         </div>
                     ))
                 ) : (
-                    <div className="px-2 py-8 text-center text-sm text-stone-500">{t("config.channelEditor.empty")}</div>
+                    <div className="px-2 py-8 text-center text-sm text-muted-foreground">{t("config.channelEditor.empty")}</div>
                 )}
             </div>
 
-            <ModelSelectModal open={selectOpen} channel={draft} selectedNames={draft.models.map((model) => model.name)} missingNames={draft.models.filter((model) => model.missing).map((model) => model.name)} onConfirm={applySelection} onClose={() => setSelectOpen(false)} />
+            <ModelSelectModal
+                open={selectOpen}
+                channel={draft}
+                selectedNames={draft.models.map((model) => model.name)}
+                missingNames={draft.models.filter((model) => model.missing).map((model) => model.name)}
+                onConfirm={applySelection}
+                onClose={() => setSelectOpen(false)}
+            />
 
             <ModelScriptEditor
                 open={Boolean(scriptTarget)}

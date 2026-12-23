@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Empty, Input, Modal, Pagination, Tag } from "antd";
+import { Input, Modal } from "antd";
 import { Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { FilterChip, PanelEmpty, PanelPagination, StatusTag, panelFocusClass } from "@/components/panel-ui";
 import { cn } from "@/lib/utils";
 import { ASSET_SORT_ORDERS, sortByCreatedAt, type AssetSortOrder } from "@/lib/asset-sort";
 import { getImagePreviewRevision, subscribeImagePreviews } from "@/services/image-storage";
@@ -31,7 +32,7 @@ type Props = {
 export function AssetPickerModal({ open, onInsert, onClose }: Props) {
     const { t } = useTranslation();
     return (
-        <Modal title={t("canvas.assetPicker.title")} open={open} onCancel={onClose} footer={null} width={860} destroyOnHidden styles={{ body: { padding: "0 24px 24px", minHeight: 480 } }}>
+        <Modal title={t("canvas.assetPicker.title")} open={open} onCancel={onClose} footer={null} width={880} centered destroyOnHidden styles={{ body: { padding: "4px 24px 24px", minHeight: 480 } }}>
             <MyAssetsTab onInsert={onInsert} />
         </Modal>
     );
@@ -44,23 +45,15 @@ const kindOptions = ["all", "text", "image", "video", "audio"];
 function PickerCard({ title, kind, cover, onClick }: { title: string; kind: string; cover: string; onClick: () => void }) {
     const { t } = useTranslation();
     return (
-        <button
-            type="button"
-            className="group relative cursor-pointer overflow-hidden rounded-lg border border-stone-200 bg-white text-left transition hover:border-stone-400 hover:shadow-md dark:border-stone-700 dark:bg-stone-900 dark:hover:border-stone-500"
-            onClick={onClick}
-        >
-            {cover ? (
-                <img src={cover} alt={title} className="aspect-[4/3] w-full object-cover" />
-            ) : (
-                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-3 text-center text-xs leading-5 text-stone-500 dark:bg-stone-800 dark:text-stone-400">{title}</div>
-            )}
+        <button type="button" className={cn("group relative cursor-pointer overflow-hidden rounded-2xl border border-border bg-card text-left text-card-foreground transition hover:border-foreground/40 hover:shadow-lg", panelFocusClass)} onClick={onClick}>
+            {cover ? <img src={cover} alt={title} className="aspect-[4/3] w-full object-cover" /> : <div className="flex aspect-[4/3] items-center justify-center bg-muted/60 p-3 text-center text-xs leading-5 text-muted-foreground">{title}</div>}
             <div className="p-2.5">
                 <div className="flex items-center justify-between gap-2">
-                    <span className="line-clamp-1 text-xs font-medium text-stone-800 dark:text-stone-200">{title}</span>
-                    <Tag className="m-0 shrink-0 text-[10px]">{t(`assets.kinds.${kind}`)}</Tag>
+                    <span className="line-clamp-1 text-xs font-medium">{title}</span>
+                    <StatusTag>{t(`assets.kinds.${kind}`)}</StatusTag>
                 </div>
             </div>
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-stone-950/0 text-sm font-medium text-white opacity-0 transition group-hover:bg-stone-950/55 group-hover:opacity-100">{t("canvas.assetPicker.insert")}</div>
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 text-sm font-medium text-white opacity-0 transition group-hover:bg-black/55 group-hover:opacity-100">{t("canvas.assetPicker.insert")}</div>
         </button>
     );
 }
@@ -96,8 +89,7 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
             <div className="flex flex-wrap items-center gap-3">
                 <Input
                     className="w-56"
-                    size="small"
-                    prefix={<Search className="size-3.5 text-stone-400" />}
+                    prefix={<Search className="size-3.5 text-muted-foreground" />}
                     placeholder={t("canvas.assetPicker.search")}
                     value={keyword}
                     allowClear
@@ -108,52 +100,47 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
                 />
                 <div className="flex gap-1.5">
                     {kindOptions.map((option) => (
-                        <Tag.CheckableTag
+                        <FilterChip
                             key={option}
-                            checked={kindFilter === option}
-                            className={cn("prompt-filter-tag", kindFilter === option && "is-active")}
-                            onChange={() => {
+                            active={kindFilter === option}
+                            onClick={() => {
                                 setPage(1);
                                 setKindFilter(option);
                             }}
                         >
                             {option === "all" ? t("common.all") : t(`assets.kinds.${option}`)}
-                        </Tag.CheckableTag>
+                        </FilterChip>
                     ))}
                 </div>
                 <div className="flex items-center gap-1.5">
-                    <span className="text-xs text-stone-500 dark:text-stone-400">{t("assets.sort.label")}</span>
+                    <span className="text-xs text-muted-foreground">{t("assets.sort.label")}</span>
                     {ASSET_SORT_ORDERS.map((option) => (
-                        <Tag.CheckableTag
+                        <FilterChip
                             key={option}
-                            checked={sortOrder === option}
-                            className={cn("prompt-filter-tag", sortOrder === option && "is-active")}
-                            onChange={() => {
+                            active={sortOrder === option}
+                            onClick={() => {
                                 setPage(1);
                                 setSortOrder(option);
                             }}
                         >
                             {t(`assets.sort.${option}`)}
-                        </Tag.CheckableTag>
+                        </FilterChip>
                     ))}
                 </div>
             </div>
 
+            <div className="text-xs text-muted-foreground">{t("canvas.assetPicker.count", { count: filtered.length, defaultValue: "共 {{count}} 个素材" })}</div>
             {visible.length ? (
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     {visible.map((asset) => (
                         <PickerCard key={asset.id} title={asset.title} kind={asset.kind} cover={assetCoverUrl(asset)} onClick={() => handleInsert(asset)} />
                     ))}
                 </div>
             ) : (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("canvas.assetPicker.empty")} className="py-12" />
+                <PanelEmpty title={t("canvas.assetPicker.empty")} description={keyword || kindFilter !== "all" ? t("canvas.assetPicker.emptyFiltered", { defaultValue: "换个关键词或类型筛选试试" }) : undefined} />
             )}
 
-            {filtered.length > PAGE_SIZE && (
-                <div className="flex justify-center">
-                    <Pagination size="small" current={page} pageSize={PAGE_SIZE} total={filtered.length} onChange={setPage} showSizeChanger={false} />
-                </div>
-            )}
+            <PanelPagination page={page} pageSize={PAGE_SIZE} total={filtered.length} onChange={setPage} />
         </div>
     );
 }

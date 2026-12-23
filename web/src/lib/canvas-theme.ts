@@ -1,3 +1,5 @@
+// 节点状态四色（批2 定版，差距表 S12–S15）：待生成灰/生成中蓝/已生成绿/失败红，
+// 深浅主题同色相；派生口径唯一在 lib/canvas/node-status，组件只取 theme.status[kind]。
 export type CanvasColorTheme = "light" | "dark";
 export type CanvasBackgroundMode = "dots" | "lines" | "blank";
 
@@ -42,6 +44,12 @@ export const canvasThemes = {
         primary: {
             bg: "#171717",
             text: "#ffffff",
+        },
+        status: {
+            pending: "#a3a3a3",
+            generating: "#3b82f6",
+            generated: "#22c55e",
+            failed: "#ef4444",
         },
         error: {
             text: "#f87171",
@@ -90,6 +98,12 @@ export const canvasThemes = {
         primary: {
             bg: "#fafafa",
             text: "#171717",
+        },
+        status: {
+            pending: "#a3a3a3",
+            generating: "#3b82f6",
+            generated: "#22c55e",
+            failed: "#ef4444",
         },
         error: {
             text: "#f87171",

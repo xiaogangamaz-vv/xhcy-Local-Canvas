@@ -1,6 +1,6 @@
 import { Copy, Download, Folder, Music2, PencilLine, Search, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { App, Button, Card, Drawer, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Card, Drawer, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
@@ -252,12 +252,12 @@ export default function AssetsPage() {
     };
 
     return (
-        <div className="flex h-full flex-col overflow-hidden bg-background text-stone-900 dark:text-stone-100">
-            <main className="min-h-0 flex-1 overflow-y-auto bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] px-6 py-8 [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.14)_1px,transparent_1px)]">
+        <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
+            <main className="min-h-0 flex-1 thin-scrollbar overflow-y-auto px-6 py-8">
                 <div className="pb-8">
                     <div className="mx-auto max-w-5xl text-center">
-                        <h1 className="text-4xl font-semibold tracking-tight text-stone-950 dark:text-stone-100">{t("assets.title")}</h1>
-                        <p className="mt-3 text-sm text-stone-500 dark:text-stone-400">{t("assets.description")}</p>
+                        <h1 className="text-4xl font-semibold tracking-tight text-foreground">{t("assets.title")}</h1>
+                        <p className="mt-3 text-sm text-muted-foreground">{t("assets.description")}</p>
                     </div>
 
                     <div className="mx-auto mt-8 w-full max-w-2xl">
@@ -265,7 +265,7 @@ export default function AssetsPage() {
                             className="w-full"
                             size="large"
                             allowClear
-                            prefix={<Search className="size-4 text-stone-400" />}
+                            prefix={<Search className="size-4 text-muted-foreground" />}
                             value={keyword}
                             placeholder={t("assets.search")}
                             onChange={(event) => {
@@ -282,7 +282,7 @@ export default function AssetsPage() {
                     <div className="mx-auto mt-6 grid max-w-6xl gap-3 text-left">
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                             <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-center">
-                                <div className="text-xs font-medium text-stone-500 dark:text-stone-400">{t("assets.type")}</div>
+                                <div className="text-xs font-medium text-muted-foreground">{t("assets.type")}</div>
                                 <div className="flex flex-wrap gap-2">
                                     {kindOptions.map((option) => (
                                         <Tag.CheckableTag
@@ -301,7 +301,7 @@ export default function AssetsPage() {
                             </div>
                             <div className="flex flex-wrap items-center gap-4">
                                 <div className="flex items-center gap-2">
-                                    <span className="text-xs font-medium text-stone-500 dark:text-stone-400">{t("assets.sort.label")}</span>
+                                    <span className="text-xs font-medium text-muted-foreground">{t("assets.sort.label")}</span>
                                     {ASSET_SORT_ORDERS.map((option) => (
                                         <Tag.CheckableTag
                                             key={option}
@@ -318,21 +318,21 @@ export default function AssetsPage() {
                                 </div>
                                 <button
                                     type="button"
-                                    className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"
+                                    className="cursor-pointer rounded-full border border-border px-3.5 py-1.5 text-sm font-medium text-foreground/80 transition hover:border-foreground/40 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                     onClick={() => void exportAllAssets()}
                                 >
                                     {t("assets.export")}
                                 </button>
                                 <button
                                     type="button"
-                                    className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"
+                                    className="cursor-pointer rounded-full border border-border px-3.5 py-1.5 text-sm font-medium text-foreground/80 transition hover:border-foreground/40 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                     onClick={() => assetInputRef.current?.click()}
                                 >
                                     {t("assets.import")}
                                 </button>
                                 <button
                                     type="button"
-                                    className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"
+                                    className="cursor-pointer rounded-full border border-border px-3.5 py-1.5 text-sm font-medium text-foreground/80 transition hover:border-foreground/40 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                     onClick={openCreate}
                                 >
                                     {t("assets.add")}
@@ -345,20 +345,19 @@ export default function AssetsPage() {
 
                     <div className="mx-auto mt-4 grid max-w-6xl gap-2 text-left">
                         <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("assets.folder")}>
-                            <span className="flex items-center gap-1 text-xs font-medium text-stone-500 dark:text-stone-400">
+                            <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                                 <Folder className="size-3.5" />
                                 {t("assets.folder")}
                             </span>
                             {[{ path: "all", label: t("assets.folderAll"), count: validAssets.length, depth: 0 }, { path: "", label: t("assets.folderUncategorized"), count: uncategorizedCount, depth: 0 }, ...folders.map((folder) => ({ path: folder.path, label: folder.name, count: folder.count, depth: folder.depth }))].map((chip) => (
+                                <Tooltip key={chip.path || "uncategorized"} title={chip.path && chip.path !== "all" ? t("assets.folderBadge", { name: chip.path, count: chip.count }) : undefined}>
                                 <button
-                                    key={chip.path || "uncategorized"}
                                     type="button"
                                     data-asset-folder={chip.path}
-                                    title={chip.path && chip.path !== "all" ? t("assets.folderBadge", { name: chip.path, count: chip.count }) : undefined}
                                     className={cn(
                                         "flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition",
-                                        folderFilter === chip.path ? "border-cyan-700 bg-cyan-700 text-white" : "border-stone-300 text-stone-600 hover:border-stone-500 dark:border-stone-700 dark:text-stone-300",
-                                        dropFolder === chip.path && "ring-2 ring-cyan-600 ring-offset-1",
+                                        folderFilter === chip.path ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground hover:border-foreground/40 hover:text-foreground",
+                                        dropFolder === chip.path && "ring-2 ring-ring ring-offset-1 ring-offset-background",
                                     )}
                                     style={{ marginLeft: chip.depth * 10 }}
                                     onClick={() => {
@@ -382,8 +381,9 @@ export default function AssetsPage() {
                                     {chip.label}
                                     <span className="opacity-60">{chip.count}</span>
                                 </button>
+                                </Tooltip>
                             ))}
-                            <span className="text-[11px] text-stone-400">{t("assets.folderDropHint")}</span>
+                            <span className="text-[11px] text-muted-foreground">{t("assets.folderDropHint")}</span>
                         </div>
                     </div>
 
@@ -394,7 +394,7 @@ export default function AssetsPage() {
                         ))}
                     </div>
 
-                    {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("assets.empty")} className="py-20" /> : null}
+                    {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("assets.empty")} className="rounded-3xl border border-dashed border-border bg-card/60 py-20" /> : null}
 
                     <div className="flex justify-center">
                         <Pagination
@@ -461,7 +461,7 @@ export default function AssetsPage() {
                             </Form.Item>
                         ) : formKind === "audio" ? (
                             <Form.Item label={t("assets.audioContent")} required>
-                                <div className="rounded-lg border border-dashed border-stone-300 p-4 dark:border-stone-700">
+                                <div className="rounded-2xl border border-dashed border-foreground/20 p-4">
                                     <Button icon={<Upload className="size-4" />} onClick={() => audioInputRef.current?.click()}>
                                         {t("assets.selectAudioFile")}
                                     </Button>
@@ -479,7 +479,7 @@ export default function AssetsPage() {
                             </Form.Item>
                         ) : (
                             <Form.Item label={t("assets.fields.imageContent")} required>
-                                <div className="rounded-lg border border-dashed border-stone-300 p-4 dark:border-stone-700">
+                                <div className="rounded-2xl border border-dashed border-foreground/20 p-4">
                                     <Button icon={<Upload className="size-4" />} onClick={() => imageInputRef.current?.click()}>
                                         {t("assets.selectImageFile")}
                                     </Button>
@@ -496,13 +496,13 @@ export default function AssetsPage() {
                             </Form.Item>
                         )}
                     </Form>
-                    <div className="rounded-xl border border-stone-200 bg-stone-50 p-4 dark:border-stone-800 dark:bg-stone-950">
+                    <div className="rounded-2xl border border-border bg-muted/40 p-4">
                         <Typography.Text strong>{t("assets.preview")}</Typography.Text>
-                        <div className="mt-3 overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
+                        <div className="mt-3 overflow-hidden rounded-xl border border-border bg-background">
                             {coverUrl || imageDraft?.dataUrl ? (
                                 <img src={coverUrl || imageDraft?.dataUrl} alt="" className="aspect-[4/3] w-full object-cover" />
                             ) : (
-                                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm text-stone-500 dark:bg-stone-900">{content || t("assets.noCover")}</div>
+                                <div className="flex aspect-[4/3] items-center justify-center bg-muted p-5 text-center text-sm text-muted-foreground">{content || t("assets.noCover")}</div>
                             )}
                             <div className="p-4">
                                 <Typography.Text strong ellipsis className="block">
@@ -589,12 +589,12 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete, onRena
                 event.dataTransfer.setData("application/x-xhcy-asset-id", asset.id);
                 event.dataTransfer.effectAllowed = "move";
             }}
-            className="overflow-hidden"
+            className="overflow-hidden !rounded-2xl"
             styles={{ body: { padding: 0 } }}
             cover={
                 asset.kind === "audio" ? (
-                    <div className="relative flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 bg-stone-100 p-5 dark:bg-stone-900">
-                        <Music2 className="size-8 text-stone-400" />
+                    <div className="relative flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 bg-muted p-5">
+                        <Music2 className="size-8 text-muted-foreground" />
                         <audio src={asset.data.url} controls className="w-full" onLoadedMetadata={(event) => setProbedDurationMs(Math.round(event.currentTarget.duration * 1000))} />
                         {durationLabel ? <span className="absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">{durationLabel}</span> : null}
                     </div>
@@ -623,7 +623,7 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete, onRena
                         {cover ? (
                             <img src={cover} alt={asset.title} className="aspect-[4/3] w-full object-cover" />
                         ) : (
-                            <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm leading-6 text-stone-600 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
+                            <div className="flex aspect-[4/3] items-center justify-center bg-muted p-5 text-center text-sm leading-6 text-muted-foreground">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
                         )}
                     </button>
                 )
@@ -646,9 +646,11 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete, onRena
                                 }}
                             />
                         ) : (
-                            <h2 className="line-clamp-1 cursor-text text-sm font-semibold text-stone-950 dark:text-stone-100" title={`${asset.title} · ${t("assets.renameHint")}`} onDoubleClick={() => setRenaming(asset.title)}>
-                                {asset.title}
-                            </h2>
+                            <Tooltip title={`${asset.title} · ${t("assets.renameHint")}`}>
+                                <h2 className="line-clamp-1 cursor-text text-sm font-semibold text-foreground" onDoubleClick={() => setRenaming(asset.title)}>
+                                    {asset.title}
+                                </h2>
+                            </Tooltip>
                         )}
                         <Typography.Text type="secondary" className="mt-1 block text-xs">
                             {asset.source || t("assets.unknownSource")}
@@ -707,9 +709,9 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
             {asset ? (
                 <div className="space-y-5">
                     {cover ? (
-                        <Image src={assetCoverUrl(asset)} preview={{ src: cover }} alt={asset.title} className="rounded-lg" />
+                        <Image src={assetCoverUrl(asset)} preview={{ src: cover }} alt={asset.title} className="rounded-2xl" />
                     ) : (
-                        <div className="rounded-lg border border-stone-200 bg-stone-50 p-5 text-sm leading-6 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
+                        <div className="rounded-2xl border border-border bg-muted/60 p-5 text-sm leading-6 text-muted-foreground">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
                     )}
                     <div>
                         <Typography.Title level={4} className="!mb-2">
@@ -722,26 +724,26 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                             ))}
                         </Space>
                     </div>
-                    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-stone-200 p-4 text-xs dark:border-stone-800">
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-2xl border border-border p-4 text-xs">
                         <div>
-                            <dt className="text-stone-400">{t("assets.detailFolder")}</dt>
+                            <dt className="text-muted-foreground">{t("assets.detailFolder")}</dt>
                             <dd className="mt-0.5">{asset.folder || t("assets.folderUncategorized")}</dd>
                         </div>
                         <div>
-                            <dt className="text-stone-400">{t("assets.detailSource")}</dt>
+                            <dt className="text-muted-foreground">{t("assets.detailSource")}</dt>
                             <dd className="mt-0.5">{asset.source || t("assets.unknownSource")}</dd>
                         </div>
                         <div>
-                            <dt className="text-stone-400">{t("assets.detailCreated")}</dt>
+                            <dt className="text-muted-foreground">{t("assets.detailCreated")}</dt>
                             <dd className="mt-0.5">{new Date(asset.createdAt).toLocaleString()}</dd>
                         </div>
                         <div>
-                            <dt className="text-stone-400">{t("assets.detailUpdated")}</dt>
+                            <dt className="text-muted-foreground">{t("assets.detailUpdated")}</dt>
                             <dd className="mt-0.5">{new Date(asset.updatedAt).toLocaleString()}</dd>
                         </div>
                         {asset.kind !== "text" ? (
                             <div>
-                                <dt className="text-stone-400">{t("assets.detailSize")}</dt>
+                                <dt className="text-muted-foreground">{t("assets.detailSize")}</dt>
                                 <dd className="mt-0.5">
                                     {asset.kind === "audio" ? `${formatBytes(asset.data.bytes)} · ${asset.data.mimeType}` : `${asset.data.width}x${asset.data.height} · ${formatBytes(asset.data.bytes)} · ${asset.data.mimeType}`}
                                 </dd>
@@ -749,19 +751,19 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                         ) : null}
                         {asset.kind === "video" || asset.kind === "audio" ? (
                             <div>
-                                <dt className="text-stone-400">{t("assets.detailDuration")}</dt>
+                                <dt className="text-muted-foreground">{t("assets.detailDuration")}</dt>
                                 <dd className="mt-0.5">{formatDurationMs(asset.data.durationMs) || t("assets.durationUnknown")}</dd>
                             </div>
                         ) : null}
                     </dl>
-                    <div className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
+                    <div className="rounded-2xl border border-border p-4">
                         <Typography.Text type="secondary" className="block text-xs">
                             {asset.kind === "audio" ? t("assets.audioContent") : t("assets.fields.textContent")}
                         </Typography.Text>
                         {asset.kind === "text" ? (
                             <Typography.Paragraph className="mt-2 whitespace-pre-wrap">{asset.data.content}</Typography.Paragraph>
                         ) : asset.kind === "video" ? (
-                            <video src={asset.data.url} controls className="mt-2 aspect-video w-full rounded-lg bg-black" />
+                            <video src={asset.data.url} controls className="mt-2 aspect-video w-full rounded-2xl bg-black" />
                         ) : asset.kind === "audio" ? (
                             <audio src={asset.data.url} controls className="mt-2 w-full" />
                         ) : (

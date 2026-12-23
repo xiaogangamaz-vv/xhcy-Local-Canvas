@@ -21,6 +21,7 @@ import { getGenerationQueuePosition } from "@/lib/canvas/generation-scheduler";
 import { extractNodeTaskId } from "@/lib/canvas/node-context-actions";
 import { nodeStackCount, sanitizeRating } from "@/lib/canvas/result-stack";
 import { nodeMediaSize, nodeRunStatus, nodeShotNo } from "@/lib/canvas/canvas-shell-actions";
+import { deriveNodeStatusKind } from "@/lib/canvas/node-status";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/types/canvas";
 import type { CanvasAudioToolResult, CanvasEmptyAudioAction, CanvasEmptyImageAction, CanvasEmptyTextAction, CanvasNodeContentProps, CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -188,9 +189,15 @@ export const CanvasNode = React.memo(function CanvasNode({
     const runStatus = nodeRunStatus(data, runTaskStatus, Number(runQueuePosition) || 0);
     const isBatchRoot = batchCount > 1;
     // 框外标题行状态（预览定版）：图标+名称在节点框外上方左，状态点+文案在右；媒体铺满整卡无内部标题条。
-    const isMediaNode = data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video || data.type === CanvasNodeType.Audio;
-    const hasMediaContent = hasImageContent || hasVideoContent || hasAudioContent;
-    const nodeStatus = data.metadata?.status === "error" ? { dot: theme.error.strong, label: t("canvas.node.failed") } : data.metadata?.status === "loading" ? { dot: theme.selection.stroke, label: t(data.metadata?.uploading ? "canvas.node.uploading" : "canvas.node.generating") } : isMediaNode && (data.metadata?.status === "success" || hasMediaContent) ? { dot: "#22c55e", label: t("canvas.node.statusGenerated") } : isMediaNode ? { dot: theme.node.muted, label: t("canvas.node.statusPending") } : null;
+    // 角色图生成中不写 metadata.status（见 types/canvas 注释），框外状态点靠任务表真在跑判定，
+    // 与角色卡内 liveGenerating 同口径：残留 generating 无在跑任务不冒充生成中。
+    const characterLiveGenerating = useGenerationTaskStore((state) => data.type === CanvasNodeType.Character && data.metadata?.characterImageStatus === "generating" && state.tasks.some((task) => task.id === data.metadata?.taskId && (task.status === "running" || task.status === "queued")));
+    // 状态四色全类型（批2）：派生唯一在 lib/canvas/node-status，骨架只映射 kind→色/文案。
+    const nodeStatusKind = deriveNodeStatusKind(data, { groupChildCount, characterLiveGenerating });
+    const nodeStatus = {
+        dot: nodeStatusKind === "uploading" ? theme.status.generating : theme.status[nodeStatusKind],
+        label: t(nodeStatusKind === "failed" ? "canvas.node.failed" : nodeStatusKind === "generating" ? "canvas.node.generating" : nodeStatusKind === "uploading" ? "canvas.node.uploading" : nodeStatusKind === "generated" ? "canvas.node.statusGenerated" : "canvas.node.statusPending"),
+    };
     const showTitleBadges = showNodeTitles || isSelected || hovered || isEditingTitle;
     // Nodes with the interaction/move toggle ignore content pointer events in move mode and allow interaction in interactive mode.
     // forceInteractive states such as editing stay interactive, as do empty nodes so their upload and generation actions remain usable.
@@ -205,9 +212,9 @@ export const CanvasNode = React.memo(function CanvasNode({
     // 标题/内容编辑中、连线落点与参考图选择模式（这些状态下面板与反馈都依赖完整面）。
     const lodExempt = isSelected || isRelated || isFocusRelated || isConnectionTarget || hovered || isEditingContent || isEditingTitle || showPanel || Boolean(referenceSelectionState) || data.metadata?.status === "loading" || data.metadata?.status === "error";
     const effectiveLodTier: CanvasLodTier = lodExempt ? "full" : lodTier;
-    // UI 换新（泳道 B）：选中/焦点关联走细白边（activeStroke，深色白/浅色墨），
-    // 连线落点保留 selection 蓝区分连线语义；键盘焦点 outline 仍蓝（无障碍）。
-    const imageBorderColor = isConnectionTarget ? theme.selection.stroke : isSelected || isFocusRelated ? theme.node.activeStroke : isRelated ? theme.node.muted : "transparent";
+    // 选中/焦点关联走细白边（activeStroke，深色白/浅色墨，1.5px）；连线落点走生成蓝
+    // 与选中白边区分连线语义（批2 S20/S22）；键盘焦点 outline 同蓝（无障碍）。
+    const imageBorderColor = isConnectionTarget ? theme.status.generating : isSelected || isFocusRelated ? theme.node.activeStroke : isRelated ? theme.node.muted : "transparent";
     const nodeRootRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
@@ -421,7 +428,7 @@ export const CanvasNode = React.memo(function CanvasNode({
         if (event.key === "Enter") {
             event.preventDefault();
             // Same gate as the mouse click path: groups and display-only nodes open no panel.
-            if (!isGroup && !definition?.hidePanel) pluginContext?.openPanel();
+            if (!isGroup && definition && !definition.hidePanel) pluginContext?.openPanel();
             return;
         }
         if (event.key === "Escape" && keyboardMoveRef.current) {
@@ -470,7 +477,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 transition: "box-shadow 200ms ease, opacity 150ms ease",
                 opacity: connectionDragState === "blocked" ? 0.45 : undefined,
                 contain: "layout style",
-                outline: keyboardFocused ? `2px solid ${theme.selection.stroke}` : undefined,
+                outline: keyboardFocused ? `2px solid ${theme.status.generating}` : undefined,
                 outlineOffset: keyboardFocused ? 3 : undefined,
             }}
             onMouseEnter={() => {
@@ -560,22 +567,20 @@ export const CanvasNode = React.memo(function CanvasNode({
                             <span className="truncate">{taskId}</span>
                         </button>
                     ) : null}
-                    {nodeStatus ? (
-                        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }} data-node-status>
-                            <span className="size-2 rounded-full" style={{ background: nodeStatus.dot }} />
-                            {nodeStatus.label}
-                        </span>
-                    ) : null}
+                    <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }} data-node-status={nodeStatusKind}>
+                        <span className="size-2 rounded-full" style={{ background: nodeStatus.dot }} />
+                        {nodeStatus.label}
+                    </span>
                 </div>
             )}
 
             <div
-                className="relative h-full w-full overflow-visible rounded-3xl border-2"
+                className="relative h-full w-full overflow-visible rounded-3xl border-[1.5px]"
                 style={{
                     background: isGroup ? (groupColor ? `${groupColor}14` : "transparent") : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
                     borderColor: isGroup ? (isGroupDropTarget || isActive ? theme.selection.stroke : groupColor || theme.node.stroke) : imageBorderColor,
                     borderStyle: isGroup ? "dashed" : "solid",
-                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${theme.selection.stroke}66, inset 0 0 0 999px ${theme.selection.stroke}10` : isConnectionTarget ? `0 0 0 1px ${theme.selection.stroke}55` : isSelected || isFocusRelated ? `0 18px 48px rgba(0,0,0,.22)` : connectionDragState === "connectable" ? `0 0 0 2px ${theme.node.activeStroke}66` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
+                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${theme.status.generating}66, inset 0 0 0 999px ${theme.status.generating}10` : isConnectionTarget ? `0 0 0 1px ${theme.status.generating}55` : isSelected || isFocusRelated ? `0 12px 32px rgba(0,0,0,.18)` : connectionDragState === "connectable" ? `0 0 0 2px ${theme.status.generating}66` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 12px 32px rgba(0,0,0,.12)` : isAgentTouched ? `0 0 0 2px ${theme.node.activeStroke}90` : undefined,
                 }}
                 onPointerDown={(event) => {
                     // 触摸/笔拖节点（#13）：兼容 mousedown 在触摸期不触发移动，转发同一入口并
@@ -735,7 +740,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                                 y="1.5"
                                 rx="26"
                                 fill="none"
-                                stroke={theme.selection.stroke}
+                                stroke={theme.status.generating}
                                 strokeWidth="2.5"
                                 strokeDasharray="10 6"
                                 style={{ width: "calc(100% - 3px)", height: "calc(100% - 3px)", animation: "canvas-node-run-ring 0.9s linear infinite" }}
@@ -746,7 +751,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                             className="pointer-events-none absolute left-1/2 top-2 z-[59] flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium shadow-sm"
                             style={{ background: theme.toolbar.panel, color: theme.node.text, border: `1px solid ${theme.toolbar.border}` }}
                         >
-                            <LoaderCircle className="size-3.5 animate-spin" style={{ color: theme.selection.stroke }} />
+                            <LoaderCircle className="size-3.5 animate-spin" style={{ color: theme.status.generating }} />
                             <span>
                                 {runStatus.kind === "uploading"
                                     ? t("canvas.node.uploading")
@@ -779,7 +784,7 @@ export const CanvasNode = React.memo(function CanvasNode({
 
             {/* 下方宽参数面板（UI 换新泳道 B）：宽约节点 1.6 倍（钳 520–860），counter-scale 保持
                 屏幕尺寸恒定；视口钳制 flip/shift 在 NodePanelShell 内按实测 rect 修正，不跳出视口。 */}
-            {showPanel && !isGroup && renderPanel ? (
+            {showPanel && !isGroup && definition && renderPanel ? (
                 <NodePanelShell nodeId={data.id} nodeWidth={data.width} scale={scale} positionKey={`${data.position.x},${data.position.y}`} nodeRootRef={nodeRootRef}>
                     {renderPanel(data)}
                 </NodePanelShell>
@@ -823,8 +828,8 @@ function NodeContent(props: NodeContentRendererProps) {
 function LoadingContent({ theme, uploading = false }: Pick<NodeContentRendererProps, "theme"> & { uploading?: boolean }) {
     const { t } = useTranslation();
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
-            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.muted }}>
+            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.status.generating }} />
             <span className="text-[10px] tracking-[0.2em]">{t(uploading ? "canvas.node.uploading" : "canvas.node.generating")}</span>
         </div>
     );

@@ -1,6 +1,6 @@
-import { memo, useEffect, useRef, useState } from "react";
-import { BookOpen, Bot, Download, Home, Images, LayoutGrid, ListChecks, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Scissors, Trash2, Undo2, Upload } from "lucide-react";
-import { Dropdown, Modal, Tooltip } from "antd";
+import { memo, useEffect, useRef } from "react";
+import { BookOpen, Bot, Download, Home, Images, LayoutGrid, ListChecks, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Scissors, Search, Trash2, Undo2, Upload } from "lucide-react";
+import { Dropdown, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { UserStatusActions } from "@/components/layout/user-status-actions";
@@ -66,12 +66,13 @@ export const CanvasTopBar = memo(function CanvasTopBar({
     const { t } = useTranslation();
     const theme = canvasThemes[colorTheme];
     const titleRef = useRef<HTMLDivElement>(null);
-    const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const timelineOpen = useCanvasChromeStore((state) => state.timelineOpen);
     const setTimelineOpen = useCanvasChromeStore((state) => state.setTimelineOpen);
     const sidePanelOpen = useCanvasSidePanelStore((state) => state.panelOpen);
     const toggleSidePanel = useCanvasSidePanelStore((state) => state.togglePanel);
     const agentPendingCount = useAgentStore((state) => state.pendingAsks.length);
+    const commandPaletteOpen = useCanvasChromeStore((state) => state.commandPaletteOpen);
+    const toggleCommandPalette = useCanvasChromeStore((state) => state.toggleCommandPalette);
 
     useEffect(() => {
         if (!isTitleEditing) return;
@@ -175,21 +176,38 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                 </div>
 
                 <div className="pointer-events-auto flex items-center gap-1 rounded-full border py-1 pl-1.5 pr-1 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }}>
+                    <Tooltip title={t("canvas.commandPalette.openHint")}>
+                        <button
+                            type="button"
+                            aria-pressed={commandPaletteOpen}
+                            aria-label={t("canvas.commandPalette.title")}
+                            onClick={toggleCommandPalette}
+                            className="flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ background: commandPaletteOpen ? theme.toolbar.activeBg : "transparent", color: theme.node.text }}
+                        >
+                            <Search className="size-4" />
+                            <span className="hidden xl:inline">{t("canvas.commandPalette.entry")}</span>
+                            <kbd className="rounded-md border px-1.5 py-0.5 text-[10px] leading-none" style={{ borderColor: theme.toolbar.border, background: theme.node.fill, color: theme.node.muted }}>
+                                Ctrl K
+                            </kbd>
+                        </button>
+                    </Tooltip>
                     <button
                         type="button"
                         onClick={onOpenTasks}
-                        className="relative flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm transition hover:bg-black/5 dark:hover:bg-white/10"
+                        className="relative flex h-8 items-center gap-1.5 rounded-full px-2.5 text-sm transition hover:bg-black/5 dark:hover:bg-white/10"
                         style={{ background: tasksActive ? theme.toolbar.activeBg : "transparent", color: theme.node.text }}
                     >
                         <ListChecks className="size-4" />
                         {t("canvas.generationTask.title")}
                         {taskBadge > 0 ? (
                             <span className="absolute -right-0.5 -top-0.5 grid h-[16px] min-w-[16px] place-items-center rounded-full px-1 text-[10px] font-bold text-white" style={{ background: theme.error.strong }}>
-                                {taskBadge}
+                                {taskBadge > 99 ? "99+" : taskBadge}
                             </span>
                         ) : null}
                     </button>
-                    <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} onOpenPlugins={onOpenPlugins} />
+                    {/* 快捷键说明入口只保留缩放胶囊 ? 一处（差距表 M20），顶栏不再重复。 */}
+                    <UserStatusActions variant="canvas" onOpenPlugins={onOpenPlugins} />
                     <span className="h-6 w-px" style={{ background: theme.toolbar.border }} />
                     <button
                         type="button"
@@ -204,46 +222,12 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                         <span className="size-1.5 rounded-full" style={{ background: compactAgentStatus.connected ? "#22c55e" : compactAgentStatus.enabled ? "#f59e0b" : theme.node.faint }} />
                         {agentPendingCount > 0 ? (
                             <span className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 text-[10px] font-bold text-white" style={{ background: theme.error.strong }}>
-                                {agentPendingCount}
+                                {agentPendingCount > 99 ? "99+" : agentPendingCount}
                             </span>
                         ) : null}
                     </button>
                 </div>
             </div>
-            <Modal title={t("canvas.shortcuts")} open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>
-                <div className="space-y-2 border-t pt-4 text-sm" style={{ borderColor: theme.node.stroke }}>
-                    <Shortcut keys={["Ctrl / Space", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.toggleTool")} />
-                    <Shortcut keys={[t("canvas.shortcut.wheel")]} value={t("canvas.shortcut.zoom")} />
-                    <Shortcut keys={[t("canvas.shortcut.zoomSlider")]} value={t("canvas.shortcut.preciseZoom")} />
-                    <Shortcut keys={[t("canvas.shortcut.drag")]} value={t("canvas.shortcut.boxSelect")} />
-                    <Shortcut keys={["Shift / Cmd", t("canvas.shortcut.click")]} value={t("canvas.shortcut.addSelection")} />
-                    <Shortcut keys={["Ctrl / Cmd", "A"]} value={t("canvas.shortcut.selectAll")} />
-                    <Shortcut keys={["Ctrl / Cmd", "C / V"]} value={t("canvas.shortcut.copyPaste")} />
-                    <Shortcut keys={["Ctrl / Cmd", "G"]} value={t("canvas.shortcut.group")} />
-                    <Shortcut keys={["Ctrl / Cmd", "Shift", "G"]} value={t("canvas.shortcut.ungroup")} />
-                    <Shortcut keys={["Ctrl / Cmd", "Z"]} value={t("canvas.undo")} />
-                    <Shortcut keys={["Ctrl / Cmd", "Shift", "Z"]} value={t("canvas.redo")} />
-                    <Shortcut keys={["Ctrl / Cmd", "Y"]} value={t("canvas.redo")} />
-                    <Shortcut keys={["Ctrl", "J"]} value={t("canvas.openAgent")} />
-                    <Shortcut keys={["Delete / Backspace"]} value={t("canvas.shortcut.delete")} />
-                    <Shortcut keys={["Esc"]} value={t("canvas.shortcut.escape")} />
-                    <Shortcut keys={["↑ ↓ ← →"]} value={t("canvas.shortcut.moveSelected")} />
-                    <Shortcut keys={["Enter"]} value={t("canvas.shortcut.openNodePanel")} />
-                    <Shortcut keys={["Tab"]} value={t("canvas.shortcut.createNode")} />
-                    <Shortcut keys={["Ctrl / Cmd", "D"]} value={t("canvas.shortcut.duplicate")} />
-                    <Shortcut keys={["Alt", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.altDuplicate")} />
-                    <Shortcut keys={["Ctrl / Cmd", "Alt", "G"]} value={t("canvas.shortcut.mergeGroups")} />
-                    <Shortcut keys={["Ctrl / Cmd", "L"]} value={t("canvas.shortcut.connectMode")} />
-                    <Shortcut keys={["Ctrl / Cmd", "F"]} value={t("canvas.shortcut.searchNodes")} />
-                    <Shortcut keys={["V"]} value={t("canvas.shortcut.toolSelect")} />
-                    <Shortcut keys={["H"]} value={t("canvas.shortcut.toolPan")} />
-                    <Shortcut keys={["Space", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.spacePan")} />
-                    <Shortcut keys={["Ctrl / Cmd", "0"]} value={t("canvas.shortcut.fitCanvas")} />
-                    <Shortcut keys={["."]} value={t("canvas.shortcut.fitSelection")} />
-                    <Shortcut keys={["Shift", "Alt / Option", "F"]} value={t("canvas.shortcut.tidyCanvas")} />
-                    <Shortcut keys={[t("canvas.shortcut.dropMedia")]} value={t("canvas.shortcut.upload")} />
-                </div>
-            </Modal>
         </>
     );
 });
@@ -271,23 +255,3 @@ function CompactAgentStatus({ status }: { status: { connected: boolean; enabled:
     );
 }
 
-function Shortcut({ keys, value }: { keys: string[]; value: string }) {
-    return (
-        <div className="grid grid-cols-[minmax(0,1fr)_120px] items-center gap-6 rounded-lg px-1 py-1.5">
-            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                {keys.map((key, index) => (
-                    <span key={`${key}-${index}`} className="flex items-center gap-1.5">
-                        {index ? <span className="text-xs opacity-35">+</span> : null}
-                        <kbd
-                            className="min-w-9 rounded-md border px-2.5 py-1.5 text-center text-xs font-medium leading-none shadow-[inset_0_-1px_0_rgba(0,0,0,.08),0_1px_2px_rgba(0,0,0,.06)]"
-                            style={{ borderColor: "rgba(120,113,108,.28)", background: "linear-gradient(#fff, rgba(245,245,244,.92))", color: "rgb(68,64,60)" }}
-                        >
-                            {key}
-                        </kbd>
-                    </span>
-                ))}
-            </span>
-            <span className="text-right text-sm opacity-55">{value}</span>
-        </div>
-    );
-}

@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, App, Button, Input } from "antd";
-import { Clapperboard, Download, FileUp, Landmark, LayoutTemplate, Plus, ShoppingBag, Sparkles } from "lucide-react";
+import { Clapperboard, Download, FileUp, Landmark, LayoutTemplate, Plus, Search, ShoppingBag, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { readZip } from "@/lib/zip";
 import { setMediaBlob } from "@/services/file-storage";
 import { setImageBlob } from "@/services/image-storage";
 import { CanvasDeleteProjectsDialog } from "@/components/canvas/canvas-delete-projects-dialog";
+import { FilterChip, PanelEmpty } from "@/components/panel-ui";
 import { CanvasProjectCard } from "@/components/canvas/canvas-project-card";
 import { sanitizeProjectData, summarizeSanitizeReports, validateCanvasExportFile, type SanitizeReport } from "@/lib/canvas/canvas-project-sanitize";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -34,6 +35,12 @@ export default function CanvasPage() {
     const importProject = useCanvasStore((state) => state.importProject);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
+    const [projectQuery, setProjectQuery] = useState("");
+    const [projectSort, setProjectSort] = useState<"updated" | "oldest" | "title">("updated");
+    const visibleProjects = projects
+        .filter((project) => !projectQuery.trim() || project.title.toLowerCase().includes(projectQuery.trim().toLowerCase()))
+        .slice()
+        .sort((a, b) => (projectSort === "title" ? a.title.localeCompare(b.title) : projectSort === "oldest" ? Date.parse(a.updatedAt) - Date.parse(b.updatedAt) : Date.parse(b.updatedAt) - Date.parse(a.updatedAt)));
 
     const mode = searchParams.get("mode");
     const agentMode = mode === "new" || mode === "recent" || mode === "choose";
@@ -60,12 +67,7 @@ export default function CanvasPage() {
             createAndEnter();
             return;
         }
-        const title =
-            templateId === "storyboard-short"
-                ? t("canvas.templates.storyboardShort.title")
-                : templateId === "ecommerce-set"
-                  ? t("canvas.templates.ecommerceSet.title")
-                  : t("canvas.defaultTitle", { count: projects.length + 1 });
+        const title = templateId === "storyboard-short" ? t("canvas.templates.storyboardShort.title") : templateId === "ecommerce-set" ? t("canvas.templates.ecommerceSet.title") : t("canvas.defaultTitle", { count: projects.length + 1 });
         const id = createProject(title);
         const build = buildProjectTemplate(templateId, {
             script: t("canvas.templates.nodes.script"),
@@ -124,7 +126,10 @@ export default function CanvasPage() {
         }
     };
     const exportSelected = async () => {
-        const { missing } = await exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `${t("canvas.title")}-${selectedIds.length}`);
+        const { missing } = await exportCanvasProjects(
+            projects.filter((project) => selectedIds.includes(project.id)),
+            `${t("canvas.title")}-${selectedIds.length}`,
+        );
         if (missing.length) message.warning(`导出完成，但有 ${missing.length} 个媒体文件读取不到、未打包：${missing.map((item) => `${item.projectTitle}（${item.storageKey}）`).join("、")}`);
     };
 
@@ -134,14 +139,14 @@ export default function CanvasPage() {
         enterProject(mode === "new" ? createProject(t("canvas.defaultTitle", { count: projects.length + 1 })) : projects[0]?.id || createProject(t("canvas.defaultTitle", { count: projects.length + 1 })));
     }, [createProject, hydrated, mode, projects, t]);
 
-    if (hydrated && (mode === "new" || mode === "recent")) return <main className="flex h-full items-center justify-center bg-background text-sm text-stone-500">{t("canvas.opening")}</main>;
+    if (hydrated && (mode === "new" || mode === "recent")) return <main className="flex h-full items-center justify-center bg-background text-sm text-muted-foreground">{t("canvas.opening")}</main>;
 
     return (
-        <main className="h-full overflow-auto bg-background text-stone-950 dark:text-stone-100">
+        <main className="thin-scrollbar h-full overflow-auto bg-background text-foreground">
             <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-6 py-10">
-                <header className="flex flex-wrap items-end justify-between gap-4 border-b border-stone-200 pb-6 dark:border-stone-800">
+                <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-6">
                     <div>
-                        <p className="text-xs text-stone-500">{t("canvas.library")}</p>
+                        <p className="text-xs tracking-wide text-muted-foreground">{t("canvas.library")}</p>
                         <h1 className="mt-3 text-3xl font-semibold">{t("canvas.title")}</h1>
                     </div>
                     <div className="flex items-center gap-2">
@@ -198,7 +203,7 @@ export default function CanvasPage() {
                                 onChange={(event) => setSentence(event.target.value)}
                                 onPressEnter={() => void startFromSentence()}
                                 placeholder={t("canvas.oneSentence.placeholder")}
-                                prefix={<Sparkles className="size-4 text-stone-400" />}
+                                prefix={<Sparkles className="size-4 text-muted-foreground" />}
                             />
                             <Button type="primary" disabled={!sentence.trim()} onClick={() => void startFromSentence()}>
                                 {t("canvas.oneSentence.start")}
@@ -206,7 +211,7 @@ export default function CanvasPage() {
                         </div>
                         {/* 起手模板（G3）：四张模板卡，江南古镇沿用 M1 的待发消息口径。 */}
                         <div className="flex flex-col gap-2">
-                            <p className="text-xs text-stone-500">{t("canvas.templates.title")}</p>
+                            <p className="text-xs text-muted-foreground">{t("canvas.templates.title")}</p>
                             <div className="grid gap-3 sm:grid-cols-2">
                                 {(
                                     [
@@ -220,12 +225,14 @@ export default function CanvasPage() {
                                         key={id}
                                         type="button"
                                         onClick={() => void startFromTemplate(id)}
-                                        className="flex items-center gap-4 border border-stone-200 px-5 py-4 text-left transition-colors hover:bg-stone-100 dark:border-stone-800 dark:hover:bg-stone-900"
+                                        className="flex items-center gap-4 rounded-3xl border border-border bg-card px-5 py-4 text-left text-card-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                                     >
-                                        <Icon className="size-8 shrink-0 text-stone-400" />
+                                        <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-muted text-muted-foreground">
+                                            <Icon className="size-5" />
+                                        </span>
                                         <span>
                                             <span className="block font-medium">{title}</span>
-                                            <span className="mt-1 block text-sm text-stone-500">{description}</span>
+                                            <span className="mt-1 block text-sm text-muted-foreground">{description}</span>
                                         </span>
                                     </button>
                                 ))}
@@ -235,21 +242,55 @@ export default function CanvasPage() {
                 ) : null}
 
                 {!hydrated ? (
-                    <section className="flex min-h-[360px] items-center justify-center border-y border-stone-200 text-sm text-stone-500 dark:border-stone-800">{t("canvas.loading")}</section>
+                    <section className="flex min-h-[360px] items-center justify-center rounded-3xl border border-dashed border-border bg-muted/30 text-sm text-muted-foreground">{t("canvas.loading")}</section>
                 ) : projects.length ? (
-                    <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
-                        {projects.map((project) => (
-                            <CanvasProjectCard key={project.id} project={project} />
-                        ))}
-                    </div>
-                ) : (
-                    <section className="flex min-h-[360px] flex-col items-center justify-center border-y border-stone-200 text-center dark:border-stone-800">
-                        <h2 className="text-xl font-medium">{t("canvas.empty")}</h2>
-                        <p className="mt-3 text-sm text-stone-500">{t("canvas.emptyDescription")}</p>
-                        <Button type="primary" className="mt-6" icon={<Plus className="size-4" />} onClick={createAndEnter}>
-                            {t("canvas.create")}
-                        </Button>
+                    <section className="flex flex-col gap-4">
+                        <div className="flex flex-wrap items-center gap-3">
+                            <Input
+                                className="w-64"
+                                value={projectQuery}
+                                onChange={(event) => setProjectQuery(event.target.value)}
+                                placeholder={t("canvas.projectSearch", { defaultValue: "搜索项目" })}
+                                prefix={<Search className="size-4 text-muted-foreground" />}
+                                allowClear
+                            />
+                            <div className="flex items-center gap-1.5">
+                                <span className="text-xs text-muted-foreground">{t("assets.sort.label")}</span>
+                                {(
+                                    [
+                                        { value: "updated", label: t("canvas.projectSort.updated", { defaultValue: "最近更新" }) },
+                                        { value: "oldest", label: t("canvas.projectSort.oldest", { defaultValue: "最早更新" }) },
+                                        { value: "title", label: t("canvas.projectSort.title", { defaultValue: "按名称" }) },
+                                    ] as const
+                                ).map((option) => (
+                                    <FilterChip key={option.value} active={projectSort === option.value} onClick={() => setProjectSort(option.value)}>
+                                        {option.label}
+                                    </FilterChip>
+                                ))}
+                            </div>
+                            <span className="ml-auto text-xs text-muted-foreground">{t("canvas.projectCount", { count: visibleProjects.length, defaultValue: "共 {{count}} 个项目" })}</span>
+                        </div>
+                        {visibleProjects.length ? (
+                            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+                                {visibleProjects.map((project) => (
+                                    <CanvasProjectCard key={project.id} project={project} />
+                                ))}
+                            </div>
+                        ) : (
+                            <PanelEmpty title={t("canvas.projectNoMatch", { defaultValue: "没有匹配的项目" })} description={t("canvas.projectNoMatchHint", { defaultValue: "换个关键词试试，或清空搜索看全部项目" })} />
+                        )}
                     </section>
+                ) : (
+                    <PanelEmpty
+                        className="min-h-[360px]"
+                        title={t("canvas.empty")}
+                        description={t("canvas.emptyDescription")}
+                        action={
+                            <Button type="primary" icon={<Plus className="size-4" />} onClick={createAndEnter}>
+                                {t("canvas.create")}
+                            </Button>
+                        }
+                    />
                 )}
             </div>
 
