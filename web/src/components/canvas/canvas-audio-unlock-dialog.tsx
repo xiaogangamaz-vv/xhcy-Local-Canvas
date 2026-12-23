@@ -39,6 +39,8 @@ type Props = {
      * 文本模型），无可用模型时明示 + 设置入口，不再永远禁用。
      */
     callTextModel?: (prompt: string) => Promise<string>;
+    /** 克隆/设计完成（status=done）时回调结果，供宿主回写（如角色卡音色）；pending 不回调。 */
+    onVoiceCreated?: (result: VoiceCreationResult, source: "clone" | "design") => void;
 };
 
 /**
@@ -48,7 +50,7 @@ type Props = {
  * lib/canvas/audio-unlock.ts 文件头——响应形态未登记、未付费实测，
  * 成功以平台返回 voice_id/转写文本为准，不冒充已验收。
  */
-export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", initialFile, initialFileName, library, callTextModel }: Props) {
+export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", initialFile, initialFileName, library, callTextModel, onVoiceCreated }: Props) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -121,6 +123,7 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
             return;
         }
         if (result.trialAudio) setTrialUrl(URL.createObjectURL(result.trialAudio));
+        onVoiceCreated?.(result, source);
         if (library) {
             const preset = library.create({
                 name: name.trim() || result.voiceId,

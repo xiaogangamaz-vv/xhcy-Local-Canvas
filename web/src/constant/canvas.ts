@@ -17,7 +17,7 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.Video]: { width: 420, height: 236, get title() { return i18n.t("canvas.nodeTypes.video"); } },
     [CanvasNodeType.Audio]: { width: 340, height: 220, get title() { return i18n.t("canvas.nodeTypes.audio"); } },
     [CanvasNodeType.Group]: { width: 760, height: 480, get title() { return i18n.t("canvas.nodeTypes.group"); } },
-    [CanvasNodeType.Character]: { width: 300, height: 360, get title() { return i18n.t("canvas.nodeTypes.character"); } },
+    [CanvasNodeType.Character]: { width: 420, height: 640, get title() { return i18n.t("canvas.nodeTypes.character"); } },
     [CanvasNodeType.Director3d]: { width: 480, height: 360, get title() { return i18n.t("canvas.nodeTypes.director3d"); } },
     [CanvasNodeType.Style]: { width: 340, height: 440, get title() { return i18n.t("canvas.nodeTypes.style"); } },
     [CanvasNodeType.Sequence]: { width: 360, height: 300, get title() { return i18n.t("timeline4e.nodeTitle"); } },
@@ -49,7 +49,7 @@ export const NODE_SPECS = {
         metadata: { status: "idle" },
     },
     [CanvasNodeType.Character]: {
-        width: 300, height: 360, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Character].title; },
+        width: 420, height: 640, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Character].title; },
         metadata: { content: "", prompt: "", status: "idle" },
     },
     [CanvasNodeType.Director3d]: {

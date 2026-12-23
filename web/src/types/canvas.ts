@@ -91,6 +91,18 @@ export type CanvasMarkPoint = { x: number; y: number };
 // 坐标为源图像素坐标；读出时经 lib/canvas/mask-strokes 消毒。
 export type CanvasMaskStroke = { mode: "paint" | "erase"; size: number; points: { x: number; y: number }[] };
 
+// 角色节点音色（角色卡形态批）：样本音频存本地媒体库（storageKey 供重开解析，url 为当次
+// blob 地址）；克隆/设计成功后另记 voiceId（平台音色，可合成发声）。只增字段，老角色节点无此字段即未设置。
+export type CharacterVoice = {
+    source: "upload" | "canvas" | "clone" | "design";
+    url?: string;
+    storageKey?: string;
+    mimeType?: string;
+    durationMs?: number;
+    name?: string;
+    voiceId?: string;
+};
+
 export type CanvasNodeMetadata = {
     content?: string;
     composerContent?: string;
@@ -235,6 +247,12 @@ export type CanvasNodeMetadata = {
     chainStep?: string;
     /** 智能续写任意时间点起续的截帧秒数（源视频时间轴）；尾帧续写无此字段。 */
     chainStartAtSec?: number;
+    // 角色节点（角色卡形态批，只增不删）：音色见 CharacterVoice；角色图重新生成的
+    // 生成中/失败态单独记在这里，不写 status——status=loading/error 会让骨架整面替换
+    // 内容（canvas-node NodeContent），角色卡的提示词/图/音色会整面消失且重试无入口。
+    characterVoice?: CharacterVoice;
+    characterImageStatus?: "generating" | "error";
+    characterImageError?: string;
 };
 
 export type CanvasNodeData = {
