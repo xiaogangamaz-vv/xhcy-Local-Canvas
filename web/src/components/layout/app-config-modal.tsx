@@ -127,7 +127,6 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                         <div className="min-w-0">
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <span className="truncate text-sm font-semibold">{soleChannel.name}</span>
-                                                <StatusTag>{t("config.channels.sole")}</StatusTag>
                                             </div>
                                             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                                                 <StatusTag>OpenAI</StatusTag>
