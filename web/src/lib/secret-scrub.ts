@@ -11,6 +11,7 @@ export const MIN_KNOWN_SECRET_LENGTH = 8;
 export type SecretConfigLike = {
     apiKey?: string | null;
     channels?: ReadonlyArray<{ apiKey?: string | null }> | null;
+    archivedChannels?: ReadonlyArray<{ apiKey?: string | null }> | null;
 };
 
 /** 从渠道配置（顶层 apiKey + channels[].apiKey）收集已知秘密：去空、去短、去重，长串优先。 */
@@ -23,6 +24,7 @@ export function collectKnownSecrets(config: SecretConfigLike | null | undefined)
     };
     push(config?.apiKey);
     for (const channel of config?.channels ?? []) push(channel?.apiKey);
+    for (const channel of config?.archivedChannels ?? []) push(channel?.apiKey);
     // 长串优先替换：短秘密若是长秘密的前缀，先换短的会把长串打碎、漏掉残余部分。
     return [...found].sort((a, b) => b.length - a.length);
 }

@@ -177,7 +177,7 @@ export function CanvasInspirationPanel({
                         aria-label={t("canvas.inspiration.panel", { defaultValue: "灵感面板" })}
                         data-canvas-no-zoom
                         onWheelCapture={(event) => event.stopPropagation()}
-                        className="absolute right-4 top-[108px] flex max-h-[calc(100dvh-124px)] w-[min(760px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl border"
+                        className="absolute left-1/2 top-[108px] flex -translate-x-1/2 max-h-[calc(100dvh-124px)] w-[min(760px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl border"
                         style={{ background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text, boxShadow: theme.toolbar.surfaceShadow }}
                     >
                         <header className="flex flex-wrap items-center gap-2 border-b px-4 py-3" style={{ borderColor: theme.node.stroke }}>

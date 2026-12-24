@@ -3,8 +3,8 @@ import { ListPlus, PlugZap, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { normalizeChannelBaseUrl, probeChannelConnection, validateChannelDraft, type ChannelProbeResult } from "@/lib/channel-probe";
-import { addCustomChannelModel, defaultBaseUrlForApiFormat, normalizeChannelModels, reconcileChannelModels, type ApiCallFormat, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { probeChannelConnection, validateChannelDraft, type ChannelProbeResult } from "@/lib/channel-probe";
+import { addCustomChannelModel, normalizeChannelModels, reconcileChannelModels, XHCY_CHANNEL_BASE_URL, XHCY_CHANNEL_NAME, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 import { StatusTag } from "@/components/panel-ui";
 import { ModelScriptEditor } from "./model-script-editor";
 import { ModelSelectModal } from "./model-select-modal";
@@ -17,20 +17,13 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     const [draft, setDraft] = useState<ModelChannel | null>(channel);
     const [selectOpen, setSelectOpen] = useState(false);
     const [scriptTarget, setScriptTarget] = useState<ScriptTarget | null>(null);
-    const [touched, setTouched] = useState<{ baseUrl?: boolean; apiKey?: boolean }>({});
+    const [touched, setTouched] = useState<{ apiKey?: boolean }>({});
     const [attemptedSave, setAttemptedSave] = useState(false);
     const [probe, setProbe] = useState<ProbeState>({ status: "idle" });
     const [customName, setCustomName] = useState("");
     const [customCapability, setCustomCapability] = useState<ModelCapability>("image");
     const [customError, setCustomError] = useState("");
-    const baseUrlRef = useRef<InputRef>(null);
     const apiKeyRef = useRef<InputRef>(null);
-    const apiFormatOptions: Array<{ label: string; value: ApiCallFormat }> = [
-        { label: "OpenAI", value: "openai" },
-        { label: "OpenAI 兼容（chat/completions）", value: "openai-compat" },
-        { label: "Gemini", value: "gemini" },
-        { label: "MiniMax 原生语音", value: "minimax" },
-    ];
     const capabilityOptions: Array<{ label: string; value: ModelCapability }> = ["image", "video", "text", "audio"].map((value) => ({ label: t(`config.channelEditor.capabilities.${value}`), value: value as ModelCapability }));
 
     useEffect(() => {
@@ -47,23 +40,15 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     if (!draft) return null;
 
     const errors = validateChannelDraft(draft);
-    const showError = (field: "baseUrl" | "apiKey") => Boolean(errors[field] && (attemptedSave || touched[field]));
-    const focusFirstError = () => {
-        if (errors.baseUrl) baseUrlRef.current?.focus();
-        else if (errors.apiKey) apiKeyRef.current?.focus();
-    };
+    const showError = (field: "apiKey") => Boolean(errors[field] && (attemptedSave || touched[field]));
+    const focusFirstError = () => apiKeyRef.current?.focus();
 
     const patch = (value: Partial<ModelChannel>) => {
         // 连接相关字段一变，之前的探测结论立即作废，避免拿旧结果误导。
-        if ("baseUrl" in value || "apiKey" in value || "apiFormat" in value) setProbe({ status: "idle" });
+        if ("apiKey" in value) setProbe({ status: "idle" });
         setDraft((current) => (current ? { ...current, ...value } : current));
     };
     const setModels = (models: ChannelModel[]) => patch({ models });
-
-    const changeApiFormat = (apiFormat: ApiCallFormat) => {
-        const baseUrl = !draft.baseUrl.trim() || draft.baseUrl.trim() === defaultBaseUrlForApiFormat(draft.apiFormat) ? defaultBaseUrlForApiFormat(apiFormat) : draft.baseUrl;
-        patch({ apiFormat, baseUrl });
-    };
 
     const applySelection = (names: string[], fetchedNames: string[] | null, manualNames: string[]) => {
         // 本次拉取到但被取消勾选的模型记入 dismissed：自动同步不再把它们加回来；
@@ -111,24 +96,24 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
         });
 
     const save = () => {
-        if (errors.baseUrl || errors.apiKey) {
+        if (errors.apiKey) {
             setAttemptedSave(true);
             focusFirstError();
             return;
         }
-        onSave({ ...draft, name: draft.name.trim() || t("config.channels.unnamed"), baseUrl: normalizeChannelBaseUrl(draft.baseUrl), models: normalizeChannelModels(draft.models) });
+        onSave({ ...draft, name: XHCY_CHANNEL_NAME, baseUrl: XHCY_CHANNEL_BASE_URL, apiFormat: "openai", models: normalizeChannelModels(draft.models) });
         onClose();
     };
 
     const testConnection = async () => {
         if (probe.status === "probing") return;
-        if (errors.baseUrl || errors.apiKey) {
+        if (errors.apiKey) {
             setAttemptedSave(true);
             focusFirstError();
             return;
         }
         setProbe({ status: "probing" });
-        const result = await probeChannelConnection({ ...draft, baseUrl: normalizeChannelBaseUrl(draft.baseUrl) }, { timeoutMessage: t("config.channelEditor.probeTimeout") });
+        const result = await probeChannelConnection({ ...draft, name: XHCY_CHANNEL_NAME, baseUrl: XHCY_CHANNEL_BASE_URL, apiFormat: "openai" }, { timeoutMessage: t("config.channelEditor.probeTimeout") });
         setProbe({ status: "done", result });
     };
 
@@ -149,40 +134,22 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                 </Space>
             }
         >
-            <div className="grid gap-4 md:grid-cols-2">
-                <label className="block">
-                    <span className="mb-1 block text-sm font-medium">{t("config.channelEditor.name")}</span>
-                    <Input value={draft.name} onChange={(event) => patch({ name: event.target.value })} />
-                </label>
-                <label className="block">
-                    <span className="mb-1 block text-sm font-medium">{t("config.channelEditor.protocol")}</span>
-                    <Select className="w-full" value={draft.apiFormat} options={apiFormatOptions} onChange={changeApiFormat} />
-                </label>
-                <label className="block md:col-span-2">
-                    <span className="mb-1 block text-sm font-medium">{t("config.channelEditor.baseUrl")}</span>
-                    <Input
-                        ref={baseUrlRef}
-                        value={draft.baseUrl}
-                        status={showError("baseUrl") ? "error" : undefined}
-                        onChange={(event) => patch({ baseUrl: event.target.value })}
-                        onBlur={() => setTouched((current) => ({ ...current, baseUrl: true }))}
-                        placeholder="https://api.example.com"
-                    />
-                    {showError("baseUrl") ? <span className="mt-1 block text-xs text-destructive">{t(errors.baseUrl === "required" ? "config.channelEditor.baseUrlRequired" : "config.channelEditor.baseUrlInvalid")}</span> : null}
-                </label>
-                <label className="block md:col-span-2">
-                    <span className="mb-1 block text-sm font-medium">API Key</span>
-                    <Input.Password
-                        ref={apiKeyRef}
-                        value={draft.apiKey}
-                        status={showError("apiKey") ? "error" : undefined}
-                        onChange={(event) => patch({ apiKey: event.target.value })}
-                        onBlur={() => setTouched((current) => ({ ...current, apiKey: true }))}
-                        placeholder="sk-..."
-                    />
-                    {showError("apiKey") ? <span className="mt-1 block text-xs text-destructive">{t("config.channelEditor.apiKeyRequired")}</span> : null}
-                </label>
+            <div className="rounded-2xl border border-border bg-muted/40 px-4 py-3 text-sm">
+                <div className="font-semibold">{XHCY_CHANNEL_NAME}</div>
+                <div className="mt-1 text-xs text-muted-foreground">OpenAI · {XHCY_CHANNEL_BASE_URL}</div>
             </div>
+            <label className="mt-4 block">
+                <span className="mb-1 block text-sm font-medium">API Key</span>
+                <Input.Password
+                    ref={apiKeyRef}
+                    value={draft.apiKey}
+                    status={showError("apiKey") ? "error" : undefined}
+                    onChange={(event) => patch({ apiKey: event.target.value })}
+                    onBlur={() => setTouched((current) => ({ ...current, apiKey: true }))}
+                    placeholder="sk-..."
+                />
+                {showError("apiKey") ? <span className="mt-1 block text-xs text-destructive">{t("config.channelEditor.apiKeyRequired")}</span> : null}
+            </label>
 
             <div className="mt-4 flex flex-wrap items-start gap-3">
                 <Button icon={<PlugZap className="size-4" />} loading={probe.status === "probing"} disabled={probe.status === "probing"} onClick={() => void testConnection()}>

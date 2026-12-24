@@ -1,7 +1,7 @@
 import { saveAs } from "file-saver";
 
 import i18n from "@/i18n";
-import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { normalizeSoleXhcyChannelConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { usePromptSourceStore, type PromptSourceSchedule } from "@/stores/use-prompt-source-store";
 import type { PromptSource } from "@/services/api/prompt-source-presets";
 
@@ -23,7 +23,9 @@ export function exportAppConfig() {
     saveAs(new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" }), "xhcy-canvas-config.json");
 }
 
-export async function importAppConfig(file: File) {
+export type ImportAppConfigResult = { archivedChannelCount: number; archivedChannelNames: string[] };
+
+export async function importAppConfig(file: File): Promise<ImportAppConfigResult> {
     let data: AppConfigFile;
     try {
         data = JSON.parse(await file.text()) as AppConfigFile;
@@ -31,6 +33,9 @@ export async function importAppConfig(file: File) {
         throw new Error(i18n.t("config.invalidFile"));
     }
     if (data.app !== "xhcy-canvas" || data.version !== 1 || !data.config || !data.promptSources) throw new Error(i18n.t("config.invalidFile"));
-    useConfigStore.setState({ config: { ...data.config, agentModel: data.config.agentModel || "" } });
+    const config = normalizeSoleXhcyChannelConfig({ ...data.config, agentModel: data.config.agentModel || "" });
+    useConfigStore.setState({ config });
     usePromptSourceStore.setState(data.promptSources);
+    const archived = config.archivedChannels || [];
+    return { archivedChannelCount: archived.length, archivedChannelNames: archived.map((channel) => channel.name) };
 }

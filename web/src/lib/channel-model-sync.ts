@@ -3,7 +3,7 @@ import { create } from "zustand";
 import i18n from "@/i18n";
 import { probeChannelConnection } from "@/lib/channel-probe";
 import { useAgentStore } from "@/stores/use-agent-store";
-import { mergeSyncedChannelModels, modelOptionsFromChannels, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
+import { mergeSyncedChannelModels, modelOptionsFromChannels, selectableModelsByCapability, useConfigStore, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 
 /**
  * 渠道模型自动同步：打开画布时把各渠道「令牌可见的模型名单」拉回来并入配置，
@@ -72,7 +72,26 @@ export function syncChannelModels(options: { force?: boolean } = {}): Promise<vo
                 const channels = config.channels.map((channel) =>
                     channel.id === target.id ? { ...channel, models: merged.models, modelsSyncedAt: Date.now() } : channel,
                 );
-                useConfigStore.setState((state) => ({ config: { ...state.config, channels, models: modelOptionsFromChannels(channels) } }));
+                useConfigStore.setState((state) => {
+                    const nextConfig = { ...state.config, channels, models: modelOptionsFromChannels(channels) };
+                    // 新用户只填 Key 后，空缺/失效的默认模型自动落到同步到的首个可用模型；已有有效选择不改。
+                    const pick = (capability: ModelCapability, current: string) => {
+                        const options = selectableModelsByCapability(nextConfig, capability);
+                        return options.includes(current) ? current : options[0] || "";
+                    };
+                    const imageModel = pick("image", nextConfig.imageModel);
+                    const textModel = pick("text", nextConfig.textModel);
+                    return {
+                        config: {
+                            ...nextConfig,
+                            imageModel,
+                            videoModel: pick("video", nextConfig.videoModel),
+                            textModel,
+                            audioModel: pick("audio", nextConfig.audioModel),
+                            model: nextConfig.models.includes(nextConfig.model) ? nextConfig.model : imageModel || textModel,
+                        },
+                    };
+                });
             }
         } finally {
             useChannelModelSyncStore.setState({ syncing: false, lastError, lastFinishedAt: Date.now(), lastAddedCount: addedCount });

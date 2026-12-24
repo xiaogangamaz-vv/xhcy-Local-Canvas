@@ -5313,8 +5313,8 @@ function InfiniteCanvasPage() {
                 />
 
                 <CanvasLeftRail activePanel={chromeActivePanel} onTogglePanel={chromeTogglePanel} timelineOpen={chromeTimelineOpen} onToggleTimeline={chromeToggleTimeline} onAddNode={createNode} onUpload={handleUploadFromShell} onAddFromHistory={addNodeFromHistory} onAddTemplate={addEmptyCanvasTemplate} />
-                {/* 右上角灵感入口；Agent 入口只保留顶栏胶囊一个（2026-12-23 去重，原下方重复胶囊已移除）。 */}
-                <div className="absolute right-4 top-[52px] z-50 flex items-center gap-2">
+                {/* 灵感入口与顶栏居中组同轴，紧贴其下方；Agent 入口只保留顶栏胶囊一个。 */}
+                <div className="absolute left-1/2 top-[52px] z-50 flex -translate-x-1/2 items-center gap-2">
                     <CanvasInspirationPanel
                         selectedNode={singleSelectedNodeId ? nodeById.get(singleSelectedNodeId) || null : null}
                         onApply={applyInspiration}

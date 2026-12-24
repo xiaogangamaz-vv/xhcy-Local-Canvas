@@ -8,7 +8,7 @@ import { audioFormatOptions, audioSpeedLabel, audioVoiceOptions, isDedicatedMini
 import { filterVoices, loadVoiceFavorites, saveVoiceFavorites, toggleVoiceFavorite } from "@/lib/canvas/voice-favorites";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { fetchMinimaxVoices, type MinimaxVoiceGroups } from "@/services/api/audio";
-import { resolveModelChannel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
 const speedOptions = ["0.75", "1", "1.25", "1.5"];
 
@@ -27,16 +27,12 @@ type AudioSettingsPanelProps = {
 export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = true, showPresets = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: AudioSettingsPanelProps) {
     const { t } = useTranslation();
     const voiceLibrary = useVoiceLibrary();
-    const globalConfig = useConfigStore((state) => state.config);
-    const updateConfig = useConfigStore((state) => state.updateConfig);
     // 协议按当前音频模型所在渠道判定（与生成入口 resolveModelRequestConfig 同一口径）：
     // MiniMax 原生协议下音色是自由填写的 voice_id、语速只到 [0.5, 2]、格式只剩四种、没有声音指令。
     const model = config.model || config.audioModel;
     const requestConfig = resolveModelRequestConfig(config, model);
     const isMinimax = requestConfig.apiFormat === "minimax";
-    // 专用语音模型 + 渠道协议还没切原生时，生成入口的守卫会直接拦截：在这里给一键切换，
-    // 点一下就把该渠道的协议改成 minimax，不用用户去渠道编辑里翻。
-    const needsMinimaxSwitch = isDedicatedMinimaxSpeechModel(requestConfig.model) && !isMinimax;
+    // speech-2.8 在唯一渠道 ai.xhcyai.org 上由 resolveModelRequestConfig 按模型动态走原生路由。
     const [voices, setVoices] = useState<MinimaxVoiceGroups | null>(null);
     const [voiceQuery, setVoiceQuery] = useState("");
     const [onlyFavorites, setOnlyFavorites] = useState(false);
@@ -64,13 +60,6 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
     };
     const [voicesLoading, setVoicesLoading] = useState(false);
     const [voicesError, setVoicesError] = useState("");
-    const switchToMinimax = () => {
-        const channel = resolveModelChannel(globalConfig, model);
-        updateConfig(
-            "channels",
-            globalConfig.channels.map((item) => (item.id === channel.id ? { ...item, apiFormat: "minimax" } : item)),
-        );
-    };
     const loadVoices = async () => {
         setVoicesLoading(true);
         setVoicesError("");
@@ -116,22 +105,6 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         onConfigChange("audioInstructions", presetConfig.audioInstructions);
                     }}
                 />
-                ) : null}
-                {needsMinimaxSwitch ? (
-                    <div className="space-y-2 rounded-xl border px-3 py-2.5" style={{ borderColor: theme.node.stroke }}>
-                        <div className="text-xs leading-5" style={{ color: theme.node.text }}>
-                            {t("settingsPanels.audio.switchToMinimaxHint")}
-                        </div>
-                        <button
-                            type="button"
-                            className="h-8 cursor-pointer rounded-full border px-3 text-xs transition hover:opacity-80"
-                            style={{ borderColor: theme.node.text, color: theme.node.text }}
-                            onMouseDown={(event) => event.stopPropagation()}
-                            onClick={switchToMinimax}
-                        >
-                            {t("settingsPanels.audio.switchToMinimax")}
-                        </button>
-                    </div>
                 ) : null}
                 <SettingGroup title={t("settingsPanels.audio.voice")} color={theme.node.muted}>
                     {isMinimax ? (

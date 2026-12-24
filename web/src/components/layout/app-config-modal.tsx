@@ -1,5 +1,5 @@
 import { App, Button, Form, Input, Modal, Radio, Select, Switch } from "antd";
-import { Download, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { Download, Pencil, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -11,10 +11,10 @@ import { ConfigLocalProxy } from "@/components/layout/config-local-proxy";
 import { ConfigPromptSources } from "@/components/layout/config-prompt-sources";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
+import { syncChannelModels } from "@/lib/channel-model-sync";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution } from "@/lib/media-size";
 import {
-    createModelChannel,
     isSelectableTextModel,
     modelOptionLabel,
     modelOptionsFromChannels,
@@ -23,7 +23,6 @@ import {
     LOCAL_PROXY_PACKAGE,
     useConfigStore,
     type AiConfig,
-    type ApiCallFormat,
     type ConfigTabKey,
     type ModelCapability,
     type ModelChannel,
@@ -49,7 +48,6 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const configInputRef = useRef<HTMLInputElement>(null);
     const [activeTab, setActiveTab] = useState<ConfigTabKey>(initialTab);
     const [editingChannelId, setEditingChannelId] = useState("");
-    const [deletingChannel, setDeletingChannel] = useState<ModelChannel | null>(null);
     const config = useConfigStore((state) => state.config);
     // 悬停播放/默认工具是用户级观看偏好，与画布工具栏外观设置同一 store，不造第二份。
     const videoHoverPlay = useCanvasPreferencesStore((state) => state.videoHoverPlay);
@@ -62,7 +60,9 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const shouldPromptContinue = useConfigStore((state) => state.shouldPromptContinue);
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const clearPromptContinue = useConfigStore((state) => state.clearPromptContinue);
-    const editingChannel = config.channels.find((channel) => channel.id === editingChannelId) || null;
+    const soleChannel = config.channels[0] || null;
+    const archivedChannels = [...(config.archivedChannels || []), ...config.channels.slice(1)];
+    const editingChannel = soleChannel && editingChannelId === soleChannel.id ? soleChannel : null;
     const imageResolutionOptions = mediaScaleOptions.map((value) => ({ value, label: value === "auto" ? t("settingsPanels.common.auto") : value.toUpperCase() }));
     useEffect(() => setActiveTab(initialTab), [initialTab]);
 
@@ -80,8 +80,10 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
 
     const loadConfigFile = async (file: File) => {
         try {
-            await importAppConfig(file);
-            message.success(t("config.imported"));
+            const result = await importAppConfig(file);
+            void syncChannelModels({ force: true });
+            if (result.archivedChannelCount) message.warning(t("config.importedArchivedChannels", { count: result.archivedChannelCount, names: result.archivedChannelNames.join("、") }));
+            else message.success(t("config.imported"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("config.importFailed"));
         } finally {
@@ -91,22 +93,9 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
 
     const updateChannels = (channels: ModelChannel[]) => saveConfig(withChannels(config, channels));
 
-    const addChannel = () => {
-        const channel = createModelChannel({ name: t("config.channels.numberedName", { count: config.channels.length + 1 }) });
-        updateChannels([...config.channels, channel]);
-        setEditingChannelId(channel.id);
-    };
-
-    const deleteChannel = (id: string) => {
-        if (config.channels.length <= 1) {
-            message.warning(t("config.channels.keepOne"));
-            return;
-        }
-        updateChannels(config.channels.filter((channel) => channel.id !== id));
-    };
-
     const saveChannel = (channel: ModelChannel) => {
-        updateChannels(config.channels.map((item) => (item.id === channel.id ? channel : item)));
+        updateChannels([channel]);
+        if (channel.apiKey.trim()) void syncChannelModels({ force: true });
     };
 
     return (
@@ -132,33 +121,33 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                         label: t("config.tabs.channels"),
                         children: (
                             <div>
-                                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                                    <div className="text-xs text-muted-foreground">{t("config.channels.description")}</div>
-                                    <Button type="primary" icon={<Plus className="size-4" />} onClick={addChannel}>
-                                        {t("config.channels.add")}
-                                    </Button>
-                                </div>
-                                <div className="space-y-2">
-                                    {config.channels.map((channel) => (
-                                        <div key={channel.id} className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-card-foreground transition-colors hover:bg-accent/60">
-                                            <div className="min-w-0">
-                                                <div className="truncate text-sm font-semibold">{channel.name || t("config.channels.unnamed")}</div>
-                                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                                                    <StatusTag>{apiFormatLabel(channel.apiFormat)}</StatusTag>
-                                                    <StatusTag>{t("config.channels.modelCount", { count: channel.models.length })}</StatusTag>
-                                                    {channel.baseUrl ? <span className="min-w-0 truncate">{channel.baseUrl}</span> : <StatusTag tone="warning">{t("config.channels.missingUrl")}</StatusTag>}
-                                                    {!channel.apiKey.trim() ? <StatusTag tone="warning">{t("config.channels.missingKey", { defaultValue: "未填 API Key" })}</StatusTag> : null}
-                                                </div>
+                                <div className="mb-4 text-xs leading-5 text-muted-foreground">{t("config.channels.description")}</div>
+                                {soleChannel ? (
+                                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-card-foreground">
+                                        <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <span className="truncate text-sm font-semibold">{soleChannel.name}</span>
+                                                <StatusTag>{t("config.channels.sole")}</StatusTag>
                                             </div>
-                                            <div className="flex shrink-0 gap-2">
-                                                <Button size="small" icon={<Pencil className="size-3.5" />} onClick={() => setEditingChannelId(channel.id)}>
-                                                    {t("common.edit")}
-                                                </Button>
-                                                <Button size="small" danger icon={<Trash2 className="size-3.5" />} aria-label={t("common.delete")} onClick={() => setDeletingChannel(channel)} />
+                                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                                                <StatusTag>OpenAI</StatusTag>
+                                                <StatusTag>{t("config.channels.modelCount", { count: soleChannel.models.length })}</StatusTag>
+                                                <span className="min-w-0 truncate">{soleChannel.baseUrl}</span>
+                                                {!soleChannel.apiKey.trim() ? <StatusTag tone="warning">{t("config.channels.missingKey", { defaultValue: "未填 API Key" })}</StatusTag> : null}
+                                                <span>{soleChannel.modelsSyncedAt ? t("config.channels.syncedAt", { time: new Date(soleChannel.modelsSyncedAt).toLocaleString() }) : t("config.channels.notSynced")}</span>
                                             </div>
+                                            <div className="mt-1.5 text-xs text-muted-foreground">{t("config.modelSync.scopeHint")}</div>
                                         </div>
-                                    ))}
-                                </div>
+                                        <Button size="small" icon={<Pencil className="size-3.5" />} onClick={() => setEditingChannelId(soleChannel.id)}>
+                                            {t("common.edit")}
+                                        </Button>
+                                    </div>
+                                ) : null}
+                                {archivedChannels.length ? (
+                                    <div role="note" className="mt-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs leading-5 text-amber-700 dark:text-amber-300">
+                                        {t("config.channels.archivedNotice", { count: archivedChannels.length, names: archivedChannels.map((channel) => channel.name).join("、") })}
+                                    </div>
+                                ) : null}
                             </div>
                         ),
                     },
@@ -300,29 +289,6 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                     </Button>
                 </div>
             ) : null}
-            <Modal
-                open={Boolean(deletingChannel)}
-                centered
-                title={t("config.channels.deleteTitle", { defaultValue: "删除渠道" })}
-                onCancel={() => setDeletingChannel(null)}
-                footer={
-                    <>
-                        <Button onClick={() => setDeletingChannel(null)}>{t("common.cancel")}</Button>
-                        <Button
-                            danger
-                            type="primary"
-                            onClick={() => {
-                                if (deletingChannel) deleteChannel(deletingChannel.id);
-                                setDeletingChannel(null);
-                            }}
-                        >
-                            {t("common.delete")}
-                        </Button>
-                    </>
-                }
-            >
-                <p className="text-sm leading-6 text-muted-foreground">{t("config.channels.deleteDescription", { name: deletingChannel?.name || t("config.channels.unnamed"), defaultValue: "确定删除渠道「{{name}}」吗？该渠道的模型配置会一并移除。" })}</p>
-            </Modal>
             <ChannelEditorDrawer open={Boolean(editingChannel)} channel={editingChannel} onSave={saveChannel} onClose={() => setEditingChannelId("")} />
         </>
     );
@@ -360,8 +326,8 @@ function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
         channels,
         models: modelOptionsFromChannels(channels),
         baseUrl: channels[0]?.baseUrl || config.baseUrl,
-        apiKey: channels[0]?.apiKey || config.apiKey,
-        apiFormat: channels[0]?.apiFormat || config.apiFormat,
+        apiKey: channels[0]?.apiKey || "",
+        apiFormat: "openai",
     };
     return {
         ...next,
@@ -380,11 +346,4 @@ function pickDefaultModel(config: AiConfig, capability: ModelCapability, current
 
 function normalizeImageCount(value: string) {
     return String(Math.max(1, Math.min(15, Math.floor(Math.abs(Number(value)) || 3))));
-}
-
-function apiFormatLabel(apiFormat: ApiCallFormat) {
-    if (apiFormat === "gemini") return "Gemini";
-    if (apiFormat === "openai-compat") return "OpenAI 兼容";
-    if (apiFormat === "minimax") return "MiniMax 原生语音";
-    return "OpenAI";
 }

@@ -312,7 +312,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         [aiConfig],
     );
     const effectiveNativeModelValue = resolveAgentModelValue(aiConfig, nativeModelValue);
-    const effectiveNativeModelName = decodeChannelModel(effectiveNativeModelValue)?.model || effectiveNativeModelValue;
+    const effectiveNativeModelName = decodeChannelModel(effectiveNativeModelValue)?.model || effectiveNativeModelValue || t("settingsPanels.model.select");
     // 通用 provider 的模型选择器取值（F3）：选项 = diagnostics 清单；已存选择不在清单内时仍显示该值一项（清单未就绪时不假装只有默认）。
     const genericProviderModels = isGenericRuntime(runtime) ? findProvider(providers, runtime)?.models || [] : [];
     const genericModelSelectValue = (isGenericRuntime(runtime) ? getProviderModel(runtime) : "") || "default";
@@ -2920,7 +2920,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                                             <ChevronUp className="hidden size-3 opacity-50 @min-[520px]:block" />
                                         </SelectTrigger>
                                         <SelectContent data-canvas-no-zoom position="popper" side="top" align="start" sideOffset={6} className="z-[1200] w-64 rounded-xl border border-border/70 bg-popover p-1 shadow-xl">
-                                            {nativeTextModelOptions.some((option) => option.value === effectiveNativeModelValue) ? null : <SelectItem value={effectiveNativeModelValue}>{effectiveNativeModelName}</SelectItem>}
+                                            {!effectiveNativeModelValue || nativeTextModelOptions.some((option) => option.value === effectiveNativeModelValue) ? null : <SelectItem value={effectiveNativeModelValue}>{effectiveNativeModelName}</SelectItem>}
                                             {nativeTextModelOptions.map((option) => (
                                                 <SelectItem key={option.value} value={option.value} disabled={option.missing}>
                                                     {option.name}

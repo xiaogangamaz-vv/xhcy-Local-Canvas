@@ -43,6 +43,8 @@ export type AiConfig = {
     apiKey: string;
     apiFormat: ApiCallFormat;
     channels: ModelChannel[];
+    /** 唯一渠道化后停用的旧渠道：只保留在本机配置/导出文件中，不参与模型选择、同步或生成。 */
+    archivedChannels?: ModelChannel[];
     model: string;
     imageModel: string;
     videoModel: string;
@@ -105,7 +107,7 @@ export type AiConfig = {
 export type ConfigTabKey = "channels" | "local-proxy" | "preferences" | "prompt-sources" | "local-storage";
 
 export type ChannelCredentialsImportResult = {
-    status: "created" | "updated" | "missing-base-url" | "invalid-base-url";
+    status: "created" | "updated" | "missing-base-url" | "invalid-base-url" | "unsupported-channel";
     channelName?: string;
 };
 
@@ -116,6 +118,10 @@ export const configStoreBackupKey = (version: number | string) => `${CONFIG_STOR
 const CHANNEL_MODEL_SEPARATOR = "::";
 const OPENAI_BASE_URL = "https://api.openai.com";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
+/** 画布唯一 API 中转渠道（用户 2026-12-24 定版）：只填 Key，地址与协议不开放编辑。 */
+export const XHCY_CHANNEL_NAME = "ai.xhcyai.org";
+export const XHCY_CHANNEL_HOST = "ai.xhcyai.org";
+export const XHCY_CHANNEL_BASE_URL = "https://ai.xhcyai.org/v1";
 // 白标：本地代理转发工具的 npm 包名。留空则不显示「本地代理」页签，
 // 需要时用 VITE_PROXY_PACKAGE 指向自己发布的转发工具。
 export const LOCAL_PROXY_PACKAGE = import.meta.env.VITE_PROXY_PACKAGE || "";
@@ -123,30 +129,26 @@ export const DEFAULT_LOCAL_PROXY_URL = "http://127.0.0.1:23210";
 
 export const defaultConfig: AiConfig = {
     channelMode: "local",
-    baseUrl: OPENAI_BASE_URL,
+    baseUrl: XHCY_CHANNEL_BASE_URL,
     apiKey: "",
     apiFormat: "openai",
     channels: [
         {
             id: "default",
-            name: i18n.t("config.channels.defaultName"),
-            baseUrl: OPENAI_BASE_URL,
+            name: XHCY_CHANNEL_NAME,
+            baseUrl: XHCY_CHANNEL_BASE_URL,
             apiKey: "",
             apiFormat: "openai",
-            models: [
-                { name: "gpt-image-2", capability: "image" },
-                { name: "grok-imagine-video", capability: "video" },
-                { name: "gpt-5.5", capability: "text" },
-                { name: "gpt-4o-mini-tts", capability: "audio" },
-            ],
+            // 不预置猜测模型：填 Key 后自动同步令牌可见名单，避免把令牌未包含的模型假装可用。
+            models: [],
         },
     ],
-    model: "default::gpt-image-2",
-    imageModel: "default::gpt-image-2",
-    videoModel: "default::grok-imagine-video",
-    textModel: "default::gpt-5.5",
+    model: "",
+    imageModel: "",
+    videoModel: "",
+    textModel: "",
     agentModel: "",
-    audioModel: "default::gpt-4o-mini-tts",
+    audioModel: "",
     audioVoice: "alloy",
     audioFormat: "mp3",
     audioSpeed: "1",
@@ -158,7 +160,7 @@ export const defaultConfig: AiConfig = {
     videoMode: "frames",
     systemPrompt: "",
     reasoningEffort: "auto",
-    models: ["default::gpt-image-2", "default::grok-imagine-video", "default::gpt-5.5", "default::gpt-4o-mini-tts"],
+    models: [],
     quality: "auto",
     size: "1:1",
     background: "",
@@ -358,7 +360,8 @@ export function validatePersistedConfigState(persisted: unknown): string | null 
     // 旧版本持久化里的 webdav 字段（WebDAV 功能已下线）直接忽略，不判损坏、不载入。
     const { config } = persisted as { config?: unknown };
     if (config !== undefined && !isPlainObject(config)) return "config 不是对象";
-    const channels = isPlainObject(config) ? config.channels : undefined;
+    const channelLists = isPlainObject(config) ? [config.channels, config.archivedChannels] : [];
+    for (const channels of channelLists) {
     if (channels !== undefined) {
         if (!Array.isArray(channels)) return "config.channels 不是数组";
         for (const channel of channels) {
@@ -372,6 +375,7 @@ export function validatePersistedConfigState(persisted: unknown): string | null 
                 }
             }
         }
+    }
     }
     return null;
 }
@@ -405,12 +409,15 @@ export const useConfigStore = create<ConfigStore>()(
             configTab: "channels",
             shouldPromptContinue: false,
             updateConfig: (key, value) =>
-                set((state) => ({
-                    config: {
-                        ...state.config,
-                        [key]: value,
-                    },
-                })),
+                set((state) => {
+                    let next = { ...state.config, [key]: value } as AiConfig;
+                    if (key === "apiKey") {
+                        const sole = state.config.channels[0];
+                        if (sole) next = { ...next, channels: [{ ...sole, apiKey: String(value || "") }] };
+                    }
+                    if (key === "channels" || key === "archivedChannels" || key === "baseUrl" || key === "apiKey" || key === "apiFormat") next = normalizeSoleXhcyChannelConfig(next);
+                    return { config: next };
+                }),
             importChannelCredentials: (input) => {
                 const currentConfig = get().config;
                 const result = upsertChannelCredentials(currentConfig, input);
@@ -439,21 +446,25 @@ export const useConfigStore = create<ConfigStore>()(
                 const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
                 const config = { ...defaultConfig, ...persistedConfig };
                 if (!Array.isArray(persistedConfig.channels)) config.channels = [];
-                const channels = normalizeChannels(config);
+                const soleConfig = normalizeSoleXhcyChannelConfig(config);
+                const channels = soleConfig.channels;
                 const models = modelOptionsFromChannels(channels);
                 return {
                     ...current,
                     config: {
                         ...config,
                         channelMode: "local",
-                        apiFormat: normalizeApiFormat(config.apiFormat),
+                        baseUrl: soleConfig.baseUrl,
+                        apiKey: soleConfig.apiKey,
+                        apiFormat: soleConfig.apiFormat,
                         channels,
+                        archivedChannels: soleConfig.archivedChannels,
                         models,
-                        imageModel: normalizeModelOptionValue(config.imageModel || config.model, channels),
-                        videoModel: normalizeModelOptionValue(config.videoModel, channels),
-                        textModel: normalizeModelOptionValue(config.textModel || config.model, channels),
-                        agentModel: config.agentModel || "",
-                        audioModel: normalizeModelOptionValue(config.audioModel || defaultConfig.audioModel, channels),
+                        imageModel: soleConfig.imageModel,
+                        videoModel: soleConfig.videoModel,
+                        textModel: soleConfig.textModel,
+                        agentModel: soleConfig.agentModel,
+                        audioModel: soleConfig.audioModel,
                         audioVoice: config.audioVoice || defaultConfig.audioVoice,
                         audioFormat: config.audioFormat || defaultConfig.audioFormat,
                         audioSpeed: config.audioSpeed || defaultConfig.audioSpeed,
@@ -522,36 +533,126 @@ export function normalizeDismissedModelNames(names: unknown): string[] | undefin
     return cleaned.length ? cleaned : undefined;
 }
 
+
+export function isXhcyChannelBaseUrl(baseUrl: string | undefined) {
+    try {
+        return new URL((baseUrl || "").trim()).hostname.toLowerCase() === XHCY_CHANNEL_HOST;
+    } catch {
+        return false;
+    }
+}
+
+function normalizePersistedChannels(channels: ModelChannel[] | undefined, fallbackPrefix: string) {
+    return (Array.isArray(channels) ? channels : []).map((channel, index) =>
+        createModelChannel({
+            ...channel,
+            id: channel.id || (index === 0 ? "default" : `${fallbackPrefix}-${index + 1}`),
+            name: channel.name || (index === 0 ? i18n.t("config.channels.defaultName") : i18n.t("config.channels.indexedName", { index: index + 1 })),
+            models: normalizeChannelModels(channel.models),
+        }),
+    );
+}
+
+function isPristineLegacyDefaultChannel(channel: ModelChannel) {
+    return !channel.apiKey.trim() && normalizedBaseUrlKey(channel.baseUrl) === normalizedBaseUrlKey(OPENAI_BASE_URL);
+}
+
+function remapModelValueToSole(value: string | undefined, sole: ModelChannel) {
+    const name = modelOptionName((value || "").trim());
+    return name && sole.models.some((model) => model.name === name) ? encodeChannelModel(sole.id, name) : "";
+}
+
+function pickSoleDefault(value: string | undefined, sole: ModelChannel, capability: ModelCapability) {
+    const remapped = remapModelValueToSole(value, sole);
+    if (remapped && sole.models.find((model) => model.name === modelOptionName(remapped))?.capability === capability) return remapped;
+    const first = sole.models.find((model) => model.capability === capability && !model.missing);
+    return first ? encodeChannelModel(sole.id, first.name) : "";
+}
+
+/**
+ * 唯一渠道归一：无论存量配置、导入文件还是代码写入，最终只保留 ai.xhcyai.org 参与
+ * 模型选择/同步/生成。旧的其他渠道不删除，移入 archivedChannels 停用保留；
+ * 已有 ai.xhcyai.org 渠道的 id/Key/模型勾选与人工标注原样保留，只收敛名称、地址与协议。
+ */
+export function normalizeSoleXhcyChannelConfig(config: AiConfig): AiConfig {
+    const active = normalizePersistedChannels(config.channels, "channel");
+    const archivedExisting = normalizePersistedChannels(config.archivedChannels, "archived-channel");
+    const all = [...active, ...archivedExisting];
+    const xhcyCandidates = all.filter((channel) => isXhcyChannelBaseUrl(channel.baseUrl));
+    const candidateScore = (channel: ModelChannel) => (channel.apiKey.trim() ? 10000 : 0) + channel.models.length * 10 + (channel.modelsSyncedAt ? 1 : 0);
+    const primary = [...xhcyCandidates].sort((a, b) => candidateScore(b) - candidateScore(a))[0];
+    const archived: ModelChannel[] = [];
+    let sole: ModelChannel;
+    if (primary) {
+        const duplicateModels = xhcyCandidates.filter((channel) => channel !== primary).flatMap((channel) => channel.models);
+        const dismissed = normalizeDismissedModelNames(xhcyCandidates.flatMap((channel) => channel.dismissedModelNames || []));
+        sole = createModelChannel({
+            ...primary,
+            name: XHCY_CHANNEL_NAME,
+            baseUrl: XHCY_CHANNEL_BASE_URL,
+            apiKey: primary.apiKey || xhcyCandidates.find((channel) => channel.apiKey.trim())?.apiKey || "",
+            apiFormat: "openai",
+            // 主渠道模型在前，重复 ai.xhcyai.org 渠道的模型/脚本只补缺，不覆盖主渠道人工标注。
+            models: normalizeChannelModels([...primary.models, ...duplicateModels]),
+            dismissedModelNames: dismissed,
+            modelsSyncedAt: Math.max(0, ...xhcyCandidates.map((channel) => channel.modelsSyncedAt || 0)) || undefined,
+        });
+        archived.push(...all.filter((channel) => !isXhcyChannelBaseUrl(channel.baseUrl) && !isPristineLegacyDefaultChannel(channel)));
+    } else {
+        const pristine = active.length === 1 && isPristineLegacyDefaultChannel(active[0]) ? active[0] : undefined;
+        const topLevelIsXhcy = isXhcyChannelBaseUrl(config.baseUrl);
+        const usedIds = new Set(all.map((channel) => channel.id));
+        sole = createModelChannel({
+            id: pristine?.id || (usedIds.has("default") ? "xhcyai" : "default"),
+            name: XHCY_CHANNEL_NAME,
+            baseUrl: XHCY_CHANNEL_BASE_URL,
+            apiKey: topLevelIsXhcy ? config.apiKey || "" : "",
+            apiFormat: "openai",
+            models: topLevelIsXhcy ? normalizeChannelModels((config.models || []).map(modelOptionName)) : [],
+        });
+        archived.push(...all.filter((channel) => channel !== pristine && !isPristineLegacyDefaultChannel(channel)));
+    }
+    const channels = [sole];
+    const imageModel = pickSoleDefault(config.imageModel || config.model, sole, "image");
+    const videoModel = pickSoleDefault(config.videoModel, sole, "video");
+    const textModel = pickSoleDefault(config.textModel || config.model, sole, "text");
+    const audioModel = pickSoleDefault(config.audioModel, sole, "audio");
+    return {
+        ...config,
+        channelMode: "local",
+        baseUrl: XHCY_CHANNEL_BASE_URL,
+        apiKey: sole.apiKey,
+        apiFormat: "openai",
+        channels,
+        archivedChannels: archived.length ? archived : undefined,
+        models: modelOptionsFromChannels(channels),
+        model: remapModelValueToSole(config.model, sole) || imageModel || textModel,
+        imageModel,
+        videoModel,
+        textModel,
+        agentModel: remapModelValueToSole(config.agentModel, sole),
+        audioModel,
+    };
+}
+
 export function upsertChannelCredentials(
     config: AiConfig,
     input: { baseUrl?: string | null; apiKey?: string | null },
 ): ChannelCredentialsImportResult & { config: AiConfig } {
     const rawBaseUrl = input.baseUrl?.trim() || "";
-    if (!rawBaseUrl) return { status: "missing-base-url", config };
-    if (!isHttpBaseUrl(rawBaseUrl)) return { status: "invalid-base-url", config };
-
-    const baseUrl = normalizeImportedBaseUrl(rawBaseUrl);
     const apiKey = input.apiKey?.trim() || "";
-    const matchingIndex = config.channels.findIndex((channel) => normalizedBaseUrlKey(channel.baseUrl) === normalizedBaseUrlKey(baseUrl));
-
-    if (matchingIndex >= 0) {
-        const existing = config.channels[matchingIndex];
-        if (existing.baseUrl === baseUrl && (!apiKey || existing.apiKey === apiKey)) {
-            return { status: "updated", channelName: existing.name, config };
-        }
-        const updated = { ...existing, baseUrl, ...(apiKey ? { apiKey } : {}) };
-        const channels = config.channels.map((channel, index) => (index === matchingIndex ? updated : channel));
-        return { status: "updated", channelName: existing.name, config: { ...config, channels } };
-    }
-
-    const channel = createModelChannel({
-        name: importedChannelName(baseUrl),
-        baseUrl,
-        apiKey,
-        apiFormat: "openai",
-        models: [],
-    });
-    return { status: "created", channelName: channel.name, config: { ...config, channels: [...config.channels, channel] } };
+    // 唯一渠道后，导入链接可只带 Key；带地址时只接受 ai.xhcyai.org，其他地址明示拒绝、不新建渠道。
+    if (rawBaseUrl && !isHttpBaseUrl(rawBaseUrl)) return { status: "invalid-base-url", config };
+    if (rawBaseUrl && !isXhcyChannelBaseUrl(rawBaseUrl)) return { status: "unsupported-channel", channelName: XHCY_CHANNEL_NAME, config };
+    if (!rawBaseUrl && !apiKey) return { status: "missing-base-url", config };
+    const normalized = normalizeSoleXhcyChannelConfig(config);
+    const sole = normalized.channels[0];
+    if (!apiKey || sole.apiKey === apiKey) return { status: "updated", channelName: XHCY_CHANNEL_NAME, config: normalized };
+    return {
+        status: "updated",
+        channelName: XHCY_CHANNEL_NAME,
+        config: normalizeSoleXhcyChannelConfig({ ...normalized, apiKey, channels: [{ ...sole, apiKey }] }),
+    };
 }
 
 function isHttpBaseUrl(baseUrl: string) {
@@ -741,43 +842,26 @@ export function resolveModelChannel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     const model = decoded?.model || value;
     const matched = decoded ? config.channels.find((channel) => channel.id === decoded.channelId) : config.channels.find((channel) => channel.models.some((item) => item.name === model));
-    return matched || config.channels[0] || createModelChannel({ id: "default", name: i18n.t("config.channels.defaultName"), baseUrl: config.baseUrl, apiKey: config.apiKey, apiFormat: config.apiFormat, models: config.models.map(modelOptionName).map((name) => ({ name, capability: guessCapability(name) })) });
+    return matched || config.channels[0] || createModelChannel({ id: "default", name: XHCY_CHANNEL_NAME, baseUrl: XHCY_CHANNEL_BASE_URL, apiKey: config.apiKey, apiFormat: "openai", models: config.models.map(modelOptionName).map((name) => ({ name, capability: guessCapability(name) })) });
 }
 
 export function resolveModelRequestConfig(config: AiConfig, value: string) {
     const channel = resolveModelChannel(config, value);
+    const model = modelOptionName(value || config.model);
+    // 唯一渠道固定 OpenAI 兼容入口；speech-2.8 在平台走原生 /t2a_v2，按模型动态路由，
+    // 不再要求用户把整个渠道协议切成 MiniMax。
+    const apiFormat = isXhcyChannelBaseUrl(channel.baseUrl) && (model === "speech-2.8-hd" || model === "speech-2.8-turbo") ? "minimax" : channel.apiFormat;
     return {
         ...config,
-        model: modelOptionName(value || config.model),
+        model,
         baseUrl: channel.baseUrl,
         apiKey: channel.apiKey,
-        apiFormat: channel.apiFormat,
+        apiFormat,
     };
 }
 
 function normalizeChannels(config: AiConfig) {
-    const persistedChannels = Array.isArray(config.channels) ? config.channels : [];
-    const channels = persistedChannels.map((channel, index) =>
-        createModelChannel({
-            ...channel,
-            id: channel.id || (index === 0 ? "default" : `channel-${index + 1}`),
-            name: channel.name || (index === 0 ? i18n.t("config.channels.defaultName") : i18n.t("config.channels.indexedName", { index: index + 1 })),
-            models: normalizeChannelModels(channel.models),
-        }),
-    );
-    if (!channels.length) {
-        channels.push(
-            createModelChannel({
-                id: "default",
-                name: i18n.t("config.channels.defaultName"),
-                baseUrl: config.baseUrl || defaultConfig.baseUrl,
-                apiKey: config.apiKey || "",
-                apiFormat: config.apiFormat || defaultConfig.apiFormat,
-                models: normalizeChannelModels([config.model, config.imageModel, config.videoModel, config.textModel, config.audioModel].map(modelOptionName)),
-            }),
-        );
-    }
-    return channels;
+    return normalizeSoleXhcyChannelConfig(config).channels;
 }
 
 export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {

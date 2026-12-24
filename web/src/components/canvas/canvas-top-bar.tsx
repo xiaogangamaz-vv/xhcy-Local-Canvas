@@ -85,8 +85,8 @@ export const CanvasTopBar = memo(function CanvasTopBar({
 
     return (
         <>
-            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-11 items-center justify-between gap-2 px-2.5 pt-2">
-                <div className="pointer-events-auto flex min-w-0 items-center gap-1 rounded-full border py-1 pl-1 pr-2.5 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }}>
+            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-11 items-center gap-2 px-2.5 pt-2">
+                <div className="pointer-events-auto flex min-w-0 max-w-[min(360px,34vw)] items-center gap-1 rounded-full border py-1 pl-1 pr-2.5 shadow-lg backdrop-blur max-[760px]:max-w-[150px]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }}>
                     <Tooltip title={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}>
                         <button
                             type="button"
@@ -133,13 +133,13 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                                     if (event.key === "Enter") onFinishTitleEditing();
                                     if (event.key === "Escape") onCancelTitleEditing();
                                 }}
-                                className="max-w-[280px] bg-transparent p-0 text-left text-sm font-semibold tracking-normal outline-none"
+                                className="max-w-[220px] bg-transparent max-[900px]:max-w-[110px] max-[620px]:hidden p-0 text-left text-sm font-semibold tracking-normal outline-none"
                                 style={{ color: theme.node.text }}
                             />
                         ) : (
                             <button
                                 type="button"
-                                className="max-w-[280px] truncate border-b border-dashed border-transparent text-left text-sm font-semibold tracking-normal transition hover:border-current"
+                                className="max-w-[220px] truncate max-[900px]:max-w-[110px] max-[620px]:hidden border-b border-dashed border-transparent text-left text-sm font-semibold tracking-normal transition hover:border-current"
                                 onDoubleClick={onStartTitleEditing}
                                 title={t("canvas.renameHint")}
                             >
@@ -150,7 +150,8 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                     <CompactAgentStatus status={compactAgentStatus} />
                 </div>
 
-                <div className="pointer-events-auto absolute left-1/2 top-2 flex -translate-x-1/2 items-center gap-0.5 rounded-full border p-0.5 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }} role="tablist" aria-label={t("canvas.shell.viewSwitch", { defaultValue: "画布与时间线切换" })}>
+                <div data-canvas-top-center className="pointer-events-none absolute left-1/2 top-2 flex max-w-[calc(100vw-16px)] -translate-x-1/2 items-center gap-2 max-[1100px]:scale-[.86] max-[820px]:scale-[.74] max-[640px]:scale-[.64]">
+                <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full border p-0.5 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }} role="tablist" aria-label={t("canvas.shell.viewSwitch", { defaultValue: "画布与时间线切换" })}>
                     <button
                         type="button"
                         role="tab"
@@ -175,7 +176,7 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                     </button>
                 </div>
 
-                <div className="pointer-events-auto flex items-center gap-1 rounded-full border py-1 pl-1.5 pr-1 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }}>
+                <div className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-full border py-1 pl-1.5 pr-1 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, boxShadow: theme.toolbar.surfaceShadow }}>
                     <Tooltip title={t("canvas.commandPalette.openHint")}>
                         <button
                             type="button"
@@ -187,7 +188,7 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                         >
                             <Search className="size-4" />
                             <span className="hidden xl:inline">{t("canvas.commandPalette.entry")}</span>
-                            <kbd className="rounded-md border px-1.5 py-0.5 text-[10px] leading-none" style={{ borderColor: theme.toolbar.border, background: theme.node.fill, color: theme.node.muted }}>
+                            <kbd className="rounded-md border px-1.5 py-0.5 text-[10px] leading-none max-lg:hidden" style={{ borderColor: theme.toolbar.border, background: theme.node.fill, color: theme.node.muted }}>
                                 Ctrl K
                             </kbd>
                         </button>
@@ -199,7 +200,7 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                         style={{ background: tasksActive ? theme.toolbar.activeBg : "transparent", color: theme.node.text }}
                     >
                         <ListChecks className="size-4" />
-                        {t("canvas.generationTask.title")}
+                        <span className="max-lg:hidden">{t("canvas.generationTask.title")}</span>
                         {taskBadge > 0 ? (
                             <span className="absolute -right-0.5 -top-0.5 grid h-[16px] min-w-[16px] place-items-center rounded-full px-1 text-[10px] font-bold text-white" style={{ background: theme.error.strong }}>
                                 {taskBadge > 99 ? "99+" : taskBadge}
@@ -227,6 +228,7 @@ export const CanvasTopBar = memo(function CanvasTopBar({
                         ) : null}
                     </button>
                 </div>
+                </div>
             </div>
         </>
     );
@@ -248,7 +250,7 @@ function CompactAgentStatus({ status }: { status: { connected: boolean; enabled:
     const label = status.connected ? t("canvas.agentConnected") : status.enabled ? t("canvas.agentConnecting", { activity: status.activity || t("canvas.connecting") }) : t("canvas.agentDisconnected");
     const dotColor = status.connected ? "#22c55e" : status.enabled ? "#f59e0b" : theme.node.muted;
     return (
-        <span className="flex h-8 items-center gap-1.5 text-xs" style={{ color: status.connected ? "#16a34a" : status.enabled ? "#d97706" : theme.node.muted }} title={label}>
+        <span className="flex h-8 items-center gap-1.5 text-xs max-[980px]:hidden" style={{ color: status.connected ? "#16a34a" : status.enabled ? "#d97706" : theme.node.muted }} title={label}>
             <span className="size-2 rounded-full" style={{ background: dotColor }} />
             <span className="max-w-[140px] truncate">{label}</span>
         </span>

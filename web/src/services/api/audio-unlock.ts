@@ -2,7 +2,7 @@ import axios from "axios";
 
 import { hexToBytes } from "@/lib/audio-generation";
 import { ASR_MAX_BYTES, VOICE_CLONE_MAX_BYTES, checkAudioFileInput, checkVoiceDesignInput, parseAsrResponse, type AsrSegment } from "@/lib/canvas/audio-unlock";
-import { buildApiUrl, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { buildApiUrl, isXhcyChannelBaseUrl, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import { readApiErrorMessage, readAxiosError, scrubPresentedErrorText } from "./request";
 
 /**
@@ -34,10 +34,10 @@ function assertBillingConfirmed(options?: AudioUnlockOptions) {
 /** 原生语音渠道解析：沿用音频模型的渠道；协议不是 minimax 时提前拦截显形。 */
 function resolveNativeChannel(config: AiConfig) {
     const requestConfig = resolveModelRequestConfig(config, config.audioModel || config.model);
-    if (!requestConfig.baseUrl.trim()) throw new Error("未配置语音渠道地址（baseUrl 为空），先在渠道设置里补齐。");
-    if (!requestConfig.apiKey.trim()) throw new Error("未配置语音渠道 API Key，先在渠道设置里补齐。");
-    if (requestConfig.apiFormat !== "minimax") {
-        throw new Error("声音克隆/设计/ASR 只走 MiniMax 原生语音路由：请把语音渠道协议切为 MiniMax 原生（与 speech-2.8 合成同一渠道），当前渠道协议不是原生，未发送请求。");
+    if (!requestConfig.baseUrl.trim()) throw new Error("未配置 ai.xhcyai.org 渠道地址，未发送请求。");
+    if (!requestConfig.apiKey.trim()) throw new Error("未配置 ai.xhcyai.org API Key，先在渠道设置里填写。");
+    if (requestConfig.apiFormat !== "minimax" && !isXhcyChannelBaseUrl(requestConfig.baseUrl)) {
+        throw new Error("声音克隆/设计/ASR 只走 ai.xhcyai.org 的 MiniMax 原生语音路由，当前配置不是唯一渠道，未发送请求。");
     }
     return requestConfig;
 }

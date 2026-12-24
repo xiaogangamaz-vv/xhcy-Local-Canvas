@@ -182,7 +182,7 @@ describe("minimax native speech direct path", () => {
 });
 
 describe("minimax native speech guards", () => {
-    test("a dedicated speech model on a non-native channel is blocked before sending", async () => {
+    test("a dedicated speech model on the sole xhcy channel routes native without protocol switching", async () => {
         postCalls = [];
         postSpy = spyOn(axios, "post").mockImplementation(async (url: string, body: unknown) => {
             postCalls.push({ url: String(url), body: body as Record<string, unknown> });
@@ -203,10 +203,9 @@ describe("minimax native speech guards", () => {
         });
         const tracked = track(requestAudioGeneration(config, "念"));
         await tracked.done;
-        expect(tracked.state.rejected).toBe(true);
-        expect(tracked.state.error?.message).toContain("MiniMax 原生语音协议");
-        expect(tracked.state.error?.message).toContain("渠道编辑");
-        expect(postCalls).toHaveLength(0);
+        expect(tracked.state.rejected).toBe(false);
+        expect(postCalls).toHaveLength(1);
+        expect(postCalls[0].url).toBe("https://ai.xhcyai.org/v1/t2a_v2");
     });
 
     test("opus and aac formats are rejected before sending on the native protocol", async () => {
