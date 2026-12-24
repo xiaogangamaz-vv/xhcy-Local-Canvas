@@ -40,7 +40,8 @@ import { CanvasNodeFocusDialog, type FocusDialogConfirm, type FocusDialogMode } 
 import { CanvasNodeOutpaintDialog, type OutpaintDialogConfirm } from "@/components/canvas/canvas-node-outpaint-dialog";
 import { appendCameraPrompt, applyLocalFocusEdit, applyLocalLensFocus, buildDirectionalOutpaintPads, buildFocusEditPrompt, buildLensFocusPrompt, validateCustomOutpaintPads } from "@/lib/canvas/lane-a-image-tools";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "@/components/canvas/canvas-node-crop-dialog";
-import { CanvasImageViewerDialog, type CanvasViewerItem } from "@/components/canvas/canvas-image-viewer-dialog";
+import { CanvasImageViewerDialog } from "@/components/canvas/canvas-image-viewer-dialog";
+import { buildImageViewerItems, resolveImageViewerIndex } from "@/lib/canvas/image-viewer-items";
 import { CanvasNodeVideoCropDialog, type VideoCropResult } from "@/components/canvas/canvas-node-video-crop-dialog";
 import { CanvasVideoSplitDialog, type VideoSplitMode, type VideoSplitResult } from "@/components/canvas/canvas-video-split-dialog";
 import { historyEntryToNodeDraft } from "@/lib/canvas/create-menu-search";
@@ -1030,18 +1031,10 @@ function InfiniteCanvasPage() {
     const presetNode = presetNodeId ? nodeById.get(presetNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
-    const previewContent = previewImageId ? previewNode?.metadata?.images?.find((image) => image.id === previewImageId)?.content : previewNode?.metadata?.content;
-    // 全屏查看步进序列：画布上全部有内容图片节点（批量图展开为逐张），顺序即节点顺序。
-    const viewerItems = useMemo<CanvasViewerItem[]>(
-        () =>
-            nodes.flatMap((node) => {
-                if (node.type !== CanvasNodeType.Image) return [];
-                if (node.metadata?.images?.length) return node.metadata.images.filter((image) => image.content).map((image) => ({ id: `${node.id}:${image.id}`, title: node.title, content: image.content }));
-                return node.metadata?.content ? [{ id: node.id, title: node.title, content: node.metadata.content }] : [];
-            }),
-        [nodes],
-    );
-    const viewerIndex = Math.max(0, viewerItems.findIndex((item) => item.id === (previewImageId ? `${previewNodeId}:${previewImageId}` : previewNodeId)));
+    // 全屏查看步进序列与定位：按节点 ID（批量图带主图 ID）精确命中点开的那张，
+    // 查不到返回 -1 不打开——旧定位批量图无 imageId 时查不到被钳成 0，打开画布第一张（串图）。
+    const viewerItems = useMemo(() => buildImageViewerItems(nodes), [nodes]);
+    const viewerIndex = resolveImageViewerIndex(viewerItems, previewNodeId, previewImageId, previewNode?.metadata?.primaryImageId);
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const selectedNodes = useMemo(() => nodes.filter((node) => selectedNodeIds.has(node.id)), [nodes, selectedNodeIds]);
     const canGroupSelection = canGroupSelectedNodes(selectedNodeIds, nodes);
@@ -5275,7 +5268,7 @@ function InfiniteCanvasPage() {
 
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
-            <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onNodesChange={setNodes} sequenceEdits={sequence} />
+            <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={(nodeId) => { setPreviewNodeId(nodeId); setPreviewImageId(null); }} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onNodesChange={setNodes} sequenceEdits={sequence} />
             <section
                 className="relative min-w-0 flex-1 overflow-hidden"
                 onMouseMoveCapture={(event) => {
@@ -5939,21 +5932,22 @@ function InfiniteCanvasPage() {
                     />
                 ) : null}
 
-                {previewNode && previewContent ? (
+                {previewNode && viewerIndex >= 0 ? (
                     <CanvasImageViewerDialog
                         items={viewerItems}
                         index={viewerIndex}
                         onIndexChange={(nextIndex) => {
                             const next = viewerItems[nextIndex];
                             if (!next) return;
-                            const [nodeId, imageId] = next.id.split(":");
-                            setPreviewNodeId(nodeId);
-                            setPreviewImageId(imageId || null);
+                            setPreviewNodeId(next.nodeId);
+                            setPreviewImageId(next.imageId || null);
                         }}
-                        onClose={() => setPreviewNodeId(null)}
+                        onClose={() => {
+                            setPreviewNodeId(null);
+                            setPreviewImageId(null);
+                        }}
                         onCrop={(item, crop) => {
-                            const [nodeId] = item.id.split(":");
-                            const owner = nodeById.get(nodeId);
+                            const owner = nodeById.get(item.nodeId);
                             if (owner) void cropImageNode(owner, crop, item.content);
                         }}
                     />

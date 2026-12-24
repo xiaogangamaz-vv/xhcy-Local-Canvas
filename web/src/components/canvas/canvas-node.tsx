@@ -199,6 +199,13 @@ export const CanvasNode = React.memo(function CanvasNode({
         label: t(nodeStatusKind === "failed" ? "canvas.node.failed" : nodeStatusKind === "generating" ? "canvas.node.generating" : nodeStatusKind === "uploading" ? "canvas.node.uploading" : nodeStatusKind === "generated" ? "canvas.node.statusGenerated" : "canvas.node.statusPending"),
     };
     const showTitleBadges = showNodeTitles || isSelected || hovered || isEditingTitle;
+    // 标题行分类排布（2026-12-24 用户实测字体大面积覆盖）：标题弹性截断占剩余宽，
+    // 徽标按节点宽分级显隐（窄节点先藏任务 ID/尺寸，尺寸在图片底部信息条另有分类展示），
+    // 状态窄节点只留色点——任何宽度下标题、徽标、状态互不压字、不溢出节点宽。
+    const showRatingBadge = data.width >= 260;
+    const showMediaSizeBadge = data.width >= 420;
+    const showTaskIdBadge = data.width >= 520;
+    const showStatusLabel = data.width >= 280;
     // Nodes with the interaction/move toggle ignore content pointer events in move mode and allow interaction in interactive mode.
     // forceInteractive states such as editing stay interactive, as do empty nodes so their upload and generation actions remain usable.
     const supportsInteractionToggle = Boolean(definition?.interactionToggle);
@@ -502,7 +509,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             }}
         >
             {!referenceSelectionState && (
-                <div className="absolute inset-x-2 top-[-30px] z-[65] flex items-center gap-1.5" data-node-title-row onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+                <div className="absolute inset-x-2 top-[-30px] z-[65] flex min-w-0 items-center gap-1.5 overflow-hidden" data-node-title-row onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                     {definition?.icon ? <span className="grid size-4 shrink-0 place-items-center [&_svg]:size-3.5" style={{ color: theme.node.muted }}>{definition.icon}</span> : null}
                     {isEditingTitle ? (
                         <input
@@ -524,9 +531,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                     ) : (
                         <button
                             type="button"
-                            className="block min-w-0 truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
+                            className="block min-w-0 flex-1 truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
                             style={{ color: theme.node.text }}
-                            title={t("canvas.node.renameHint")}
+                            title={data.title ? `${data.title} · ${t("canvas.node.renameHint")}` : t("canvas.node.renameHint")}
                             onDoubleClick={(event) => {
                                 event.stopPropagation();
                                 setIsEditingTitle(true);
@@ -535,7 +542,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                             {data.title || t("canvas.node.untitled")}
                         </button>
                     )}
-                    {showTitleBadges && sanitizeRating(data.metadata?.rating) ? (
+                    {showTitleBadges && showRatingBadge && sanitizeRating(data.metadata?.rating) ? (
                         <span className="flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none" style={{ background: theme.toolbar.panel, color: theme.selection.stroke, border: `1px solid ${theme.toolbar.border}` }} aria-label={t("canvas.contextMenu.ratingValue", { value: sanitizeRating(data.metadata?.rating), defaultValue: "{{value}} 星" })}>
                             <Star className="size-3" fill="currentColor" />
                             {sanitizeRating(data.metadata?.rating)}
@@ -546,15 +553,15 @@ export const CanvasNode = React.memo(function CanvasNode({
                             {t("canvas.shell.shotBadge", { no: shotNo })}
                         </span>
                     ) : null}
-                    {showTitleBadges && mediaSize ? (
+                    {showTitleBadges && showMediaSizeBadge && mediaSize ? (
                         <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none" style={{ background: theme.toolbar.panel, color: theme.node.muted, border: `1px solid ${theme.toolbar.border}` }}>
                             {mediaSize.width}×{mediaSize.height}
                         </span>
                     ) : null}
-                    {showTitleBadges && taskId ? (
+                    {showTitleBadges && showTaskIdBadge && taskId ? (
                         <button
                             type="button"
-                            className="flex max-w-[132px] shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none transition hover:opacity-80"
+                            className="flex max-w-[132px] min-w-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none transition hover:opacity-80"
                             style={{ background: theme.toolbar.panel, color: theme.node.muted, border: `1px solid ${theme.toolbar.border}` }}
                             title={`${t("canvas.contextMenu.copyTaskId")}: ${taskId}`}
                             aria-label={t("canvas.contextMenu.copyTaskId")}
@@ -567,9 +574,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                             <span className="truncate">{taskId}</span>
                         </button>
                     ) : null}
-                    <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }} data-node-status={nodeStatusKind}>
-                        <span className="size-2 rounded-full" style={{ background: nodeStatus.dot }} />
-                        {nodeStatus.label}
+                    <span className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }} data-node-status={nodeStatusKind} title={nodeStatus.label}>
+                        <span className="size-2 shrink-0 rounded-full" style={{ background: nodeStatus.dot }} />
+                        {showStatusLabel ? <span className="whitespace-nowrap">{nodeStatus.label}</span> : null}
                     </span>
                 </div>
             )}
@@ -674,7 +681,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 ) : null}
 
                 {data.metadata?.locked || data.metadata?.finalized ? (
-                    <div className="pointer-events-none absolute right-2 top-2 z-[55] flex items-center gap-1">
+                    <div className={`pointer-events-none absolute right-2 z-[55] flex max-w-[calc(100%-16px)] items-center gap-1 ${isBatchRoot ? "top-12" : "top-2"}`}>
                         {data.metadata?.locked ? (
                             <span className="flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium shadow-sm" style={{ background: theme.toolbar.panel, color: theme.node.text }}>
                                 <Lock className="size-3" />
@@ -691,7 +698,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 ) : null}
 
                 {inputStale ? (
-                    <div className="absolute bottom-2 left-2 z-[55] flex items-center gap-1">
+                    <div className="absolute left-2 top-12 z-[55] flex max-w-[calc(100%-16px)] items-center gap-1">
                         <button
                             type="button"
                             className="flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium shadow-sm transition hover:scale-[1.03]"
@@ -748,7 +755,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         </svg>
                         <div
                             role="status"
-                            className="pointer-events-none absolute left-1/2 top-2 z-[59] flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium shadow-sm"
+                            className="pointer-events-none absolute left-1/2 top-2 z-[59] flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium shadow-sm"
                             style={{ background: theme.toolbar.panel, color: theme.node.text, border: `1px solid ${theme.toolbar.border}` }}
                         >
                             <LoaderCircle className="size-3.5 animate-spin" style={{ color: theme.status.generating }} />
@@ -936,9 +943,12 @@ function ImageInfoBar({ node }: { node: CanvasNodeData }) {
     const width = Math.round(node.metadata?.naturalWidth || node.width);
     const height = Math.round(node.metadata?.naturalHeight || node.height);
     const size = formatBytes(node.metadata?.bytes || 0);
+    // 分类排布：底部左为工具组（对比/标记/历史/样机），右为尺寸/大小信息；
+    // 窄节点同行必撞，信息条上移一行（bottom-12）与工具组分行，互不覆盖。
+    const lifted = node.width < 380;
     return (
-        <div className="pointer-events-none absolute bottom-3 right-3 z-40 max-w-[calc(100%-24px)]">
-            <span className="max-w-full truncate rounded-md bg-black/55 px-2 py-1 text-[11px] font-medium leading-none text-white backdrop-blur-sm">
+        <div className={`pointer-events-none absolute right-3 z-40 max-w-[calc(100%-24px)] ${lifted ? "bottom-12" : "bottom-3"}`} data-image-info-bar>
+            <span className="block max-w-full truncate rounded-md bg-black/55 px-2 py-1 text-[11px] font-medium leading-none text-white backdrop-blur-sm">
                 {width} x {height}
                 {size ? ` · ${size}` : ""}
             </span>

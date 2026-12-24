@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { CanvasCropOverlay } from "@/components/canvas/canvas-crop-overlay";
 import { DEFAULT_CROP, clampCropValue, type CropRect } from "@/lib/canvas/crop-rect";
 
-export type CanvasViewerItem = { id: string; title: string; content: string };
+export type CanvasViewerItem = { id: string; nodeId: string; imageId?: string; title: string; content: string };
 
 /**
  * 全屏查看（ComfyReel 中项 #15）：缩放（按钮/滚轮/双击）/平移（拖拽）/步进（上/下一张、方向键），
@@ -122,10 +122,10 @@ export function CanvasImageViewerDialog({
                     </div>
                     {items.length > 1 && !cropMode ? (
                         <>
-                            <button type="button" aria-label={t("canvas.viewer.previous")} className="absolute left-2 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full bg-black/45 text-white transition hover:bg-black/65" onClick={() => step(-1)}>
+                            <button type="button" aria-label={t("canvas.viewer.previous")} onPointerDown={(event) => event.stopPropagation()} className="absolute left-2 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full bg-black/45 text-white transition hover:bg-black/65" onClick={() => step(-1)}>
                                 <ChevronLeft className="size-5" />
                             </button>
-                            <button type="button" aria-label={t("canvas.viewer.next")} className="absolute right-2 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full bg-black/45 text-white transition hover:bg-black/65" onClick={() => step(1)}>
+                            <button type="button" aria-label={t("canvas.viewer.next")} onPointerDown={(event) => event.stopPropagation()} className="absolute right-2 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full bg-black/45 text-white transition hover:bg-black/65" onClick={() => step(1)}>
                                 <ChevronRight className="size-5" />
                             </button>
                         </>

@@ -189,7 +189,7 @@ export function TextContent({
             ) : null}
             {storyboardSummary ? (
                 <div
-                    className="absolute bottom-2.5 left-1/2 z-30 flex h-8 max-w-[calc(100%-96px)] -translate-x-1/2 items-center gap-2 rounded-full border px-3 text-xs shadow-[0_6px_18px_rgba(28,25,23,.12)] backdrop-blur-md"
+                    className={`absolute bottom-2.5 left-1/2 z-30 flex h-8 -translate-x-1/2 items-center gap-2 rounded-full border px-3 text-xs shadow-[0_6px_18px_rgba(28,25,23,.12)] backdrop-blur-md ${pager.total > 1 ? "max-w-[calc(100%-212px)]" : "max-w-[calc(100%-96px)]"}`}
                     style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}

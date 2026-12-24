@@ -98,7 +98,7 @@ export function CanvasImageCompareOverlay({ node, onMetadataChange }: { node: Ca
                     ))}
                 </div>
             ) : null}
-            <div className="absolute bottom-2.5 left-2.5 z-40 flex items-center gap-1" onMouseDown={stop} onPointerDown={stop}>
+            <div className="absolute bottom-2.5 left-2.5 z-40 flex max-w-[calc(100%-20px)] flex-wrap items-center gap-1" data-image-tool-row onMouseDown={stop} onPointerDown={stop}>
                 {original ? (
                     <button type="button" className={toolBtn(mode === "compare")} style={toolStyle(mode === "compare")} aria-pressed={mode === "compare"} title={t("canvas.compare.toggle", { defaultValue: "对比原图（滑杆）" })} onClick={(event) => (event.stopPropagation(), setMode(mode === "compare" ? null : "compare"))}>
                         <Columns2 className="size-3" />
