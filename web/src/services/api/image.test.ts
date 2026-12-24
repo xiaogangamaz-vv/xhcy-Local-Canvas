@@ -676,3 +676,103 @@ describe("extreme ratios + layer decomposition（泳道 E，假端点）", () =>
         expect(calls).toHaveLength(0);
     });
 });
+
+describe("agent proxy fallback splits n by platform model cap (P0)", () => {
+    const modelConfig = (model: string, baseUrl: string, patch: Partial<AiConfig> = {}): AiConfig =>
+        platformConfig({
+            model,
+            imageModel: model,
+            channels: [{ id: "c", name: "渠道", baseUrl, apiKey: "sk-test", apiFormat: "openai", models: [{ name: model, capability: "image" }] }],
+            ...patch,
+        });
+    const platformModel = (model: string, patch: Partial<AiConfig> = {}) => modelConfig(model, "https://ai.xhcyai.org/v1", patch);
+
+    // 假端点：直连一律网络层失败，代理按请求 n 返回 n 张，断言拆分请求数与每块形状。
+    function mockProxyByN() {
+        calls = [];
+        postSpy = spyOn(axios, "post").mockImplementation(async (url: string, body: unknown, config?: { headers?: Record<string, string> }) => {
+            calls.push({ url, body, headers: config?.headers || {} });
+            throw new AxiosError("Network Error", "ERR_NETWORK");
+        });
+        const proxyBodies: Record<string, unknown>[] = [];
+        fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+            const body = JSON.parse(String(init?.body ?? "")) as Record<string, unknown>;
+            proxyBodies.push(body);
+            const count = Number(body.n) || 1;
+            return new Response(JSON.stringify({ ok: true, images: Array.from({ length: count }, () => REF_DATA_URL) }), { status: 200, headers: { "content-type": "application/json" } });
+        });
+        useAgentStore.setState({ url: "http://127.0.0.1:17371", token: "test-token" });
+        return proxyBodies;
+    }
+
+    test("platform generation count=3 on an n-cap-1 model sends three n=1 proxy requests and merges", async () => {
+        const proxyBodies = mockProxyByN();
+        const images = await requestGeneration(platformModel("gpt-image-2.5", { count: "3" }), "海报", { clientOperationId: "op-1" });
+        expect(images).toHaveLength(3);
+        expect(proxyBodies.map((body) => body.n)).toEqual([1, 1, 1]);
+        expect(proxyBodies.map((body) => body.clientOperationId)).toEqual(["op-1:0", "op-1:1", "op-1:2"]);
+    });
+
+    test("platform edit count=3 no longer silently returns one image", async () => {
+        const proxyBodies = mockProxyByN();
+        const images = await requestEdit(platformModel("nano-banana-2", { count: "3" }), "改图", [reference]);
+        expect(images).toHaveLength(3);
+        expect(proxyBodies.map((body) => body.n)).toEqual([1, 1, 1]);
+        for (const body of proxyBodies) expect(body.images).toEqual([REF_DATA_URL]);
+    });
+
+    test("cap-10 and cap-4 models split only the overflow segment", async () => {
+        let proxyBodies = mockProxyByN();
+        const grok = await requestGeneration(platformModel("grok-imagine-image-2.0", { count: "15", size: "1024x1024" }), "海报");
+        expect(grok).toHaveLength(15);
+        expect(proxyBodies.map((body) => body.n)).toEqual([10, 5]);
+        fetchSpy?.mockRestore();
+        postSpy?.mockRestore();
+        proxyBodies = mockProxyByN();
+        const ali = await requestGeneration(platformModel("ali-stable-diffusion-xl", { count: "6", size: "1024x1024" }), "海报");
+        expect(ali).toHaveLength(6);
+        expect(proxyBodies.map((body) => body.n)).toEqual([4, 2]);
+    });
+
+    test("non-platform edit keeps a single proxy request with the full n", async () => {
+        const proxyBodies = mockProxyByN();
+        const images = await requestEdit(modelConfig("nano-banana-2", "https://api.example.com/v1", { count: "3" }), "改图", [reference]);
+        expect(images).toHaveLength(3);
+        expect(proxyBodies).toHaveLength(1);
+        expect(proxyBodies[0].n).toBe(3);
+    });
+
+    test("direct platform generation chunks by cap without the proxy", async () => {
+        mockAxiosPost();
+        const images = await requestGeneration(platformModel("seedream-v5-pro", { count: "12", size: "2880x2880" }), "海报", { clientOperationId: "op-2" });
+        // 假端点每请求回 1 张：断言请求形状为 [10, 2] 两块、4K 预设框放行。
+        expect(calls.map((call) => (call.body as Record<string, unknown>).n)).toEqual([10, 2]);
+        expect(calls.map((call) => (call.body as Record<string, unknown>).size)).toEqual(["2880x2880", "2880x2880"]);
+        expect(calls.map((call) => call.headers["Idempotency-Key"])).toEqual(["op-2:0", "op-2:1"]);
+        expect(images).toHaveLength(2);
+    });
+});
+
+describe("fixed-frame platform models pass legal small frames through the generic size gate", () => {
+    test("step-1x-medium 256x256 and ali 512x1024 are sent as-is; illegal frames are blocked with the reason", async () => {
+        mockAxiosPost();
+        const config = (model: string, size: string): AiConfig =>
+            platformConfig({ model, imageModel: model, size, channels: [{ id: "platform", name: "平台", baseUrl: "https://ai.xhcyai.org/v1", apiKey: "sk-test", apiFormat: "openai", models: [{ name: model, capability: "image" }] }] });
+        await requestGeneration(config("step-1x-medium", "256x256"), "一只猫");
+        expect((calls[0].body as Record<string, unknown>).size).toBe("256x256");
+        await requestGeneration(config("ali-stable-diffusion-xl", "512x1024"), "一只猫");
+        expect((calls[1].body as Record<string, unknown>).size).toBe("512x1024");
+        const blocked = requestGeneration(config("wanx-v1", "2048x2048"), "一只猫").then(
+            () => null,
+            (error: Error) => error,
+        );
+        expect((await blocked)?.message).toContain("只支持固定尺寸");
+        expect(calls).toHaveLength(2);
+        const tooLong = requestGeneration(config("wanx-v1", "1024x1024"), "a".repeat(4001)).then(
+            () => null,
+            (error: Error) => error,
+        );
+        expect((await tooLong)?.message).toContain("提示词过长");
+        expect(calls).toHaveLength(2);
+    });
+});

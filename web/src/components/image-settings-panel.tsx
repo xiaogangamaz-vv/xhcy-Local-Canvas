@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { computeMediaSize, extremeMediaRatioOptions, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, readMediaDimensions } from "@/lib/media-size";
-import { GROK_IMAGINE_EXACT_SIZES, GROK_IMAGINE_IMAGE_MODEL_ID, imageRatioSupport, isLayerDecompositionModel, isPlatformImageChannel, isSeedreamV5SizeTierModel, LAYER_DECOMPOSITION_SIZE_TIERS, platformDeclaredQualityValues, platformDeclaresBackground, platformImageModelNote, platformImageSizeIssue } from "@/services/api/image-platform-compat";
+import { GROK_IMAGINE_EXACT_SIZES, GROK_IMAGINE_IMAGE_MODEL_ID, imageRatioSupport, isLayerDecompositionModel, isPlatformImageChannel, isSeedreamV5SizeTierModel, LAYER_DECOMPOSITION_SIZE_TIERS, platformDeclaredQualityValues, platformDeclaresBackground, platformFixedImageSizes, platformImageModelNote, platformImageSizeIssue } from "@/services/api/image-platform-compat";
 import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import { GENERATION_COUNT_MAX } from "@/lib/canvas/generation-count";
 
@@ -53,10 +53,13 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const platformQualityValues = isPlatform ? platformDeclaredQualityValues(requestConfig.model) : undefined;
     // 平台模型明示（文案口径、入口未接/付费未验）：只出说明文字，不摆假控件。
     const modelNote = isPlatform ? platformImageModelNote(requestConfig.model) : undefined;
-    // grok 平台渠道只支持五组精确分辨率（文案口径）：尺寸区换成五档直选，通用
-    // W/H/档位/比例控件隐藏，避免选出必被发送前拦截的尺寸。
+    // grok 平台渠道只支持五组精确分辨率（文案口径）、固定框四模型只支持登记的固定尺寸：
+    // 尺寸区换成合法框直选，通用 W/H/档位/比例控件隐藏，避免选出必被发送前拦截的尺寸。
     const isGrokExactSize = isPlatform && requestConfig.model === GROK_IMAGINE_IMAGE_MODEL_ID;
-    // seedream-v5-flash/pro 档位文案 1K/1.5K/2K：隐藏 4K 档（1.5K 入口未接见明示）。
+    const fixedSizes = isPlatform ? platformFixedImageSizes(requestConfig.model) : undefined;
+    const exactSizes: readonly string[] | undefined = isGrokExactSize ? GROK_IMAGINE_EXACT_SIZES : fixedSizes;
+    // seedream-v5-flash 档位文案 1K/1.5K/2K：隐藏 4K 档（1.5K 入口未接见明示）；
+    // seedream-v5-pro 平台登记长边 ≤4096，4K 档放行、不隐藏。
     const visibleScaleOptions = isPlatform && isSeedreamV5SizeTierModel(requestConfig.model) ? mediaScaleOptions.filter((value) => value !== "4k") : mediaScaleOptions;
     const visibleQualityOptions = platformQualityValues ? qualityOptions.filter((item) => item.value === "auto" || platformQualityValues.includes(item.value)) : qualityOptions;
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
@@ -72,7 +75,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const selectRatio = (ratio: string) => applySize(selectedScale, ratio);
     // 平台像素门禁（seedream-v5.5 总像素下限 / seedream-v5-flash 长边上限等）：
     // 必报组合在面板直接禁用并带原因，不让选到平台才 400；与发送前预检同一口径。
-    const sizeIssueFor = (candidate: string) => (isPlatform && !isGrokExactSize ? platformImageSizeIssue(requestConfig.model, candidate) : undefined);
+    const sizeIssueFor = (candidate: string) => (isPlatform ? platformImageSizeIssue(requestConfig.model, candidate) : undefined);
     const currentSizeIssue = sizeIssueFor(activeSize);
     const ratioSizeIssue = (ratio: string) => (ratio === "auto" ? undefined : sizeIssueFor(computeMediaSize(selectedScale, ratio)));
     const scaleSizeIssue = (scale: string) => (scale === "auto" ? undefined : sizeIssueFor(computeMediaSize(scale, selectedRatio === "auto" ? "1:1" : selectedRatio)));
@@ -94,8 +97,8 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <SettingTitle color={theme.node.muted}>{modelPicker ? t("settingsPanels.image.modelAndResolution", { defaultValue: "模型与分辨率" }) : t("settingsPanels.image.resolution")}</SettingTitle>
                         <div className="grid grid-cols-2 gap-3">
                             {modelPicker}
-                            {isGrokExactSize ? (
-                                <RefSelect theme={theme} value={activeSize} onChange={(value) => onConfigChange("size", value)} options={[...GROK_IMAGINE_EXACT_SIZES.map((value) => ({ value, label: value })), { value: "auto", label: t("settingsPanels.common.auto") }]} />
+                            {exactSizes ? (
+                                <RefSelect theme={theme} value={activeSize} onChange={(value) => onConfigChange("size", value)} options={[...exactSizes.map((value) => ({ value, label: value })), { value: "auto", label: t("settingsPanels.common.auto") }]} />
                             ) : (
                                 <RefSelect theme={theme} value={selectedScale} onChange={selectScale} options={visibleScaleOptions.map((value) => { const issue = scaleSizeIssue(value); return { value, label: value === "auto" ? t("settingsPanels.common.auto") : value.toUpperCase(), disabled: Boolean(issue), title: issue }; })} />
                             )}
@@ -107,7 +110,8 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             <RefSelect theme={theme} value={quality} onChange={(value) => onConfigChange("quality", value)} options={visibleQualityOptions.map((item) => ({ value: item.value, label: t(`settingsPanels.common.${item.labelKey}`) }))} />
                         </div>
                     </div>
-                    {!isGrokExactSize ? (
+                    {exactSizes && currentSizeIssue ? <div className="text-xs leading-relaxed" style={{ color: theme.node.muted }}>{currentSizeIssue}</div> : null}
+                    {!exactSizes ? (
                         <div className="space-y-2.5">
                             <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.aspectRatio")}</SettingTitle>
                             <div className="flex rounded-2xl p-1.5" style={{ background: theme.node.fill }}>
@@ -138,7 +142,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                         <div className="w-[calc(50%-6px)]"><RefSelect theme={theme} value={config.layerSizeTier || "auto"} onChange={(value) => onConfigChange("layerSizeTier", value)} options={LAYER_DECOMPOSITION_SIZE_TIERS.map((value) => ({ value, label: value === "auto" ? t("settingsPanels.common.auto") : value }))} /></div>
                                     </div>
                                 ) : null}
-                                {!isGrokExactSize ? (
+                                {!exactSizes ? (
                                     <div className="space-y-2.5">
                                         <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.extremeAspectRatio", { defaultValue: "极端比例" })}</SettingTitle>
                                         <div className="flex w-[calc(50%-6px)] rounded-2xl p-1.5" style={{ background: theme.node.fill }}>
@@ -153,9 +157,10 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                                 );
                                             })}
                                         </div>
-                                        <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>{imageRatioSupport({ model: requestConfig.model, baseUrl: requestConfig.baseUrl, apiFormat: requestConfig.apiFormat, ratio: "1:4" }).supported ? t("settingsPanels.image.extremeAspectHint", { defaultValue: "当前模型放行极端比例，尺寸按比例下发（分辨率档不适用）。" }) : t("settingsPanels.image.extremeAspectBlockedHint", { defaultValue: "当前模型不支持极端比例，已禁用；平台仅 nano-banana-2 / gemini-nano-banana-2.1 放行，Gemini 直连渠道亦可。" })}</div>
+                                        <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>{imageRatioSupport({ model: requestConfig.model, baseUrl: requestConfig.baseUrl, apiFormat: requestConfig.apiFormat, ratio: "1:4" }).supported ? t("settingsPanels.image.extremeAspectHint", { defaultValue: "当前模型放行极端比例，尺寸按比例下发（分辨率档不适用）。" }) : t("settingsPanels.image.extremeAspectBlockedHint", { defaultValue: "当前模型不支持极端比例，已禁用；平台仅 nano-banana-2 / gemini-nano-banana-2.1 / gemini-nano-banana-3（自定义比例）放行，Gemini 直连渠道亦可。" })}</div>
                                     </div>
                                 ) : null}
+                                {!exactSizes ? (
                                 <div className="space-y-2.5">
                                     <div className="flex items-center justify-between gap-3">
                                         <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.size")}</SettingTitle>
@@ -167,6 +172,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                         <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
                                     </div>
                                 </div>
+                                ) : null}
                                 <div className="grid grid-cols-2 gap-3">
                                     <div className="space-y-2.5">
                                         <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.count")}</SettingTitle>
@@ -230,11 +236,11 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         ))}
                     </div>
                 </div>
-                {isGrokExactSize ? (
+                {exactSizes ? (
                     <div className="space-y-2.5">
-                        <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.exactSize", { defaultValue: "精确分辨率（文案口径）" })}</SettingTitle>
+                        <SettingTitle color={theme.node.muted}>{isGrokExactSize ? t("settingsPanels.image.exactSize", { defaultValue: "精确分辨率（文案口径）" }) : t("settingsPanels.image.fixedSize", { defaultValue: "固定尺寸（平台登记）" })}</SettingTitle>
                         <div className="grid grid-cols-3 gap-2.5">
-                            {GROK_IMAGINE_EXACT_SIZES.map((value) => (
+                            {exactSizes.map((value) => (
                                 <OptionPill key={value} selected={activeSize === value} theme={theme} onClick={() => onConfigChange("size", value)}>
                                     {value}
                                 </OptionPill>
@@ -243,6 +249,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 {t("settingsPanels.common.auto")}
                             </OptionPill>
                         </div>
+                        {currentSizeIssue ? <div className="text-xs leading-relaxed" style={{ color: theme.node.muted }}>{currentSizeIssue}</div> : null}
                     </div>
                 ) : (
                     <>
@@ -326,7 +333,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
                         {imageRatioSupport({ model: requestConfig.model, baseUrl: requestConfig.baseUrl, apiFormat: requestConfig.apiFormat, ratio: "1:4" }).supported
                             ? t("settingsPanels.image.extremeAspectHint", { defaultValue: "当前模型放行极端比例，尺寸按比例下发（分辨率档不适用）。" })
-                            : t("settingsPanels.image.extremeAspectBlockedHint", { defaultValue: "当前模型不支持极端比例，已禁用；平台仅 nano-banana-2 / gemini-nano-banana-2.1 放行，Gemini 直连渠道亦可。" })}
+                            : t("settingsPanels.image.extremeAspectBlockedHint", { defaultValue: "当前模型不支持极端比例，已禁用；平台仅 nano-banana-2 / gemini-nano-banana-2.1 / gemini-nano-banana-3（自定义比例）放行，Gemini 直连渠道亦可。" })}
                     </div>
                 </div>
                     </>
@@ -338,7 +345,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
                             {t("settingsPanels.image.transparentHint")}
                             {isPlatformImageChannel(requestConfig.baseUrl) && !platformDeclaresBackground(requestConfig.model)
-                                ? t("settingsPanels.image.transparentUndeclaredHint", { defaultValue: "当前平台模型未声明透明底参数，开启也不会下发，结果不是透明图；请换已声明模型（如 seedream-v5.5 / gpt-image 家族）。真透明以结果 alpha 检查为准，付费实测前不宣称通过。" })
+                                ? t("settingsPanels.image.transparentUndeclaredHint", { defaultValue: "当前平台模型未声明透明底参数，开启也不会下发，结果不是透明图；请换已声明模型（如 seedream-v5.5 / gemini-nano-banana-3 / gpt-image 已声明型号）。真透明以结果 alpha 检查为准，付费实测前不宣称通过。" })
                                 : null}
                         </div>
                     </div>

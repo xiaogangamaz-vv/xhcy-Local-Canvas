@@ -6,7 +6,7 @@ import { useAgentStore } from "@/stores/use-agent-store";
 import { AgentApiError, fetchAgentJson } from "./canvas-agent";
 import { readApiErrorMessage, readAxiosError as readSharedAxiosError, readStatusError, scrubPresentedErrorText } from "./request";
 import { tryAgentChatCompletions } from "./agent-media-proxy";
-import { buildLayerDecompositionBody, buildPlatformGenerationBody, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, isPlatformImageChannel, parseLayerDecompositionPayload, platformAspectParams, platformExtraParamFields, platformRequestRuns, type LayerDecompositionLayer, type LayerDecompositionSizeTier } from "./image-platform-compat";
+import { buildLayerDecompositionBody, buildPlatformGenerationBody, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, isPlatformImageChannel, parseLayerDecompositionPayload, platformAspectParams, platformExtraParamFields, platformFixedImageSizes, platformImageNChunks, type LayerDecompositionLayer, type LayerDecompositionSizeTier } from "./image-platform-compat";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
@@ -284,6 +284,10 @@ function resolveRequestSize(size: string) {
  */
 function resolveChannelRequestSize(size: string, requestConfig: { model: string; baseUrl: string; apiFormat: string }): string | undefined {
     const value = size.trim();
+    // 平台固定框四模型的合法框（如 step-1x-medium 256x256、ali 512x1024）低于画布通用
+    // 像素闸门下限，登记合法即原样放行，不套通用校验误拦；非法框仍走通用路径并由
+    // buildPlatformGenerationBody 的固定框预检中文拦截。
+    if (isPlatformImageChannel(requestConfig.baseUrl) && platformFixedImageSizes(requestConfig.model)?.includes(value)) return value;
     const dimensions = parseImageDimensions(value);
     const ratioText = dimensions ? `${dimensions.width}:${dimensions.height}` : value;
     if (isExtremeImageRatio(ratioText)) {
@@ -501,6 +505,35 @@ async function tryAgentImageProxy(path: "/agent/images/generate" | "/agent/image
     } finally {
         cleanup();
     }
+}
+
+/**
+ * 代理回退的 n 拆分：平台渠道按模型 n 上限拆成多次顺序代理请求合并结果（真实流量全走
+ * 代理，整单转发 n 对上限 1 的主力模型必吃平台 400 n_not_within_range）；编辑路径同口径，
+ * count>1 不再静默只出 1 张。非平台渠道无登记表、整单 n 透传（与直连同口径）。
+ * Agent 未连接（首块即 null）返回 null 交调用方抛直连原错；中途断开抛错显形，
+ * 已生成的块不静默冒充整单成功。Idempotency-Key 多块时带序号后缀防误判重复提交。
+ */
+async function tryAgentImageProxyChunks(path: "/agent/images/generate" | "/agent/images/edit", body: Record<string, unknown>, input: { platform: boolean; model: string; n: number }, options?: RequestOptions) {
+    const chunks = input.platform ? platformImageNChunks(input.model, input.n) : [input.n];
+    const images: Array<{ id: string; dataUrl: string }> = [];
+    for (let run = 0; run < chunks.length; run++) {
+        const proxied = await tryAgentImageProxy(
+            path,
+            {
+                ...body,
+                n: chunks[run],
+                ...(options?.clientOperationId ? { clientOperationId: chunks.length > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}),
+            },
+            options,
+        );
+        if (!proxied) {
+            if (run === 0) return null;
+            throw new Error(apiText("requestFailed"));
+        }
+        images.push(...proxied);
+    }
+    return images;
 }
 
 /** 错误呈现走 services/api/request 的共享实现（三条生成路径一份口径），图像路径只多带一条生图超时文案。 */
@@ -933,16 +966,16 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     const platform = isPlatformImageChannel(requestConfig.baseUrl);
     try {
         if (platform) {
-            // 平台渠道：参数整形（只发已登记参数）+ n 拆成多次 n=1 顺序请求，平台按次计费、拆分不改变总价；
-            // 拆分时 Idempotency-Key 带序号后缀，避免平台把后续张数误判为同一提交的重复请求。
+            // 平台渠道：参数整形（只发已登记参数）+ 按模型 n 上限拆成多次顺序请求合并结果，
+            // 拆分不改变总张数；拆分时 Idempotency-Key 带序号后缀，避免平台把后续块误判为重复提交。
             const images: Array<{ id: string; dataUrl: string }> = [];
-            const runs = platformRequestRuns(n);
-            for (let run = 0; run < runs; run++) {
+            const chunks = platformImageNChunks(requestConfig.model, n);
+            for (let run = 0; run < chunks.length; run++) {
                 const response = await axios.post<ImageApiResponse>(
                     aiApiUrl(requestConfig, "/images/generations"),
-                    buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, prompt), size: requestSize, configSize: config.size, quality, background, outputFormat: IMAGE_OUTPUT_FORMAT }),
+                    buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, prompt), size: requestSize, configSize: config.size, quality, background, outputFormat: IMAGE_OUTPUT_FORMAT, n: chunks[run] }),
                     {
-                        headers: { ...aiHeaders(requestConfig, "application/json"), ...(options?.clientOperationId ? { "Idempotency-Key": runs > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) },
+                        headers: { ...aiHeaders(requestConfig, "application/json"), ...(options?.clientOperationId ? { "Idempotency-Key": chunks.length > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) },
                         signal: options?.signal,
                         timeout: IMAGE_REQUEST_TIMEOUT_MS,
                     },
@@ -978,7 +1011,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         // 直连死在网络层（跨域预检被拒、断网等）且本地 Agent 已连接时，回退 Agent 代理整单重发一次，
         // 代理带同一个 clientOperationId；超时不回退——请求可能已送达并计费。
         if (isNetworkLayerFailure(error)) {
-            const proxied = await tryAgentImageProxy(
+            const proxied = await tryAgentImageProxyChunks(
                 "/agent/images/generate",
                 {
                     baseUrl: requestConfig.baseUrl,
@@ -988,10 +1021,9 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                     ...proxySizeFields(platform, requestConfig.model, config.size, requestSize),
                     ...proxySeedNegativeFields(platform, seed, negativePrompt),
                     ...proxyExtraParamFields(platform, requestConfig.model, quality, background),
-                    n,
                     responseFormat: "url",
-                    ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
                 },
+                { platform, model: requestConfig.model, n },
                 options,
             );
             if (proxied) return proxied;
@@ -1045,12 +1077,12 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         if (platform) {
             // 平台渠道：/images/edits 除 gpt-image-2.6 两模型外无条件 501，带参考图改走 generations + image 字段（JSON），
             // 与生图同口径整形 + n 拆分（见 requestGeneration 的说明）。参考图照原样放进 image 数组，不在此丢弃或转换。
-            const body = buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), size: requestSize, configSize: config.size, images: referenceDataUrls, quality, background, outputFormat: IMAGE_OUTPUT_FORMAT });
             const images: Array<{ id: string; dataUrl: string }> = [];
-            const runs = platformRequestRuns(n);
-            for (let run = 0; run < runs; run++) {
+            const chunks = platformImageNChunks(requestConfig.model, n);
+            for (let run = 0; run < chunks.length; run++) {
+                const body = buildPlatformGenerationBody({ model: requestConfig.model, prompt: withSystemPrompt(requestConfig, requestPrompt), size: requestSize, configSize: config.size, images: referenceDataUrls, quality, background, outputFormat: IMAGE_OUTPUT_FORMAT, n: chunks[run] });
                 const response = await axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/generations"), body, {
-                    headers: { ...aiHeaders(requestConfig, "application/json"), ...(options?.clientOperationId ? { "Idempotency-Key": runs > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) },
+                    headers: { ...aiHeaders(requestConfig, "application/json"), ...(options?.clientOperationId ? { "Idempotency-Key": chunks.length > 1 ? `${options.clientOperationId}:${run}` : options.clientOperationId } : {}) },
                     signal: options?.signal,
                     timeout: IMAGE_REQUEST_TIMEOUT_MS,
                 });
@@ -1092,7 +1124,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     } catch (error) {
         // 与生图同一回退口径：网络层失败 + Agent 已连接 → 代理整单重发一次（同 clientOperationId），超时不回退。
         if (isNetworkLayerFailure(error)) {
-            const proxied = await tryAgentImageProxy(
+            const proxied = await tryAgentImageProxyChunks(
                 "/agent/images/edit",
                 {
                     baseUrl: requestConfig.baseUrl,
@@ -1103,8 +1135,8 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                     ...proxySeedNegativeFields(platform, seed, negativePrompt),
                     ...proxyExtraParamFields(platform, requestConfig.model, quality, background),
                     images: referenceDataUrls,
-                    ...(options?.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
                 },
+                { platform, model: requestConfig.model, n },
                 options,
             );
             if (proxied) return proxied;

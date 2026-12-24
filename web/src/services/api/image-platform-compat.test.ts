@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { AxiosError, CanceledError } from "axios";
 
-import { assertPlatformImageSize, buildLayerDecompositionBody, buildPlatformGenerationBody, GROK_IMAGINE_EXACT_SIZES, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, normalizeLayerSizeTier, isPlatformImageChannel, LAYER_DECOMPOSITION_MAX_LAYERS, LAYER_DECOMPOSITION_SIZE_TIERS, parseLayerDecompositionPayload, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformImageModelNote, platformImageSizeIssue, platformRequestRuns, SEEDREAM_V5_FLASH_MAX_LONG_SIDE, SEEDREAM_V5_FLASH_MAX_PIXELS, SEEDREAM_V5_SIZE_TIERS, SEEDREAM_V55_MAX_PIXELS, SEEDREAM_V55_MIN_PIXELS, supportsExtremeImageRatio } from "./image-platform-compat";
+import { assertPlatformImageSize, buildLayerDecompositionBody, buildPlatformGenerationBody, GROK_IMAGINE_EXACT_SIZES, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, normalizeLayerSizeTier, isPlatformImageChannel, LAYER_DECOMPOSITION_MAX_LAYERS, LAYER_DECOMPOSITION_SIZE_TIERS, parseLayerDecompositionPayload, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformImageModelNote, platformImageNChunks, platformImageNMax, platformFixedImageSizes, assertPlatformImagePrompt, platformImageSizeIssue, platformRequestRuns, SEEDREAM_V5_FLASH_MAX_LONG_SIDE, SEEDREAM_V5_FLASH_MAX_PIXELS, SEEDREAM_V5_SIZE_TIERS, SEEDREAM_V55_MAX_PIXELS, SEEDREAM_V55_MIN_PIXELS, supportsExtremeImageRatio } from "./image-platform-compat";
 
 describe("isPlatformImageChannel", () => {
     test("matches the exact host with or without path and scheme variants", () => {
@@ -139,7 +139,7 @@ describe("platform declared extra params (ImageExtraParams, D3)", () => {
     });
 
     test("undeclared platform models keep the full strip even when values are set", () => {
-        for (const model of ["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-nano-banana-3", "gemini-2.5-flash-image", "nano-banana-fast", "seedream-v5-flash", "seedream-v5-pro"]) {
+        for (const model of ["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-2.5-flash-image", "nano-banana-fast", "seedream-v5-flash", "seedream-v5-pro", "gpt-image-2-vip"]) {
             expect(platformExtraParamFields(model, { quality: "high", background: "transparent", outputFormat: "png" })).toEqual({});
             const body = buildPlatformGenerationBody({ model, prompt: "p", size: "1024x1024", quality: "high", background: "transparent", outputFormat: "png" });
             expect(body).not.toHaveProperty("quality");
@@ -158,7 +158,8 @@ describe("platform declared extra params (ImageExtraParams, D3)", () => {
         expect(platformDeclaredQualityValues("gpt-image-2.5")).toEqual(["low", "medium", "high"]);
         expect(platformDeclaredQualityValues("gpt-image-2.6-sunburst")).toEqual(["low", "medium", "high", "xhigh", "max"]);
         expect(platformDeclaredQualityValues("gpt-image-2.5-flare")).toEqual(["low", "medium", "high"]);
-        expect(platformDeclaredQualityValues("gpt-image-2-vip")).toEqual(["low", "medium", "high"]);
+        expect(platformDeclaredQualityValues("gpt-image-2-vip")).toEqual([]);
+        expect(platformDeclaredQualityValues("gemini-nano-banana-3")).toEqual([]);
         expect(platformDeclaredQualityValues("grok-imagine-image-2.0")).toEqual(["low", "medium", "high"]);
         expect(platformDeclaredQualityValues("seedream-v5-flash")).toEqual([]);
         expect(platformDeclaredQualityValues("seedream-v5-pro")).toEqual([]);
@@ -176,12 +177,12 @@ describe("platform extra param declarations reconciliation fixture （双份必�
         "gpt-image-2": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.5": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.5-flare": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
-        "gpt-image-2-vip": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "grok-imagine-image-2.0": { quality: ["auto", "low", "medium", "high"] },
         "gpt-image-2.5-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.6-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.6-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "seedream-v5.5": { background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg"] },
+        "gemini-nano-banana-3": { background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg"] },
     };
     const QUALITY_UNION = ["auto", "low", "medium", "high", "xhigh", "max"];
     const BACKGROUND_UNION = ["auto", "opaque", "transparent"];
@@ -212,7 +213,7 @@ describe("platform extra param declarations reconciliation fixture （双份必�
     });
 
     test("models outside the fixture keep the full strip", () => {
-        for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gemini-nano-banana-3", "seedream-v5-flash", "seedream-v5-pro", "unknown-model"]) {
+        for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gpt-image-2-vip", "seedream-v5-flash", "seedream-v5-pro", "unknown-model"]) {
             expect(PLATFORM_EXTRA_PARAM_FIXTURE[model]).toBeUndefined();
             expect(platformExtraParamFields(model, { quality: "high", background: "transparent", outputFormat: "png" })).toEqual({});
         }
@@ -258,13 +259,13 @@ describe("isNetworkLayerFailure", () => {
 
 describe("extreme ratio matrix（泳道 E）", () => {
     const platform = "https://ai.xhcyai.org/v1";
-    test("平台仅 nano-banana-2 / gemini-nano-banana-2.1 放行四档极端比例", () => {
+    test("平台 nano-banana-2 / gemini-nano-banana-2.1 / NB3（自定义比例）放行四档极端比例", () => {
         for (const ratio of ["1:4", "4:1", "1:8", "8:1"]) {
             expect(isExtremeImageRatio(ratio)).toBe(true);
             expect(imageRatioSupport({ model: "nano-banana-2", baseUrl: platform, ratio }).supported).toBe(true);
             expect(imageRatioSupport({ model: "gemini-nano-banana-2.1", baseUrl: platform, ratio }).supported).toBe(true);
             expect(imageRatioSupport({ model: "nano-banana-pro", baseUrl: platform, ratio }).supported).toBe(false);
-            expect(imageRatioSupport({ model: "gemini-nano-banana-3", baseUrl: platform, ratio }).supported).toBe(false);
+            expect(imageRatioSupport({ model: "gemini-nano-banana-3", baseUrl: platform, ratio }).supported).toBe(true);
             expect(imageRatioSupport({ model: "gpt-image-2.5", baseUrl: platform, ratio }).supported).toBe(false);
             expect(imageRatioSupport({ model: "seedream-v5.5", baseUrl: platform, ratio }).supported).toBe(false);
         }
@@ -324,18 +325,24 @@ describe("layer decomposition contract（泳道 E）", () => {
 });
 
 describe("P1 泳道 B 图像侧声明（2026-12-21 文案口径，未核实）", () => {
-    test("gemini-nano-banana-3 入 aspect 家族：比例+档位整形、不发像素 size，极端比例不放行", () => {
+    test("gemini-nano-banana-3：后端声明跟上（background/output_format 真下发、自定义比例放行）", () => {
         expect(platformAspectParams("gemini-nano-banana-3", "1360x2048")).toEqual({ aspectRatio: "2:3", imageSize: "2K" });
         expect(platformAspectParams("gemini-nano-banana-3", "auto")).toEqual({});
-        expect(() => platformAspectParams("gemini-nano-banana-3", "1:4")).toThrow(/不支持 1:4 比例/);
+        // 自定义比例（含极端四档）后端声明放行，不套家族枚举。
+        expect(platformAspectParams("gemini-nano-banana-3", "1:4")).toEqual({ aspectRatio: "1:4" });
+        expect(platformAspectParams("gemini-nano-banana-3", "7:5")).toEqual({ aspectRatio: "7:5" });
         const body = buildPlatformGenerationBody({ model: "gemini-nano-banana-3", prompt: "p", size: "1360x2048", configSize: "1360x2048", quality: "high", background: "transparent", outputFormat: "png" });
-        expect(body).toEqual({ model: "gemini-nano-banana-3", prompt: "p", n: 1, aspect_ratio: "2:3", image_size: "2K", response_format: "url" });
+        expect(body).toEqual({ model: "gemini-nano-banana-3", prompt: "p", n: 1, aspect_ratio: "2:3", image_size: "2K", response_format: "url", background: "transparent", output_format: "png" });
         expect(body).not.toHaveProperty("size");
-        // 8K/自定义像素/思考/遮罩/RGBA/分层无契约字段：明示文案在、请求体无对应字段。
+        expect(body).not.toHaveProperty("quality");
+        // output_format 值域 png/jpeg，webp 越界报错；8K/mask/思考/分层入口未接明示、透明真调用未验保留。
+        expect(() => platformExtraParamFields("gemini-nano-banana-3", { outputFormat: "webp" })).toThrow(/不支持 output_format=webp/);
         const note = platformImageModelNote("gemini-nano-banana-3");
         expect(note?.key).toBe("settingsPanels.image.modelNotes.geminiNanoBanana3");
+        expect(note?.defaultText).toContain("真下发");
         expect(note?.defaultText).toContain("入口未接");
-        expect(note?.defaultText).toContain("文案口径");
+        expect(note?.defaultText).toContain("真调用未验");
+        expect(note?.defaultText).not.toContain("未声明");
     });
 
     test("grok-imagine-image-2.0：quality 四档放行、background/output_format 剥离、精确分辨率五组约束", () => {
@@ -352,13 +359,20 @@ describe("P1 泳道 B 图像侧声明（2026-12-21 文案口径，未核实）",
         expect(platformImageModelNote("grok-imagine-image-2.0")?.defaultText).toContain("参考图上限文案未给");
     });
 
-    test("seedream-v5-flash/pro：档位 1K/1.5K/2K 声明、4K 预设框发送前拦截、quality 不声明不下发", () => {
+    test("seedream-v5-flash 档位拦截 4K；seedream-v5-pro 登记长边 ≤4096、4K 预设框放行", () => {
         expect([...SEEDREAM_V5_SIZE_TIERS]).toEqual(["1K", "1.5K", "2K"]);
         for (const model of ["seedream-v5-flash", "seedream-v5-pro"]) {
             expect(buildPlatformGenerationBody({ model, prompt: "p", size: "2048x2048", quality: "high", background: "transparent", outputFormat: "png" })).toEqual({ model, prompt: "p", n: 1, size: "2048x2048", response_format: "url" });
-            expect(() => buildPlatformGenerationBody({ model, prompt: "p", size: "2880x2880" })).toThrow(/分辨率档位为 1K \/ 1\.5K \/ 2K/);
             expect(platformImageModelNote(model)?.defaultText).toContain("最多 10 张");
         }
+        expect(() => buildPlatformGenerationBody({ model: "seedream-v5-flash", prompt: "p", size: "2880x2880" })).toThrow(/分辨率档位为 1K \/ 1\.5K \/ 2K/);
+        // pro：4K 预设框全放行（长边 ≤3840 在登记 4096 内），手动框超登记上限才拦。
+        for (const size of ["2880x2880", "3840x2160", "2160x3840", "4096x4096"]) {
+            expect(platformImageSizeIssue("seedream-v5-pro", size)).toBeUndefined();
+        }
+        expect(buildPlatformGenerationBody({ model: "seedream-v5-pro", prompt: "p", size: "2880x2880" })).toMatchObject({ size: "2880x2880" });
+        expect(() => assertPlatformImageSize("seedream-v5-pro", "4097x1024")).toThrow(/长边 ≤4096/);
+        expect(platformImageModelNote("seedream-v5-pro")?.defaultText).toContain("4K 档已放行");
         // 手动像素框在长边/总像素上限内不拦截。
         expect(() => assertPlatformImageSize("seedream-v5-flash", "1600x1600")).not.toThrow();
     });
@@ -398,15 +412,68 @@ describe("P1 泳道 B 图像侧声明（2026-12-21 文案口径，未核实）",
             expect(() => assertPlatformImageSize("seedream-v5-flash", size)).not.toThrow();
             expect(platformImageSizeIssue("seedream-v5-flash", size)).toBeUndefined();
         }
-        // pro 不套 flash 长边上限（只拦 4K 预设）；auto 不拦截。
+        // pro 不套 flash 长边上限；auto 不拦截。
         expect(() => assertPlatformImageSize("seedream-v5-pro", "2688x1152")).not.toThrow();
         expect(platformImageSizeIssue("seedream-v5-flash", "auto")).toBeUndefined();
     });
 
-    test("gpt-image-2-vip：与 gpt-image 家族同 extra 声明，任意 size 比例明示", () => {
-        expect(platformExtraParamFields("gpt-image-2-vip", { quality: "high", background: "transparent", outputFormat: "webp" })).toEqual({ quality: "high", background: "transparent", output_format: "webp" });
-        expect(() => platformExtraParamFields("gpt-image-2-vip", { quality: "xhigh" })).toThrow(/不支持 quality=xhigh/);
-        expect(platformImageModelNote("gpt-image-2-vip")?.defaultText).toContain("任意 size 比例");
+    test("gpt-image-2-vip：后端登记表无 extra_params，三项全不发（恒发 output_format 必 400）", () => {
+        expect(platformExtraParamFields("gpt-image-2-vip", { quality: "high", background: "transparent", outputFormat: "png" })).toEqual({});
+        const body = buildPlatformGenerationBody({ model: "gpt-image-2-vip", prompt: "p", size: "1024x1024", quality: "high", background: "transparent", outputFormat: "png" });
+        expect(body).toEqual({ model: "gpt-image-2-vip", prompt: "p", n: 1, size: "1024x1024", response_format: "url" });
+        expect(platformImageModelNote("gpt-image-2-vip")?.defaultText).toContain("未声明");
         expect(platformImageModelNote("gpt-image-2")).toBeUndefined();
+    });
+
+    test("n 上限拆分：上限 1 全拆、上限 4/10 超段拆、未登记按 1", () => {
+        // 双份必对账：本 fixture 与 canvas-agent image-proxy.test.ts 同名 fixture 逐项一致。
+        const PLATFORM_IMAGE_N_MAX_FIXTURE: Record<string, number> = {
+            "grok-imagine-image-2.0": 10,
+            "seedream-v5-pro": 10,
+            "seedream-v5-flash": 10,
+            "ali-stable-diffusion-xl": 4,
+            "ali-stable-diffusion-v1.5": 4,
+            "wanx-v1": 4,
+        };
+        for (const [model, max] of Object.entries(PLATFORM_IMAGE_N_MAX_FIXTURE)) expect(platformImageNMax(model)).toBe(max);
+        for (const model of ["gpt-image-2", "gpt-image-2-vip", "nano-banana-2", "gemini-nano-banana-3", "seedream-v5.5", "step-1x-medium", "unknown-model"]) {
+            expect(platformImageNMax(model)).toBe(1);
+        }
+        expect(platformImageNChunks("gpt-image-2.5", 3)).toEqual([1, 1, 1]);
+        expect(platformImageNChunks("gpt-image-2.5", 15)).toHaveLength(15);
+        expect(platformImageNChunks("grok-imagine-image-2.0", 15)).toEqual([10, 5]);
+        expect(platformImageNChunks("seedream-v5-pro", 10)).toEqual([10]);
+        expect(platformImageNChunks("ali-stable-diffusion-xl", 15)).toEqual([4, 4, 4, 3]);
+        expect(platformImageNChunks("wanx-v1", 4)).toEqual([4]);
+        expect(platformImageNChunks("nano-banana-2", 1)).toEqual([1]);
+        // 请求体 n 超上限发送前抛错，不整单硬发。
+        expect(buildPlatformGenerationBody({ model: "grok-imagine-image-2.0", prompt: "p", size: "1024x1024", n: 10 }).n).toBe(10);
+        expect(() => buildPlatformGenerationBody({ model: "grok-imagine-image-2.0", prompt: "p", size: "1024x1024", n: 11 })).toThrow(/单次 n 上限为 10/);
+        expect(() => buildPlatformGenerationBody({ model: "nano-banana-2", prompt: "p", n: 2 })).toThrow(/单次 n 上限为 1/);
+    });
+
+    test("固定框四模型：合法框直选表、非法框预检中文原因、提示词 4000 字节预检", () => {
+        expect(platformFixedImageSizes("ali-stable-diffusion-xl")).toEqual(["512x1024", "1024x768", "1024x1024", "576x1024", "1024x576"]);
+        expect(platformFixedImageSizes("ali-stable-diffusion-v1.5")).toEqual(["512x1024", "1024x768", "1024x1024", "576x1024", "1024x576"]);
+        expect(platformFixedImageSizes("wanx-v1")).toEqual(["1024x1024", "720x1280", "1280x720"]);
+        expect(platformFixedImageSizes("step-1x-medium")).toEqual(["256x256", "512x512", "768x768", "1024x1024", "1280x800", "800x1280"]);
+        expect(platformFixedImageSizes("gpt-image-2")).toBeUndefined();
+        for (const model of ["ali-stable-diffusion-xl", "ali-stable-diffusion-v1.5", "wanx-v1", "step-1x-medium"]) {
+            for (const size of platformFixedImageSizes(model)!) {
+                expect(platformImageSizeIssue(model, size)).toBeUndefined();
+                expect(buildPlatformGenerationBody({ model, prompt: "p", size })).toMatchObject({ size });
+            }
+            expect(platformImageSizeIssue(model, "auto")).toBeUndefined();
+            expect(platformImageSizeIssue(model, "2048x2048")).toContain("只支持固定尺寸");
+            expect(() => buildPlatformGenerationBody({ model, prompt: "p", size: "2048x2048" })).toThrow(/不在合法框内/);
+            expect(platformImageModelNote(model)?.key).toBe("settingsPanels.image.modelNotes.fixedFrame");
+            // 提示词按 UTF-8 字节计：4000 字节放行、4001 拦截；中文 1334 字=4002 字节拦截。
+            expect(() => assertPlatformImagePrompt(model, "a".repeat(4000))).not.toThrow();
+            expect(() => assertPlatformImagePrompt(model, "a".repeat(4001))).toThrow(/提示词过长.*4,001 字节.*上限 4,000 字节/);
+            expect(() => assertPlatformImagePrompt(model, "猫".repeat(1334))).toThrow(/提示词过长/);
+            expect(() => buildPlatformGenerationBody({ model, prompt: "a".repeat(4001), size: "1024x1024" })).toThrow(/提示词过长/);
+        }
+        // 非固定框模型不受提示词上限约束。
+        expect(() => assertPlatformImagePrompt("gpt-image-2", "a".repeat(9000))).not.toThrow();
     });
 });

@@ -447,12 +447,12 @@ test("platform extra param declarations reconciliation fixture （双份必对�
         "gpt-image-2": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.5": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.5-flare": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
-        "gpt-image-2-vip": { quality: ["auto", "low", "medium", "high"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "grok-imagine-image-2.0": { quality: ["auto", "low", "medium", "high"] },
         "gpt-image-2.5-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.6-flare": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "gpt-image-2.6-sunburst": { quality: ["auto", "low", "medium", "high", "xhigh", "max"], background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg", "webp"] },
         "seedream-v5.5": { background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg"] },
+        "gemini-nano-banana-3": { background: ["auto", "opaque", "transparent"], outputFormats: ["png", "jpeg"] },
     };
     const QUALITY_UNION = ["auto", "low", "medium", "high", "xhigh", "max"];
     const BACKGROUND_UNION = ["auto", "opaque", "transparent"];
@@ -483,7 +483,7 @@ test("platform extra param declarations reconciliation fixture （双份必对�
             }
         }
     }
-    for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gemini-nano-banana-3", "seedream-v5-flash", "seedream-v5-pro", "unknown-model"]) {
+    for (const model of ["nano-banana-2", "nano-banana-pro", "nano-banana-fast", "gpt-image-2-vip", "seedream-v5-flash", "seedream-v5-pro", "unknown-model"]) {
         assert.equal(PLATFORM_EXTRA_PARAM_FIXTURE[model], undefined);
         const parsed = parseImageGenerateRequest({ ...base, model, quality: "high", background: "transparent", outputFormat: "png" });
         assert.equal(parsed.quality, undefined);
@@ -499,4 +499,94 @@ test("proxyImageEdit platform reroute omits seed / negative_prompt from the gene
     assert.ok(seen.body);
     assert.equal("seed" in seen.body, false);
     assert.equal("negative_prompt" in seen.body, false);
+});
+
+test("platform n splitting: generate/edit chunk by model cap and merge (P0, fake upstream)", async () => {
+    // 双份必对账：n 上限 fixture 与 web image-platform-compat.test.ts 同名 fixture 逐项一致。
+    const PLATFORM_IMAGE_N_MAX_FIXTURE: Record<string, number> = {
+        "grok-imagine-image-2.0": 10,
+        "seedream-v5-pro": 10,
+        "seedream-v5-flash": 10,
+        "ali-stable-diffusion-xl": 4,
+        "ali-stable-diffusion-v1.5": 4,
+        "wanx-v1": 4,
+    };
+    const bodies: Record<string, unknown>[] = [];
+    const keys: (string | undefined)[] = [];
+    const fetchFn = (async (_url: string | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        bodies.push(body);
+        keys.push((init?.headers as Record<string, string>)["Idempotency-Key"]);
+        const count = Number(body.n) || 1;
+        return new Response(JSON.stringify({ data: Array.from({ length: count }, () => ({ b64_json: Buffer.from("ok").toString("base64") })) }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const base = { baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", prompt: "海报" };
+
+    // 上限 1 主力模型 count=3 → 三次 n=1，合并 3 张，幂等键带序号。
+    let images = await proxyImageGenerate(parseImageGenerateRequest({ ...base, model: "gpt-image-2.5", n: 3, clientOperationId: "op-7" }), { fetchFn });
+    assert.equal(images.length, 3);
+    assert.deepEqual(bodies.map((body) => body.n), [1, 1, 1]);
+    assert.deepEqual(keys, ["op-7:0", "op-7:1", "op-7:2"]);
+
+    // 编辑路径 count>1 不再静默只出 1 张。
+    bodies.length = 0;
+    images = await proxyImageEdit(parseImageEditRequest({ ...base, model: "nano-banana-2", n: 3, images: [PNG_DATA_URL] }), { fetchFn });
+    assert.equal(images.length, 3);
+    assert.deepEqual(bodies.map((body) => body.n), [1, 1, 1]);
+
+    // 上限 10/4 只拆超段：15 → [10, 5]，6 → [4, 2]。
+    for (const [model, total] of [["grok-imagine-image-2.0", 15], ["ali-stable-diffusion-xl", 6]] as const) {
+        bodies.length = 0;
+        images = await proxyImageGenerate(parseImageGenerateRequest({ ...base, model, n: total }), { fetchFn });
+        assert.equal(images.length, total);
+        const max = PLATFORM_IMAGE_N_MAX_FIXTURE[model];
+        assert.ok(bodies.every((body) => Number(body.n) <= max), `${model} 单次 n 不得超过 ${max}`);
+        assert.equal(bodies.reduce((sum, body) => sum + Number(body.n), 0), total);
+    }
+    bodies.length = 0;
+    await proxyImageGenerate(parseImageGenerateRequest({ ...base, model: "grok-imagine-image-2.0", n: 15 }), { fetchFn });
+    assert.deepEqual(bodies.map((body) => body.n), [10, 5]);
+
+    // 非平台渠道整单 n 透传（multipart 编辑同口径）。
+    let raw = "";
+    const upstream = await startUpstream(async (req, res) => {
+        raw = (await readBody(req)).toString("utf8");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ b64_json: Buffer.from("ok").toString("base64") }] }));
+    });
+    try {
+        await proxyImageEdit(parseImageEditRequest({ baseUrl: upstream.baseUrl, apiKey: "good-key", model: "m", prompt: "p", n: 3, images: [PNG_DATA_URL] }));
+        assert.match(raw, /name="n"\r\n\r\n3/);
+    } finally {
+        upstream.close();
+    }
+});
+
+test("fixed-frame models: prompt over 4000 UTF-8 bytes is rejected at parse with the reason", () => {
+    const base = { baseUrl: "https://ai.xhcyai.org/v1", apiKey: "k" };
+    for (const model of ["ali-stable-diffusion-xl", "ali-stable-diffusion-v1.5", "wanx-v1", "step-1x-medium"]) {
+        assert.equal(parseImageGenerateRequest({ ...base, model, prompt: "a".repeat(4000) }).model, model);
+        assert.throws(() => parseImageGenerateRequest({ ...base, model, prompt: "a".repeat(4001) }), /提示词过长.*4,001 字节.*上限 4,000 字节/);
+        assert.throws(() => parseImageEditRequest({ ...base, model, prompt: "猫".repeat(1334), images: [PNG_DATA_URL] }), /提示词过长/);
+    }
+    // 非平台渠道 / 非固定框模型不套此上限。
+    assert.equal(parseImageGenerateRequest({ baseUrl: "https://api.example.com/v1", apiKey: "k", model: "wanx-v1", prompt: "a".repeat(4001) }).model, "wanx-v1");
+    assert.equal(parseImageGenerateRequest({ ...base, model: "gpt-image-2", prompt: "a".repeat(9000) }).model, "gpt-image-2");
+});
+
+test("gpt-image-2-vip sends none of quality/background/output_format; NB3 releases background/output_format", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchFn = (async (_url: string | URL, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(JSON.stringify({ data: [{ b64_json: Buffer.from("ok").toString("base64") }] }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const base = { baseUrl: "https://ai.xhcyai.org/v1", apiKey: "good-key", prompt: "海报", quality: "high", background: "transparent", outputFormat: "png" };
+    await proxyImageGenerate(parseImageGenerateRequest({ ...base, model: "gpt-image-2-vip" }), { fetchFn });
+    assert.equal("quality" in bodies[0], false);
+    assert.equal("background" in bodies[0], false);
+    assert.equal("output_format" in bodies[0], false);
+    await proxyImageGenerate(parseImageGenerateRequest({ ...base, model: "gemini-nano-banana-3", aspectRatio: "1:1" }), { fetchFn });
+    assert.equal(bodies[1].background, "transparent");
+    assert.equal(bodies[1].output_format, "png");
+    assert.equal("quality" in bodies[1], false);
 });

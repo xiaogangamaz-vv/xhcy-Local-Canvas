@@ -38,11 +38,13 @@ export function isPlatformImageChannel(baseUrl: string): boolean {
  * UnvalidatedPassThrough、未声明 aspect 参数，平台对未声明模型收到 aspect 字段会直接 400
  * （同文件 validateAspectParams），且透传模型本就没有像素闸门、不需要 aspect 形式。
  */
-// gemini-nano-banana-3 于 2026-12-21 按广场文案口径加入（文案：8K/auto/自定义像素/思考
-// minimal|medium|high/二进制遮罩/RGBA 透明/多图层分解；无公开图像规格接口、付费未验）：
-// 只借 aspect 家族的比例+档位整形避免发像素 size，比例枚举沿用家族枚举、极端四档文案未提
-// 不放行；8K/自定义像素/思考/遮罩/透明/分层无契约字段，一律不下发、面板明示入口未接。
-// 参考图上限文案未给，reference-limit 不收录不拦截。
+// gemini-nano-banana-3 于 2026-12-21 按广场文案口径加入 aspect 家族；2026-12-24 对平台仓
+// 登记代码（relay/billing/ratio/image.go + image_nano_banana_3.go）复核：后端已声明
+// background/output_format（png/jpeg）/thinking（minimal/medium/high）、8K 档、自定义比例、
+// 自定义像素框与二进制 mask。画布跟上 background/output_format 声明（透明开关真下发）与
+// 自定义比例放行；8K 档位、mask、thinking、task（upscale/svg_layering 分层）入口未接，
+// 面板明示、不下发对应参数。透明/分层真调用未验（付费挂账），明示保留。
+// 参考图上限登记未给，reference-limit 不收录不拦截。
 const PLATFORM_ASPECT_MODEL_IDS = new Set(["nano-banana-2", "nano-banana-pro", "gemini-nano-banana-2.1", "gemini-2.5-flash-image", "gemini-nano-banana-3"]);
 
 /** 平台发布的家族比例枚举（relay/billing/ratio/image.go ImageAspectRatios）；画布的 9:21 不在其中。 */
@@ -101,7 +103,15 @@ export function platformAspectParams(model: string, rawSize?: string): { aspectR
             ratio = reduceRatio(pixels.width, pixels.height);
         }
     }
-    if (ratio) {
+    if (ratio && model === "gemini-nano-banana-3") {
+        // NB3 后端声明自定义比例（ModelAcceptsCustomAspectRatio）：任意正整数 W:H 放行，
+        // 只做写法归一（去前导零），不套家族枚举；极端比例同理放行。
+        const parsed = parseAspectRatio(ratio);
+        if (!parsed || !Number.isInteger(parsed.width) || !Number.isInteger(parsed.height)) {
+            throw new Error(`平台 ${model} 模型不支持 ${ratio} 比例（自定义比例须为正整数 W:H），请改用其他比例或模型`);
+        }
+        ratio = `${parsed.width}:${parsed.height}`;
+    } else if (ratio) {
         // 按数值匹配该模型发布的枚举并换成枚举写法（如约分出的 7:3 换成枚举里的 21:9）；
         // 数值都对不上的比例平台不收，抛明确错误，不静默换比例或降级。
         const allowed = PLATFORM_ASPECT_EXTRA_MODEL_IDS.has(model) ? [...PLATFORM_ASPECT_RATIOS, ...PLATFORM_ASPECT_EXTRA_RATIOS] : PLATFORM_ASPECT_RATIOS;
@@ -116,13 +126,17 @@ export function platformAspectParams(model: string, rawSize?: string): { aspectR
 }
 
 /**
- * 平台 ImageExtraParams 声明表（relay/billing/ratio/image.go 的 ImageExtraParams map，2026-12-05 逐行核对）：
- * 只有表中模型声明了对应参数；声明外发送即 400 param_not_supported（四个 Gemini 原生 banana 模型的
- * quality 是唯一例外——平台静默清零，但画布不发为净）。值域：quality 标准枚举 {auto, low, medium, high}，
- * ExtendedQuality 的四个 flare/sunburst 另加 {xhigh, max}（下放到标准枚举模型会吃 param_value_not_supported）；
- * background 共享 {auto, opaque, transparent}；output_format 共享 {png, jpeg, webp}，seedream-v5.5 被
- * OutputFormats 收窄为 {png, jpeg} 且未声明 quality（只放行 background / output_format）。
- * 运营 overlay 可为个别 id 补声明（代码查不到生产配置），本表是代码侧完整口径。
+ * 平台 ImageExtraParams 声明表（relay/billing/ratio/image.go 的 ImageExtraParams map，
+ * 2026-12-24 逐行复核）：只有表中模型声明了对应参数；声明外发送即 400 param_not_supported
+ * （四个 Gemini 原生 banana 模型的 quality 是唯一例外——平台静默清零，但画布不发为净）。
+ * 值域：quality 标准枚举 {auto, low, medium, high}，ExtendedQuality 另加 {xhigh, max}
+ * （下放到标准枚举模型会吃 param_value_not_supported；后端 gpt-image-2.5-flare 亦声明
+ * ExtendedQuality，画布按 2026-12-21 文案口径收窄为标准值域、只少发不多发，不吃 400）；
+ * background 共享 {auto, opaque, transparent}；output_format 共享 {png, jpeg, webp}，
+ * seedream-v5.5 与 gemini-nano-banana-3 被 OutputFormats 收窄为 {png, jpeg} 且未声明 quality。
+ * gpt-image-2-vip 不在后端登记表内（2026-12-21 按家族文案误加、已移除）：三项全不发，
+ * 否则恒发 output_format=png 每请求必吃 param_not_supported。运营 overlay 可为个别 id
+ * 补声明（生产配置代码查不到），本表按代码登记口径，overlay 补了也不多发、不会吃 400。
  */
 const PLATFORM_QUALITY_STANDARD = ["auto", "low", "medium", "high"];
 const PLATFORM_QUALITY_EXTENDED = [...PLATFORM_QUALITY_STANDARD, "xhigh", "max"];
@@ -133,12 +147,12 @@ const PLATFORM_EXTRA_PARAM_DECLARATIONS: Record<string, { quality?: string[]; ba
     "gpt-image-2": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.5": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.5-flare": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
-    "gpt-image-2-vip": { quality: PLATFORM_QUALITY_STANDARD, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "grok-imagine-image-2.0": { quality: PLATFORM_QUALITY_STANDARD },
     "gpt-image-2.5-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.6-flare": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "gpt-image-2.6-sunburst": { quality: PLATFORM_QUALITY_EXTENDED, background: PLATFORM_BACKGROUND_VALUES, outputFormats: PLATFORM_OUTPUT_FORMAT_VALUES },
     "seedream-v5.5": { background: PLATFORM_BACKGROUND_VALUES, outputFormats: ["png", "jpeg"] },
+    "gemini-nano-banana-3": { background: PLATFORM_BACKGROUND_VALUES, outputFormats: ["png", "jpeg"] },
 };
 
 export type PlatformExtraParamInput = { quality?: string; background?: string; outputFormat?: string };
@@ -185,12 +199,17 @@ export const GROK_IMAGINE_IMAGE_MODEL_ID = "grok-imagine-image-2.0";
 export const GROK_IMAGINE_EXACT_SIZES = ["1024x1024", "1536x1024", "1024x1536", "1280x720", "720x1280"] as const;
 
 /**
- * seedream-v5-flash / seedream-v5-pro 分辨率档位声明（2026-12-21 广场文案口径未核实：
- * flash 文案原文 1K/1.5K/2K，pro 文案只说输出 2K 高清、档位按同家族声明）：
+ * seedream-v5-flash 分辨率档位声明（2026-12-21 广场文案口径未核实：1K/1.5K/2K）：
  * 画布尺寸仍以像素框下发（保比例信息，不编造档位字段拼法）；面板隐藏 4K 档、
  * 1.5K 无像素预设入口未接并明示，组装对 4K 预设框发送前拦截。
+ * seedream-v5-pro 不在此列：平台登记 seedreamProPixelRange 长边 ≤4096、总像素 ≤4096²
+ * （后端实测 4096x4096 可用），画布 4K 预设框（长边 ≤3840）全在范围内、放行；
+ * 手动 4096x4096 受画布通用尺寸闸门（长边 ≤3840）限制、入口未接，面板明示。
  */
-export const SEEDREAM_V5_SIZE_TIER_MODEL_IDS = ["seedream-v5-flash", "seedream-v5-pro"] as const;
+export const SEEDREAM_V5_SIZE_TIER_MODEL_IDS = ["seedream-v5-flash"] as const;
+export const SEEDREAM_V5_PRO_MODEL_ID = "seedream-v5-pro";
+export const SEEDREAM_V5_PRO_MAX_LONG_SIDE = 4096;
+export const SEEDREAM_V5_PRO_MAX_PIXELS = 4096 * 4096;
 export const SEEDREAM_V5_SIZE_TIERS = ["1K", "1.5K", "2K"] as const;
 
 export function isSeedreamV5SizeTierModel(model: string | undefined | null): boolean {
@@ -212,6 +231,39 @@ export const SEEDREAM_V5_FLASH_MODEL_ID = "seedream-v5-flash";
 export const SEEDREAM_V5_FLASH_MAX_LONG_SIDE = 2048;
 export const SEEDREAM_V5_FLASH_MAX_PIXELS = 4_194_304;
 
+/**
+ * 固定框四模型（平台登记 ImageSizeRatios 固定枚举 + SizesKnown，2026-12-24 核对）：
+ * 画布 33 个预设框仅 1–2 个命中，其余必吃 size_not_supported。面板改尺寸直选
+ * （只出合法框 + auto，auto 由平台填 1024x1024、恰在四表内），发送前预检兜底
+ * 旧存档/手动 W/H。提示词上限同批登记 ImagePromptLengthLimitations 四模型均为
+ * 4000，且平台按 Go len(prompt) 即 UTF-8 字节数计（中文一字 3 字节），预检同口径。
+ */
+export const PLATFORM_FIXED_SIZE_MODELS: Record<string, readonly string[]> = {
+    "ali-stable-diffusion-xl": ["512x1024", "1024x768", "1024x1024", "576x1024", "1024x576"],
+    "ali-stable-diffusion-v1.5": ["512x1024", "1024x768", "1024x1024", "576x1024", "1024x576"],
+    "wanx-v1": ["1024x1024", "720x1280", "1280x720"],
+    "step-1x-medium": ["256x256", "512x512", "768x768", "1024x1024", "1280x800", "800x1280"],
+};
+export const PLATFORM_FIXED_PROMPT_BYTE_LIMIT = 4000;
+
+export function platformFixedImageSizes(model: string | undefined | null): readonly string[] | undefined {
+    return model ? PLATFORM_FIXED_SIZE_MODELS[model.trim()] : undefined;
+}
+
+export function platformImagePromptByteLimit(model: string | undefined | null): number | undefined {
+    return platformFixedImageSizes(model) ? PLATFORM_FIXED_PROMPT_BYTE_LIMIT : undefined;
+}
+
+/** 提示词字节预检：超限抛中文原因（当前字节数/上限/中文计法），不静默截断。 */
+export function assertPlatformImagePrompt(model: string, prompt: string): void {
+    const limit = platformImagePromptByteLimit(model);
+    if (!limit) return;
+    const bytes = new TextEncoder().encode(prompt).length;
+    if (bytes > limit) {
+        throw new Error(`平台 ${model} 模型提示词过长：当前 ${formatPixels(bytes)} 字节，超过上限 ${formatPixels(limit)} 字节（平台按 UTF-8 字节计，中文一字 3 字节），请缩短提示词后再生成`);
+    }
+}
+
 function formatPixels(value: number): string {
     return value.toLocaleString("en-US");
 }
@@ -225,6 +277,10 @@ export function platformImageSizeIssue(model: string, size?: string): string | u
     if (!value || value.toLowerCase() === "auto") return undefined;
     if (model === GROK_IMAGINE_IMAGE_MODEL_ID && !(GROK_IMAGINE_EXACT_SIZES as readonly string[]).includes(value)) {
         return `平台 ${model} 模型只支持精确分辨率 ${GROK_IMAGINE_EXACT_SIZES.join(" / ")}（广场文案口径，未核实），当前 size=${value}，请改选其中一组`;
+    }
+    const fixedSizes = platformFixedImageSizes(model);
+    if (fixedSizes && !fixedSizes.includes(value)) {
+        return `平台 ${model} 模型只支持固定尺寸 ${fixedSizes.join(" / ")}，当前 size=${value} 不在合法框内，请在尺寸里改选其中一组（或自动）`;
     }
     if (isSeedreamV5SizeTierModel(model)) {
         const preset = presetForPixelBox(value);
@@ -249,6 +305,12 @@ export function platformImageSizeIssue(model: string, size?: string): string | u
             return `平台 ${model} 模型当前尺寸 ${value} 超出上限（长边 ≤${SEEDREAM_V5_FLASH_MAX_LONG_SIDE}、总像素 ≤${formatPixels(SEEDREAM_V5_FLASH_MAX_PIXELS)}），请改选 1K 档或换比例（2K 的 21:9 / 9:21 不可用）`;
         }
     }
+    if (model === SEEDREAM_V5_PRO_MODEL_ID) {
+        const longSide = Math.max(pixels.width, pixels.height);
+        if (longSide > SEEDREAM_V5_PRO_MAX_LONG_SIDE || total > SEEDREAM_V5_PRO_MAX_PIXELS) {
+            return `平台 ${model} 模型当前尺寸 ${value} 超出上限（长边 ≤${SEEDREAM_V5_PRO_MAX_LONG_SIDE}、总像素 ≤${formatPixels(SEEDREAM_V5_PRO_MAX_PIXELS)}），请改选 4K 档或以下`;
+        }
+    }
     return undefined;
 }
 
@@ -267,7 +329,7 @@ export type PlatformImageModelNote = { key: string; defaultText: string };
 const PLATFORM_IMAGE_MODEL_NOTES: Record<string, PlatformImageModelNote> = {
     "gemini-nano-banana-3": {
         key: "settingsPanels.image.modelNotes.geminiNanoBanana3",
-        defaultText: "文案口径（未核实、付费未验）：支持高达 8K、自适应比例（auto）、自定义像素、思考等级（minimal/medium/high）、二进制遮罩、RGBA 透明与多图层分解。画布当前只接比例+档位（1K/2K/4K）整形；8K、自定义像素、思考、遮罩、透明、分层入口未接，不会下发对应参数。参考图上限文案未给，不拦截。",
+        defaultText: "平台后端已声明（2026-12-24 登记核对）：透明底（background）与输出格式（png/jpeg）画布已接，透明开关开启会真下发 background=transparent；自定义比例已放行。后端另声明 8K 档、二进制遮罩、思考等级（minimal/medium/high）与分层任务，画布入口未接，不会下发对应参数。透明/分层真调用未验（付费挂账），真透明以结果 alpha 检查为准。参考图上限登记未给，不拦截。",
     },
     "grok-imagine-image-2.0": {
         key: "settingsPanels.image.modelNotes.grokImagineImage20",
@@ -279,11 +341,11 @@ const PLATFORM_IMAGE_MODEL_NOTES: Record<string, PlatformImageModelNote> = {
     },
     "seedream-v5-pro": {
         key: "settingsPanels.image.modelNotes.seedreamV5Pro",
-        defaultText: "文案口径（未核实、付费未验）：参考图最多 10 张，输出 2K 高清（档位按同家族 1K/1.5K/2K 声明），文案另称分层透明素材导出、入口未接。画布按像素框下发，1.5K 档位入口未接，4K 已隐藏且发送前拦截；quality 文案未提，未声明不下发。",
+        defaultText: "参考图最多 10 张（文案口径，未核实、付费未验）。平台登记长边 ≤4096、总像素 ≤4096²（后端实测 4096x4096 可用），画布 4K 档已放行；手动 4096x4096 受画布通用尺寸闸门（长边 ≤3840）限制、入口未接。文案另称分层透明素材导出、入口未接；quality 未声明不下发。",
     },
     "gpt-image-2-vip": {
         key: "settingsPanels.image.modelNotes.gptImage2Vip",
-        defaultText: "文案口径（未核实、付费未验）：支持 1K/2K/4K 与任意 size 比例；画布按 gpt-image 家族声明放行 quality/background/output_format，参考图上限按家族 16 张拦截。",
+        defaultText: "文案口径（未核实、付费未验）：支持 1K/2K/4K 与任意 size 比例。平台登记表未声明 quality/background/output_format，画布三项全不下发（透明开关开启也不会生效，请换已声明模型）；参考图上限按家族 16 张拦截。",
     },
     "seedream-v5-flash/layer-decomposition": {
         key: "settingsPanels.image.modelNotes.layerDecomposition",
@@ -296,13 +358,24 @@ const PLATFORM_IMAGE_MODEL_NOTES: Record<string, PlatformImageModelNote> = {
 };
 
 export function platformImageModelNote(model: string | undefined | null): PlatformImageModelNote | undefined {
-    return model ? PLATFORM_IMAGE_MODEL_NOTES[model.trim()] : undefined;
+    if (!model) return undefined;
+    const note = PLATFORM_IMAGE_MODEL_NOTES[model.trim()];
+    if (note) return note;
+    const fixedSizes = platformFixedImageSizes(model);
+    if (fixedSizes) {
+        return {
+            key: "settingsPanels.image.modelNotes.fixedFrame",
+            defaultText: `平台登记固定尺寸模型：只支持 ${fixedSizes.join(" / ")}（或自动），尺寸区已改直选、只出合法框；提示词上限 ${PLATFORM_FIXED_PROMPT_BYTE_LIMIT} 字节（平台按 UTF-8 字节计，中文一字 3 字节），超限发送前拦截。`,
+        };
+    }
+    return undefined;
 }
 
-export type PlatformGenerationBodyInput = { model: string; prompt: string; size?: string; configSize?: string; images?: string[] } & PlatformExtraParamInput;
+export type PlatformGenerationBodyInput = { model: string; prompt: string; size?: string; configSize?: string; images?: string[]; n?: number } & PlatformExtraParamInput;
 
 /**
- * 平台渠道的生图请求体：只发已登记参数，n 恒 1（多张由调用方拆成多次顺序请求），response_format 只要 url；
+ * 平台渠道的生图请求体：只发已登记参数，n 为调用方拆分后的单次张数（默认 1、不得超过
+ * 该模型 n 上限，超限抛错），response_format 只要 url；
  * quality / background / output_format 由 platformExtraParamFields 按模型声明放行（未传即不发）。
  * 尺寸分家族：aspect 家族模型按 platformAspectParams 发 aspect_ratio / image_size、不发像素 size
  * （推导来源优先用 configSize 原值——它还保留着比例串与档位信息；缺省时退回已解析的 size 像素串）；
@@ -313,14 +386,19 @@ export type PlatformGenerationBodyInput = { model: string; prompt: string; size?
  * 不收时错误原文会回到节点上。
  */
 export function buildPlatformGenerationBody(input: PlatformGenerationBodyInput) {
-    // grok 精确分辨率 / seedream 档位上限发送前预检（文案口径）：直连整形抛错即显形，
+    // grok 精确分辨率 / seedream 档位上限 / 固定框发送前预检：直连整形抛错即显形，
     // 不走代理回退；代理侧只透传已校验的 size（双份表只同步 extra 声明，见 image-proxy）。
     assertPlatformImageSize(input.model, input.size ?? (parsePixelSize((input.configSize || "").trim()) ? input.configSize : undefined));
+    assertPlatformImagePrompt(input.model, input.prompt);
+    const n = Math.max(1, Math.floor(input.n ?? 1) || 1);
+    if (n > platformImageNMax(input.model)) {
+        throw new Error(`平台 ${input.model} 模型单次 n 上限为 ${platformImageNMax(input.model)}，收到 n=${n}；多张须按上限拆分多次请求（platformImageNChunks），不整单硬发`);
+    }
     const aspect = platformAspectParams(input.model, input.configSize ?? input.size);
     return {
         model: input.model,
         prompt: input.prompt,
-        n: 1,
+        n,
         ...(aspect
             ? { ...(aspect.aspectRatio ? { aspect_ratio: aspect.aspectRatio } : {}), ...(aspect.imageSize ? { image_size: aspect.imageSize } : {}) }
             : input.size
@@ -332,7 +410,37 @@ export function buildPlatformGenerationBody(input: PlatformGenerationBodyInput) 
     };
 }
 
-/** 平台渠道要把一次 n 张的请求拆成几次 n=1 的顺序请求。 */
+/**
+ * 平台各模型单次 n 上限（登记 ImageGenerationAmounts，2026-12-24 核对）：只登记 >1 的，
+ * 其余（含未登记 id，平台对未登记 id 不做 n 范围校验、overlay 可补）一律按 1 拆——
+ * n=1 在任何登记范围内都合法，拆分不改变总张数与总价（平台按张/按次计费口径不变）。
+ * 真实流量走 Agent 代理，代理原样转发 n 时 count 2–15 对 n 上限 1 的主力模型
+ * （gpt 全系、banana 全系、NB3、seedream-v5.5 等）必吃 400 n_not_within_range，
+ * 上限 4/10 的超段同理；直连、web 代理回退、Agent 代理三处同口径按此表拆分。
+ */
+const PLATFORM_IMAGE_N_MAX: Record<string, number> = {
+    "grok-imagine-image-2.0": 10,
+    "seedream-v5-pro": 10,
+    "seedream-v5-flash": 10,
+    "ali-stable-diffusion-xl": 4,
+    "ali-stable-diffusion-v1.5": 4,
+    "wanx-v1": 4,
+};
+
+export function platformImageNMax(model: string | undefined | null): number {
+    return (model && PLATFORM_IMAGE_N_MAX[model.trim()]) || 1;
+}
+
+/** 把总张数拆成单次请求序列：如上限 10、共 15 张 → [10, 5]；上限 1 → n 个 1。 */
+export function platformImageNChunks(model: string, n: number): number[] {
+    const total = Math.max(1, Math.floor(n) || 1);
+    const max = platformImageNMax(model);
+    const chunks: number[] = [];
+    for (let remaining = total; remaining > 0; remaining -= max) chunks.push(Math.min(max, remaining));
+    return chunks;
+}
+
+/** 平台渠道要把一次 n 张的请求拆成几次 n=1 的顺序请求（旧口径，保留兼容）。 */
 export function platformRequestRuns(n: number): number {
     return Math.max(1, Math.floor(n) || 1);
 }
@@ -378,11 +486,12 @@ export type ImageRatioSupport = { supported: true } | { supported: false; reason
 export function imageRatioSupport(input: { model: string; baseUrl: string; apiFormat?: string; ratio: string }): ImageRatioSupport {
     if (!isExtremeImageRatio(input.ratio)) return { supported: true };
     if (isPlatformImageChannel(input.baseUrl)) {
-        if (PLATFORM_ASPECT_EXTRA_MODEL_IDS.has(input.model)) return { supported: true };
+        // NB3 后端声明自定义比例，极端四档同属正整数 W:H、放行。
+        if (PLATFORM_ASPECT_EXTRA_MODEL_IDS.has(input.model) || input.model === "gemini-nano-banana-3") return { supported: true };
         return {
             supported: false,
             reason: "platform-model",
-            message: `平台 ${input.model} 模型不支持 ${input.ratio} 极端比例（平台仅 nano-banana-2 / gemini-nano-banana-2.1 放行 1:4、4:1、1:8、8:1），请换模型或改用其他比例`,
+            message: `平台 ${input.model} 模型不支持 ${input.ratio} 极端比例（平台仅 nano-banana-2 / gemini-nano-banana-2.1 / gemini-nano-banana-3（自定义比例）放行 1:4、4:1、1:8、8:1），请换模型或改用其他比例`,
         };
     }
     if (input.apiFormat === "gemini") return { supported: true };
