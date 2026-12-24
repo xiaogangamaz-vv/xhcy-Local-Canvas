@@ -37,7 +37,7 @@ function resolveNativeChannel(config: AiConfig) {
     if (!requestConfig.baseUrl.trim()) throw new Error("未配置 ai.xhcyai.org 渠道地址，未发送请求。");
     if (!requestConfig.apiKey.trim()) throw new Error("未配置 ai.xhcyai.org API Key，先在渠道设置里填写。");
     if (requestConfig.apiFormat !== "minimax" && !isXhcyChannelBaseUrl(requestConfig.baseUrl)) {
-        throw new Error("声音克隆/设计/ASR 只走 ai.xhcyai.org 的 MiniMax 原生语音路由，当前配置不是唯一渠道，未发送请求。");
+        throw new Error("声音克隆/设计/ASR 只走 ai.xhcyai.org 的 MiniMax 原生语音路由，当前配置不是 ai.xhcyai.org，未发送请求。");
     }
     return requestConfig;
 }
