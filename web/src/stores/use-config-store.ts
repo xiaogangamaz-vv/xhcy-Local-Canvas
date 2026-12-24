@@ -4,6 +4,7 @@ import { persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
+import { isNonGenerativeAudioModel } from "@/lib/canvas/audio-unlock";
 import { matchesAnyKeyword } from "@/lib/keyword-match";
 
 export type ApiCallFormat = "openai" | "gemini" | "openai-compat" | "minimax";
@@ -239,11 +240,15 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
     const fallbackModel = capability === "image" ? defaultConfig.imageModel : capability === "video" ? defaultConfig.videoModel : capability === "audio" ? defaultConfig.audioModel : defaultConfig.textModel;
     for (const model of [currentModel, defaultModel]) {
         if (!model) continue;
+        // 非生成类音频模型（转写/克隆/设计/文件 id）选中生成必 400：不保留为
+        // 生效模型，落到首个可生成的音频模型；没有则回空让选择器明示改选。
+        if (capability === "audio" && isNonGenerativeAudioModel(modelOptionName(model))) continue;
         const configuredCapability = modelCapabilityOf(config, model);
         // Keep unavailable selections visible so the readiness check blocks the
         // request. Only a known capability switch may choose another model.
         if (!configuredCapability || configuredCapability === capability) return model;
     }
+    if (capability === "audio") return selectableModelsByCapability(config, "audio")[0] || fallbackModel;
     return fallbackModel;
 }
 
@@ -256,7 +261,9 @@ export type ModelOptionState = { value: string; custom: boolean; missing: boolea
 export function modelOptionsByCapability(config: AiConfig, capability?: ModelCapability): ModelOptionState[] {
     return config.channels.flatMap((channel) =>
         channel.models
-            .filter((model) => !capability || model.capability === capability)
+            // 音频生成选择器排除非生成类（Speech-to-Text/voice-design/voice-clone/
+            // audio-file）：选中生成必 400；排除本身在选择器底部明示，不静默消失。
+            .filter((model) => (!capability || model.capability === capability) && !(capability === "audio" && isNonGenerativeAudioModel(model.name)))
             .map((model) => ({ value: encodeChannelModel(channel.id, model.name), custom: Boolean(model.custom), missing: Boolean(model.missing) })),
     );
 }
@@ -564,8 +571,9 @@ function remapModelValueToSole(value: string | undefined, sole: ModelChannel) {
 
 function pickSoleDefault(value: string | undefined, sole: ModelChannel, capability: ModelCapability) {
     const remapped = remapModelValueToSole(value, sole);
-    if (remapped && sole.models.find((model) => model.name === modelOptionName(remapped))?.capability === capability) return remapped;
-    const first = sole.models.find((model) => model.capability === capability && !model.missing);
+    const generative = (name: string) => !(capability === "audio" && isNonGenerativeAudioModel(name));
+    if (remapped && generative(modelOptionName(remapped)) && sole.models.find((model) => model.name === modelOptionName(remapped))?.capability === capability) return remapped;
+    const first = sole.models.find((model) => model.capability === capability && !model.missing && generative(model.name));
     return first ? encodeChannelModel(sole.id, first.name) : "";
 }
 

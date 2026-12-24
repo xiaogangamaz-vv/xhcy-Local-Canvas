@@ -53,8 +53,9 @@ describe("param builders per path", () => {
         expect(buildGeminiTextGenerationConfig(textConfig("gemini"))).toEqual({});
     });
 
-    test("responses: maxTokens renames to max_output_tokens, set fields only", () => {
-        expect(buildResponsesTextParams(textConfig("openai", SET_PATCH))).toEqual({ temperature: 0.7, top_p: 0.9, max_output_tokens: 512, seed: 42 });
+    test("responses: maxTokens renames to max_output_tokens, seed never sent (platform drops it silently)", () => {
+        expect(buildResponsesTextParams(textConfig("openai", SET_PATCH))).toEqual({ temperature: 0.7, top_p: 0.9, max_output_tokens: 512 });
+        expect(buildResponsesTextParams(textConfig("openai", SET_PATCH))).not.toHaveProperty("seed");
         expect(buildResponsesTextParams(textConfig("openai"))).toEqual({});
     });
 
@@ -118,9 +119,9 @@ describe("requestImageQuestion sends text params per path", () => {
         const answer = await requestImageQuestion(textConfig("openai", SET_PATCH), MESSAGES, () => undefined);
         expect(answer).toBe("你好");
         expect(fetchCalls[0].url).toContain("/responses");
-        expect(fetchCalls[0].body).toMatchObject({ temperature: 0.7, top_p: 0.9, max_output_tokens: 512, seed: 42 });
+        expect(fetchCalls[0].body).toMatchObject({ temperature: 0.7, top_p: 0.9, max_output_tokens: 512 });
         expect(fetchCalls[0].body.reasoning).toEqual({ effort: "high" });
-        for (const key of ["max_tokens", "reasoning_effort"]) expect(fetchCalls[0].body).not.toHaveProperty(key);
+        for (const key of ["max_tokens", "reasoning_effort", "seed"]) expect(fetchCalls[0].body).not.toHaveProperty(key);
     });
 
     test("openai (Responses): unset fields are absent from the body", async () => {

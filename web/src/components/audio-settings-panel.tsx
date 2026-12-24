@@ -86,6 +86,11 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.audio.title")}</div> : null}
+                {isMinimax && (config.audioVoice || "").trim() === "alloy" ? (
+                    <p className="rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
+                        {t("settingsPanels.audio.alloyVoiceBlocked", { defaultValue: "当前音色 alloy 是 OpenAI 预设名、不是 MiniMax voice_id，没选真音色生成会被拦截（未发送、未计费）。请点下方「拉取音色列表」选系统音色，或填克隆/设计得到的 voice_id。" })}
+                    </p>
+                ) : null}
                 {isDedicatedMinimaxSpeechModel(requestConfig.model) ? (
                     <p className="rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
                         {t("settingsPanels.audio.speechTextLimitHint", { defaultValue: "speech-2.8 同步文本须少于 10000 字符，超长会在发送前拦截（未提交、未计费）；长文本请分段生成。" })}

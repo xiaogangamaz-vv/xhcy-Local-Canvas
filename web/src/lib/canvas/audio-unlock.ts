@@ -10,14 +10,21 @@
  *   路由 POST /v1/voice_design（平台原生语音路由组）。计费：音色费在首次
  *   合成时收取，试听按字符计费。响应形态（voice_id 位置/试听音频形态）
  *   未在允许来源中登记——服务层防御解析 + 失败显形，不冒充已实测。
- * - minimax-voice-clone：公开目录在售；字段 file_id+voice_id、试听带合成
- *   模型、参考音频 ≤20MB；路由 POST /v1/voice_clone，文件先经
- *   POST /v1/files/upload 拿 file_id（上传 multipart 字段/purpose 值未登记，
- *   服务层以显式参数发送并在失败时透原文）。计费同设计：音色费首次合成收。
+ * - minimax-voice-clone：公开目录在售；字段 file_id+voice_id、参考音频
+ *   ≤20MB；路由 POST /v1/voice_clone，文件先经 POST /v1/files/upload 拿
+ *   file_id（数字型 int64，解析须认数字不能只认字符串）。试听字段是
+ *   text（≤1000 字符）+ model（带 text 时必填，合成模型 id），不是
+ *   preview_text——旧字段名会被平台静默忽略、假成功无试听。计费同设计：
+ *   音色费首次合成收，试听按字符。
  * - Speech-to-Text：公开目录在售；response_format 四种、文件 ≤50MB、
- *   按音频时长计费；路由 POST /v1/speech_to_text。输入形态（file_id 与否）、
- *   时间戳粒度/字段名未登记——服务层防御解析，拿不到时间戳时只给纯文本
- *   并明示，不编造时间轴。
+ *   按音频时长计费；路由 POST /v1/speech_to_text，multipart 直传文件
+ *   （file+model+response_format）。旧「先上传拿 file_id 再 JSON 提交」
+ *   两步法平台必 400，已改直传。时间戳粒度/字段名未登记——服务层防御
+ *   解析，拿不到时间戳时只给纯文本并明示，不编造时间轴。
+ * - 非生成类音频模型（Speech-to-Text / minimax-voice-design /
+ *   minimax-voice-clone / minimax-audio-file）不是「文本→音频」生成模型：
+ *   选中走生成入口必 400，音频生成选择器与默认挑选必须排除（入口在
+ *   克隆/设计/ASR 弹窗），存量已选在发送前拦截点名。
  * - minimax-audio-file：仅出现在令牌模型列表、公开目录无此模型；既有侦察
  *   确认它是文件/音色列表类路由的计费 id，不是可独立调用的公开模型。
  * - pixverse-sound-effect：公开视频规格接口有完整契约，但它是「给一个视频
@@ -46,9 +53,9 @@ export type AudioModelContract = {
 export const AUDIO_MODEL_CONTRACTS: readonly AudioModelContract[] = [
     { id: "speech-2.8-hd", status: "wired", route: "/t2a_v2", inputLimit: "同步文本 <10000 字符", outputShape: "JSON data.audio hex", billingGuard: "按计费字符；克隆/设计音色首次合成另收音色费" },
     { id: "speech-2.8-turbo", status: "wired", route: "/t2a_v2", inputLimit: "同步文本 <10000 字符", outputShape: "JSON data.audio hex", billingGuard: "按计费字符；克隆/设计音色首次合成另收音色费" },
-    { id: "minimax-voice-design", status: "wired-unverified-response", route: "/voice_design", inputLimit: "prompt + preview_text 必填", outputShape: "voice_id + 试听音频（形态未登记，防御解析）", billingGuard: "音色费首次合成收取；试听按字符计费；提交前须显式确认" },
-    { id: "minimax-voice-clone", status: "wired-unverified-response", route: "/voice_clone", inputLimit: "file_id + voice_id；参考音频 ≤20MB；试听带合成模型", outputShape: "voice_id + 试听音频（形态未登记，防御解析）", billingGuard: "音色费首次合成收取；试听按所选合成模型计费；提交前须显式确认" },
-    { id: "Speech-to-Text", status: "wired-unverified-response", route: "/speech_to_text", inputLimit: "文件 ≤50MB；response_format 四种（枚举未登记）", outputShape: "转写文本；时间戳粒度未登记，防御解析", billingGuard: "按音频时长计费；提交前须显式确认" },
+    { id: "minimax-voice-design", status: "wired-unverified-response", route: "/voice_design", inputLimit: "prompt + preview_text 必填；preview_text ≤500 字符", outputShape: "voice_id + 试听音频（形态未登记，防御解析）", billingGuard: "音色费首次合成收取；试听按字符计费；提交前须显式确认" },
+    { id: "minimax-voice-clone", status: "wired-unverified-response", route: "/voice_clone", inputLimit: "file_id（数字型）+ voice_id；参考音频 ≤20MB；试听 text ≤1000 字符且须带 model", outputShape: "voice_id + 试听音频（形态未登记，防御解析）", billingGuard: "音色费首次合成收取；试听按所选合成模型计费；提交前须显式确认" },
+    { id: "Speech-to-Text", status: "wired-unverified-response", route: "/speech_to_text", inputLimit: "multipart 直传文件 ≤50MB；response_format 四种（枚举未登记）", outputShape: "转写文本；时间戳粒度未登记，防御解析", billingGuard: "按音频时长计费；提交前须显式确认" },
     { id: "minimax-audio-file", status: "billing-id-only", route: "", inputLimit: "非公开模型", outputShape: "文件/音色列表类路由的计费 id", billingGuard: "不单独调用" },
     { id: "pixverse-sound-effect", status: "video-side", route: "", inputLimit: "一个视频源；仅 720P、1–30 秒", outputShape: "带音频的视频（非独立音频文件）", billingGuard: "按视频秒计费；入口在视频侧" },
     { id: "pixverse-vibemv-agent", status: "video-side", route: "", inputLimit: "一段输入音频；720P/1080P、10–360 秒；含 lyric_text", outputShape: "音乐视频（非音乐音频）", billingGuard: "按视频秒计费；入口在视频侧" },
@@ -56,6 +63,26 @@ export const AUDIO_MODEL_CONTRACTS: readonly AudioModelContract[] = [
 
 export function audioModelContract(id: string): AudioModelContract | undefined {
     return AUDIO_MODEL_CONTRACTS.find((item) => item.id === id);
+}
+
+/**
+ * 非生成类音频模型 id（全名匹配、大小写不敏感）：转写/克隆/设计/文件计费 id
+ * 都不能当「文本→音频」生成模型用，选中生成必 400。音频生成选择器、默认
+ * 模型挑选与生成入口守卫共用这一份判定；它们的正经入口是克隆/设计/ASR 弹窗。
+ */
+const NON_GENERATIVE_AUDIO_MODEL_IDS = new Set(["speech-to-text", "minimax-voice-design", "voice-design", "minimax-voice-clone", "voice-clone", "minimax-audio-file", "audio-file"]);
+
+export function isNonGenerativeAudioModel(name: string): boolean {
+    return NON_GENERATIVE_AUDIO_MODEL_IDS.has(name.trim().toLowerCase());
+}
+
+/** 非生成类模型的中文去向（选择器排除明示与生成拦截共用，点名+替代路径）。 */
+export function nonGenerativeAudioModelHint(name: string): string {
+    const id = name.trim().toLowerCase();
+    if (id === "speech-to-text") return "Speech-to-Text 是语音转写模型，不是音频生成模型：转写请走「ASR 字幕」入口，生成配音请改选 speech-2.8-hd/turbo 等生成模型。";
+    if (id.includes("voice-clone")) return `${name.trim()} 是声音克隆模型，不是音频生成模型：克隆请走「声音克隆」入口，生成配音请改选 speech-2.8-hd/turbo 等生成模型。`;
+    if (id.includes("voice-design")) return `${name.trim()} 是声音设计模型，不是音频生成模型：设计音色请走「声音设计」入口，生成配音请改选 speech-2.8-hd/turbo 等生成模型。`;
+    return `${name.trim()} 是文件/音色列表类计费 id，不是可独立调用的音频生成模型：生成配音请改选 speech-2.8-hd/turbo 等生成模型。`;
 }
 
 /** 参考音频上限（克隆）：规格文档登记 ≤20MB。 */
@@ -89,11 +116,19 @@ export function suggestVoiceId(name: string, suffix: string): string {
     return `${base || "my-voice"}-${tail}`.slice(0, 64);
 }
 
-export function checkVoiceDesignInput(input: { prompt: string; previewText: string }): { ok: true; prompt: string; previewText: string } | { ok: false; reason: "promptEmpty" | "previewEmpty" } {
+/** 声音设计试听文本上限（MiniMax 公开口径 preview_text ≤500 字符；prompt 无公开上限，不编造拦截）。 */
+export const VOICE_DESIGN_PREVIEW_MAX_CHARS = 500;
+/** 声音克隆试听文本上限（MiniMax 公开口径 text ≤1000 字符，带 text 时 model 必填）。 */
+export const VOICE_CLONE_PREVIEW_MAX_CHARS = 1000;
+
+export function checkVoiceDesignInput(
+    input: { prompt: string; previewText: string },
+): { ok: true; prompt: string; previewText: string } | { ok: false; reason: "promptEmpty" | "previewEmpty" | "previewTooLong"; count?: number } {
     const prompt = input.prompt.trim();
     const previewText = input.previewText.trim();
     if (!prompt) return { ok: false, reason: "promptEmpty" };
     if (!previewText) return { ok: false, reason: "previewEmpty" };
+    if (previewText.length > VOICE_DESIGN_PREVIEW_MAX_CHARS) return { ok: false, reason: "previewTooLong", count: previewText.length };
     return { ok: true, prompt, previewText };
 }
 

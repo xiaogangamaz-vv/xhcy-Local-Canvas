@@ -349,3 +349,24 @@ describe("minimax voice params (batch5 lane E)", () => {
         expect(postCalls).toHaveLength(0);
     });
 });
+
+describe("speech-2.8 音色与非生成类守卫", () => {
+    test("alloy（OpenAI 预设名）未选真音色时发送前拦截点名，不发请求", async () => {
+        mockDirectSuccess(successPayload);
+        const tracked = track(requestAudioGeneration(minimaxConfig({ audioVoice: "alloy" }), "念"));
+        await tracked.done;
+        expect(tracked.state.rejected).toBe(true);
+        expect(tracked.state.error?.message).toContain("alloy");
+        expect(tracked.state.error?.message).toContain("拉取音色列表");
+        expect(postCalls).toHaveLength(0);
+    });
+
+    test("非生成类模型存量已选时发送前拦截并给替代入口", async () => {
+        mockDirectSuccess(successPayload);
+        const tracked = track(requestAudioGeneration(minimaxConfig({ model: "Speech-to-Text", audioModel: "Speech-to-Text" }), "念"));
+        await tracked.done;
+        expect(tracked.state.rejected).toBe(true);
+        expect(tracked.state.error?.message).toContain("ASR");
+        expect(postCalls).toHaveLength(0);
+    });
+});

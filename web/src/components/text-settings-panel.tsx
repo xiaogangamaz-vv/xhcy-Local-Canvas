@@ -5,7 +5,7 @@ import { InputNumber, Slider } from "antd";
 import i18n from "@/i18n";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import type { AiConfig, ReasoningEffort } from "@/stores/use-config-store";
+import { resolveModelRequestConfig, type AiConfig, type ReasoningEffort } from "@/stores/use-config-store";
 
 const reasoningEffortOptions: ReasoningEffort[] = ["auto", "low", "medium", "high", "xhigh"];
 
@@ -24,6 +24,10 @@ export function TextSettingsPanel({ config, onConfigChange, theme, className = "
     const { t } = useTranslation();
     const seedValue = config.seed?.trim() ? Number(config.seed) : undefined;
     const seed = seedValue !== undefined && Number.isInteger(seedValue) ? seedValue : undefined;
+    // 当前文本模型走 Responses 路径（openai 格式，含唯一渠道 ai.xhcyai.org）时
+    // seed 无落点、平台静默丢弃：控件禁用并明示无效，不让用户以为锁定了随机性。
+    // chat-completions（openai-compat）/ Gemini 路径 seed 真下发，控件照常可用。
+    const seedIneffective = resolveModelRequestConfig(config, config.model || config.textModel).apiFormat === "openai";
     return (
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
@@ -70,7 +74,12 @@ export function TextSettingsPanel({ config, onConfigChange, theme, className = "
                     <div className="text-sm font-medium" style={{ color: theme.node.muted }}>
                         {t("settingsPanels.text.seed")}
                     </div>
-                    <InputNumber className="w-full" step={1} precision={0} value={seed ?? null} placeholder={t("settingsPanels.text.unsetHint")} onChange={(value) => onConfigChange("seed", value ?? undefined)} />
+                    <InputNumber className="w-full" step={1} precision={0} disabled={seedIneffective} value={seed ?? null} placeholder={t("settingsPanels.text.unsetHint")} onChange={(value) => onConfigChange("seed", value ?? undefined)} />
+                    {seedIneffective ? (
+                        <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
+                            {t("settingsPanels.text.seedResponsesIneffective", { defaultValue: "当前模型走 Responses 路径，seed 无落点、平台会静默丢弃，此控件无效且不下发；要锁定随机性请改用温度/top_p，或换 chat-completions/Gemini 路径模型。" })}
+                        </div>
+                    ) : null}
                 </div>
             </div>
         </ImageSettingsTheme>

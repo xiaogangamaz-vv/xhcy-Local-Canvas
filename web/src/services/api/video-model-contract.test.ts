@@ -7,8 +7,11 @@ import { buildContractVideoBody, resolveContractResolution, validateSpecVideoInp
 // 契约出处 GET /api/video/models（2026-12-18 只读核查）。拦截用例断言发送前失败（不产生请求体）。
 
 const IMG = "data:image/png;base64,AAA";
-const VID = "data:video/mp4;base64,BBB";
-const AUD = "data:audio/mpeg;base64,CCC";
+// 参考视频/音频 13 模型只收公网 URL：正常组装用例用公网 URL，本地 dataURL 用例单独断言拦截。
+const VID = "https://example.com/ref.mp4";
+const AUD = "https://example.com/ref.mp3";
+const VID_LOCAL = "data:video/mp4;base64,BBB";
+const AUD_LOCAL = "data:audio/mpeg;base64,CCC";
 
 function input(patch: Partial<VideoContractInput>): VideoContractInput {
     return {
@@ -134,20 +137,25 @@ describe("pixverse-video modes", () => {
     });
 
     test("video-only input infers extend; expand rejects prompt and needs ratio", () => {
-        const extend = okBody({ videoUrls: [VID] });
+        const extend = okBody({ videoUrls: [VID], generateAudio: false });
         expect(extend.mode).toBe("extend");
         expect("generate_audio" in extend.body).toBe(false);
-        const expand = okBody({ subMode: "expand", imageUrls: [IMG] });
+        // expand 平台要源视频不是图片：源视频+目标画幅，提示词不发送。
+        const expand = okBody({ subMode: "expand", videoUrls: [VID], generateAudio: false });
         expect(expand.mode).toBe("expand");
         expect(expand.body.ratio).toBe("16:9");
-        expect(expand.body.content).toEqual([{ type: "image_url", image_url: { url: IMG } }]);
+        expect(expand.body.content).toEqual([{ type: "video_url", video_url: { url: VID } }]);
+        expect(errKey({ subMode: "expand", imageUrls: [IMG], generateAudio: false })).toBe("videoContractModeImages");
+        expect(errKey({ subMode: "expand", generateAudio: false })).toBe("videoContractExpandVideo");
     });
 
     test("legacy version fixed durations and audio version gate", () => {
         expect(errKey({ modelVersion: "v5", duration: 6 })).toBe("videoContractFixedDuration");
         const legacy = okBody({ modelVersion: "v5.5", duration: 10 });
         expect(legacy.body.generate_audio).toBe(true);
-        const oldAudio = okBody({ modelVersion: "v5", duration: 5 });
+        // 版本×模式音频门禁明示：老版本开音频发送前拦截，不再静默丢弃开关。
+        expect(errKey({ modelVersion: "v5", duration: 5 })).toBe("videoContractAudioVersionMode");
+        const oldAudio = okBody({ modelVersion: "v5", duration: 5, generateAudio: false });
         expect("generate_audio" in oldAudio.body).toBe(false);
         expect(errKey({ modelVersion: "v9" })).toBe("videoContractModelVersion");
     });
@@ -498,5 +506,78 @@ describe("validateSpecVideoInput 发送前校验", () => {
     test("contract/未登记模型不在此校验", () => {
         expect(specErr({ model: "pixverse-video", duration: 99 })).toBeNull();
         expect(specErr({ model: "grok-imagine-video", duration: 99 })).toBeNull();
+    });
+});
+
+describe("P0/P1 预检补齐（2026-12-24 泳道B）", () => {
+    test("publicMediaUrlOnly 恰好 13 模型，MiniMax/HappyWan 不在名单", () => {
+        const gated = Object.values(VIDEO_MODEL_CAPABILITIES).filter((item) => item.publicMediaUrlOnly).map((item) => item.id).sort();
+        expect(gated).toEqual([
+            "kling-video-4.0", "kling-video-4.0-flash", "magi-2",
+            "pixverse-image-avatar", "pixverse-lipsync", "pixverse-motion-control",
+            "pixverse-sound-effect", "pixverse-subject-swap", "pixverse-video",
+            "pixverse-video-restyle", "pixverse-video-upscale",
+            "wan3.0-video", "wan3.0-video-prime",
+        ]);
+    });
+
+    test("本地 dataURL 参考视频/音频发送前拦截，公网 URL 放行，图片 dataURL 不受影响", () => {
+        expect(errKey({ model: "pixverse-lipsync", videoUrls: [VID_LOCAL], audioUrls: [AUD] })).toBe("videoContractPublicMediaUrlOnly");
+        expect(errKey({ model: "pixverse-image-avatar", imageUrls: [IMG], audioUrls: [AUD_LOCAL] })).toBe("videoContractPublicMediaUrlOnly");
+        expect(errKey({ model: "kling-video-4.0", videoUrls: [VID_LOCAL], videoMode: "reference" })).toBe("videoContractPublicMediaUrlOnly");
+        expect(errKey({ model: "wan3.0-video", audioUrls: [AUD_LOCAL], videoMode: "reference" })).toBe("videoContractPublicMediaUrlOnly");
+        expect(validateSpecVideoInput(input({ model: "magi-2", videoUrls: [VID_LOCAL] }))?.key).toBe("videoContractPublicMediaUrlOnly");
+        // 公网 URL + 图片 dataURL 正常组装；HappyWan 本地素材不拦（不在 13 名单）。
+        expect(okBody({ model: "pixverse-motion-control", imageUrls: [IMG], videoUrls: [VID] }).body.content).toHaveLength(2);
+        expect(okBody({ model: "happywan", videoUrls: [VID_LOCAL], videoMode: "reference", prompt: "" }).mode).toBe("reference");
+        const blocked = buildContractVideoBody(input({ model: "pixverse-video-upscale", videoUrls: [VID_LOCAL] }));
+        if (blocked.ok) throw new Error("expected blocked");
+        expect(blocked.error.params.model).toBe("pixverse-video-upscale");
+        expect(blocked.error.default).toContain("公网");
+        expect(blocked.error.default).toContain("MiniMax H3");
+    });
+
+    test("pixverse img prompt 2048 上限，文生仍 5000", () => {
+        expect(errKey({ imageUrls: [IMG], prompt: "x".repeat(2049) })).toBe("videoContractImgPromptTooLong");
+        expect(okBody({ imageUrls: [IMG], prompt: "x".repeat(2048) }).mode).toBe("img");
+        expect(okBody({ prompt: "x".repeat(5000) }).mode).toBe("text");
+    });
+
+    test("kling 4.0/flash adaptive 仅全能参考合法", () => {
+        expect(errKey({ model: "kling-video-4.0", ratio: "adaptive" })).toBe("videoContractKlingAdaptiveReferenceOnly");
+        expect(errKey({ model: "kling-video-4.0", ratio: "adaptive", imageUrls: [IMG] })).toBe("videoContractKlingAdaptiveReferenceOnly");
+        expect(errKey({ model: "kling-video-4.0-flash", ratio: "adaptive", imageUrls: [IMG] })).toBe("videoContractKlingAdaptiveReferenceOnly");
+        expect(okBody({ model: "kling-video-4.0-flash", ratio: "adaptive", imageUrls: [IMG], videoMode: "reference" }).body.ratio).toBe("adaptive");
+        // preview 不在该门禁内（文生 adaptive 仍合法）。
+        expect(okBody({ model: "kling-4.5-preview", ratio: "adaptive" }).body.ratio).toBe("adaptive");
+    });
+
+    test("magi-2 ratio 必填，auto/未选拦截不补默认", () => {
+        const specErr = (patch: Partial<VideoContractInput>) => validateSpecVideoInput(input(patch))?.key ?? null;
+        expect(specErr({ model: "magi-2", ratio: "auto" })).toBe("videoContractRatioRequired");
+        expect(specErr({ model: "magi-2", ratio: "" })).toBe("videoContractRatioRequired");
+        expect(specErr({ model: "magi-2", ratio: "16:9" })).toBeNull();
+    });
+
+    test("MiniMax H3 家族空 prompt 拦截、prompt 按 7000 字节预检", () => {
+        const specErr = (patch: Partial<VideoContractInput>) => validateSpecVideoInput(input(patch))?.key ?? null;
+        for (const model of ["MiniMax-H3", "MiniMax-H3-Lite", "MiniMax-H3-Manju"]) {
+            expect(specErr({ model, prompt: "  ", imageUrls: [IMG], ratio: "16:9", videoMode: "reference" })).toBe("videoContractPromptRequiredSpec");
+            // 中文 2334 字 = 7002 字节超限；2333 字 = 6999 字节放行。
+            expect(specErr({ model, prompt: "猫".repeat(2334), imageUrls: [IMG], ratio: "16:9", videoMode: "reference" })).toBe("videoContractPromptTooLongBytes");
+            expect(specErr({ model, prompt: "猫".repeat(2333), imageUrls: [IMG], ratio: "16:9", videoMode: "reference" })).toBeNull();
+        }
+        expect(videoModelCapability("MiniMax-H3-Manju")?.hintDefault).toContain("style");
+        expect(videoModelCapability("MiniMax-H3-Manju")?.hintDefault).toContain("speed");
+        expect(videoModelCapability("MiniMax-H3-Manju")?.hintDefault).toContain("真人武打戏");
+    });
+
+    test("Seedance 2.0 三模型识别（未声明门控）", async () => {
+        const { isSeedance20Model } = await import("./video-model-contract");
+        for (const id of ["seedance-2.0", "seedance-2.0-fast", "seedance_2_mini", "Seedance 2.0 Pro"]) {
+            expect(isSeedance20Model(id)).toBe(true);
+        }
+        expect(isSeedance20Model("seedance-1-0")).toBe(false);
+        expect(isSeedance20Model("kling-video-4.0")).toBe(false);
     });
 });

@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
+    VOICE_CLONE_PREVIEW_MAX_CHARS,
+    VOICE_DESIGN_PREVIEW_MAX_CHARS,
     assessSfxMusicEntry,
     buildSemanticSplitPrompt,
     parseSemanticSplitResponse,
@@ -281,7 +283,7 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
                                     {cloneFileName ? note(cloneFileName) : null}
                                     <Input value={voiceName} placeholder={t("canvas.audioUnlock.voiceNamePlaceholder", { defaultValue: "音色名称（存入音色库用）" })} onChange={(event) => setVoiceName(event.target.value)} />
                                     <Input value={voiceId} placeholder={t("canvas.audioUnlock.voiceIdPlaceholder", { defaultValue: "voice_id（留空自动生成；平台命名规则未登记，被拒时改名重试）" })} onChange={(event) => setVoiceId(event.target.value)} />
-                                    <Input value={clonePreview} placeholder={t("canvas.audioUnlock.clonePreviewPlaceholder", { defaultValue: "试听文本（可选，试听按字符计费）" })} onChange={(event) => setClonePreview(event.target.value)} />
+                                    <Input value={clonePreview} maxLength={VOICE_CLONE_PREVIEW_MAX_CHARS} showCount placeholder={t("canvas.audioUnlock.clonePreviewPlaceholder", { defaultValue: "试听文本（可选，≤1000 字符，试听按字符计费）" })} onChange={(event) => setClonePreview(event.target.value)} />
                                     {billingBox}
                                     <Button type="primary" loading={busy === "clone"} disabled={!billingConfirmed || Boolean(busy)} onClick={() => void submitClone()}>
                                         {t("canvas.audioUnlock.cloneSubmit", { defaultValue: "提交克隆" })}
@@ -302,7 +304,7 @@ export function CanvasAudioUnlockDialog({ open, onClose, initialTab = "clone", i
                                 <div className="space-y-3">
                                     {note(t("canvas.audioUnlock.designHint", { defaultValue: "用文字描述设计一个新音色：描述 + 试听文本，生成 voice_id 后存入我的音色。" }))}
                                     <Input.TextArea value={designPrompt} rows={3} placeholder={t("canvas.audioUnlock.designPromptPlaceholder", { defaultValue: "声音描述，如：温柔沉稳的年轻女声，语速适中，适合电商旁白" })} onChange={(event) => setDesignPrompt(event.target.value)} />
-                                    <Input value={designPreview} placeholder={t("canvas.audioUnlock.designPreviewPlaceholder", { defaultValue: "试听文本（必填，试听按字符计费）" })} onChange={(event) => setDesignPreview(event.target.value)} />
+                                    <Input value={designPreview} maxLength={VOICE_DESIGN_PREVIEW_MAX_CHARS} showCount placeholder={t("canvas.audioUnlock.designPreviewPlaceholder", { defaultValue: "试听文本（必填，≤500 字符，试听按字符计费）" })} onChange={(event) => setDesignPreview(event.target.value)} />
                                     <Input value={voiceName} placeholder={t("canvas.audioUnlock.voiceNamePlaceholder", { defaultValue: "音色名称（存入音色库用）" })} onChange={(event) => setVoiceName(event.target.value)} />
                                     {billingBox}
                                     <Button type="primary" loading={busy === "design"} disabled={!billingConfirmed || Boolean(busy)} onClick={() => void submitDesign()}>

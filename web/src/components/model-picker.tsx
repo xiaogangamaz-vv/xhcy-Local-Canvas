@@ -6,6 +6,8 @@ import i18n from "@/i18n";
 import { ModelSyncFooter } from "@/components/model-sync-footer";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { isNonGenerativeAudioModel } from "@/lib/canvas/audio-unlock";
+import { isGeminiUpstreamAuthBlockedModel } from "@/lib/model-capabilities";
 import { modelAvailability, modelOptionLabel, modelOptionName, modelOptionsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 
 type ModelPickerProps = {
@@ -89,6 +91,9 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                         {emptyModelLabel(config, capability)}
                     </SelectItem>
                 )}
+                {capability === "audio" && config.channels.some((channel) => channel.models.some((model) => model.capability === "audio" && isNonGenerativeAudioModel(model.name))) ? (
+                    <div className="px-2 py-1.5 text-xs opacity-70">{t("settingsPanels.model.audioNonGenerativeExcluded", { defaultValue: "Speech-to-Text / voice-clone / voice-design / audio-file 不是音频生成模型（选中生成必 400），已从这里排除：转写、克隆、设计请走对应入口，生成配音选 speech-2.8-hd/turbo。" })}</div>
+                ) : null}
                 {options.some((option) => option.missing) ? (
                     <div className="px-2 py-1.5 text-xs opacity-70">{t("config.customModels.missingHint", { defaultValue: "标「渠道未返回/不可用」的模型是已配置但最近一次渠道拉取未返回：重新拉取、改选其他模型，或在渠道设置里把它转为自定义模型。" })}</div>
                 ) : null}
@@ -110,6 +115,7 @@ function ModelLabel({ config, model, custom, missing }: { config: AiConfig; mode
         <span className="flex min-w-0 items-center gap-2">
             <ModelIcon model={model} />
             <span className="truncate">{modelOptionLabel(config, model)}</span>
+            {isGeminiUpstreamAuthBlockedModel(modelOptionName(model)) ? <span className="shrink-0 text-xs opacity-70">{t("settingsPanels.model.geminiAuthBlockedTag", { defaultValue: "上游鉴权 403·避让" })}</span> : null}
             {missing ? <span className="shrink-0 text-xs opacity-70">{t("config.customModels.missingTag", { defaultValue: "渠道未返回/不可用" })}</span> : null}
             {custom && !missing ? <span className="shrink-0 text-xs opacity-70">{t("config.customModels.customTag", { defaultValue: "自定义" })}</span> : null}
         </span>

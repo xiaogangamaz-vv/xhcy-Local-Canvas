@@ -12,7 +12,7 @@ import { parseImageSeed } from "./image";
 import { isNetworkLayerFailure, isPlatformImageChannel } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
 import { readApiErrorMessage, readAxiosError } from "./request";
-import { buildContractVideoBody, validateSpecVideoInput, videoModelCapability } from "./video-model-contract";
+import { buildContractVideoBody, isPublicMediaUrl, isSeedance20Model, validateSpecVideoInput, videoModelCapability } from "./video-model-contract";
 import { isMinimaxVideoModel, resolveMinimaxVideoResolution } from "./video-platform-compat";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -227,6 +227,17 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
 const VIDEO_PATH = (import.meta.env.VITE_VIDEO_PATH || "/video/generations").replace(/\/+$/, "");
 const videoTaskPath = (id: string) => `${VIDEO_PATH}/${encodeURIComponent(id)}`;
 
+/**
+ * 参考视频/音频 URL 解析：素材本身带公网 http(s) URL 且无本地 storageKey 时原样透传
+ * （13 模型校验器只收公网 URL，下载再转 dataURL 反而必 400）；本地素材转 dataURL，
+ * 由契约层对 publicMediaUrlOnly 模型发送前拦截明示（画布无上传托管换 URL）。
+ */
+async function resolveReferenceMediaUrl(item: { name: string; type?: string; url?: string; storageKey?: string }, fallbackName: string, errorKey: "invalidReferenceVideo" | "invalidReferenceAudio", options?: RequestOptions): Promise<string> {
+    if (!item.storageKey && item.url && isPublicMediaUrl(item.url)) return item.url;
+    if (!item.storageKey && item.url?.startsWith("data:")) return item.url;
+    return readFileAsDataUrl(await referenceMediaToFile(item, fallbackName, errorKey, options));
+}
+
 async function buildOpenAIVideoContent(references: ReferenceImage[], options: VideoMediaOptions | undefined, mode: string) {
     const items: Array<Record<string, unknown>> = [];
     const imageUrls = await Promise.all(references.map((image) => imageToDataUrl(image)));
@@ -237,12 +248,10 @@ async function buildOpenAIVideoContent(references: ReferenceImage[], options: Vi
         imageUrls.forEach((url) => items.push({ type: "image_url", image_url: { url }, role: "reference_image" }));
     }
     for (const video of options?.videos || []) {
-        const file = await referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options);
-        items.push({ type: "video_url", video_url: { url: await readFileAsDataUrl(file) } });
+        items.push({ type: "video_url", video_url: { url: await resolveReferenceMediaUrl(video, "ref.mp4", "invalidReferenceVideo", options) } });
     }
     for (const audio of options?.audios || []) {
-        const file = await referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options);
-        items.push({ type: "audio_url", audio_url: { url: await readFileAsDataUrl(file) } });
+        items.push({ type: "audio_url", audio_url: { url: await resolveReferenceMediaUrl(audio, "ref.mp3", "invalidReferenceAudio", options) } });
     }
     return items;
 }
@@ -260,8 +269,8 @@ async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: str
     if (capability?.contractVerified) {
         const [imageUrls, videoUrls, audioUrls] = await Promise.all([
             Promise.all(references.map((image) => imageToDataUrl(image))),
-            Promise.all((options?.videos || []).map(async (video) => readFileAsDataUrl(await referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)))),
-            Promise.all((options?.audios || []).map(async (audio) => readFileAsDataUrl(await referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)))),
+            Promise.all((options?.videos || []).map((video) => resolveReferenceMediaUrl(video, "ref.mp4", "invalidReferenceVideo", options))),
+            Promise.all((options?.audios || []).map((audio) => resolveReferenceMediaUrl(audio, "ref.mp3", "invalidReferenceAudio", options))),
         ]);
         const result = buildContractVideoBody({
             model: sentModel,
@@ -299,12 +308,16 @@ async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: str
     if (capability?.verification === "spec-generic-unpaid") {
         const duration = Math.floor(Number(config.videoSeconds)) || 6;
         const specRatio = (config.size || "").trim() === "adaptive" ? "adaptive" : inferVideoRatio(config.size || "auto");
+        const [specVideoUrls, specAudioUrls] = await Promise.all([
+            Promise.all((options?.videos || []).map((video) => resolveReferenceMediaUrl(video, "ref.mp4", "invalidReferenceVideo", options))),
+            Promise.all((options?.audios || []).map((audio) => resolveReferenceMediaUrl(audio, "ref.mp3", "invalidReferenceAudio", options))),
+        ]);
         const specError = validateSpecVideoInput({
             model: sentModel,
             prompt,
             imageUrls: references.map(() => ""),
-            videoUrls: (options?.videos || []).map(() => ""),
-            audioUrls: (options?.audios || []).map(() => ""),
+            videoUrls: specVideoUrls,
+            audioUrls: specAudioUrls,
             duration,
             vquality: config.vquality,
             ratio: specRatio,
@@ -323,6 +336,10 @@ async function buildOpenAIVideoBody(config: AiConfig, model: string, prompt: str
         if (specRatio && specRatio !== "auto") specBody.ratio = specRatio;
         if (specContent.length) specBody.content = specContent;
         return specBody;
+    }
+    // Seedance 2.0 三模型画布未补能力声明：平台渠道发送前明示拦截，不走通用组装撞校验。
+    if (isPlatformImageChannel(config.baseUrl) && isSeedance20Model(sentModel)) {
+        throw new Error(apiText("videoSeedance20Gated", { model: sentModel, defaultValue: `模型 ${sentModel}（Seedance 2.0）画布尚未补能力声明，当前入口未接线；请改选已声明的视频模型（如 Kling / Wan / MiniMax H3 家族）后再生成（未提交、未计费）。` }));
     }
     const mode = resolveVideoMode(config.videoMode, references.length);
     const ratio = inferVideoRatio(config.size || "16:9");
@@ -387,6 +404,21 @@ export function fetchPixverseRestylePresets(config: AiConfig): Promise<PixverseR
     });
 }
 
+/**
+ * 创建失败按状态码区分重试引导（PR #399 口径）：400 参数/内容/素材拒绝不进成功率
+ * 分母，原样重试无用、须改参数；502 上游/传输暂时不可用，可稍后原样重试。
+ * 原文保留在引导之后，不吞平台报错。
+ */
+export function videoCreateErrorGuidance(status: number | undefined, detail: string, model: string): string {
+    if (status === 400) {
+        return apiText("videoCreateRejected400", { model, detail, defaultValue: `模型 ${model} 的请求被平台拒绝（400 参数/内容/素材不合规，不计入成功率分母）：请按报错改参数/素材后再生成，原样重试不会成功。平台原文：${detail}` });
+    }
+    if (status === 502) {
+        return apiText("videoCreateUpstream502", { model, detail, defaultValue: `模型 ${model} 的上游暂时不可用（502）：参数本身未被拒绝，可稍后原样重试；连续失败再换模型。平台原文：${detail}` });
+    }
+    return detail;
+}
+
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     const body = await buildOpenAIVideoBody(config, model, prompt, references, options);
     try {
@@ -400,14 +432,15 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
         if (isNetworkLayerFailure(error)) {
             const proxied = await proxyVideoRequest({ baseUrl: config.baseUrl, apiKey: config.apiKey, method: "POST", path: VIDEO_PATH, body }, options);
             if (proxied) {
-                if (proxied.status < 200 || proxied.status >= 300) throw new Error(readApiErrorMessage(proxied.data) || apiText("videoTaskCreateFailed"));
+                if (proxied.status < 200 || proxied.status >= 300) throw new Error(videoCreateErrorGuidance(proxied.status, readApiErrorMessage(proxied.data) || apiText("videoTaskCreateFailed"), model));
                 const created = unwrapVideoResponse(proxied.data as ApiVideoResponse);
                 const taskId = readVideoTaskId(created);
                 if (!taskId) throw new Error(apiText("noVideoTaskId"));
                 return { id: taskId, provider: "openai", model };
             }
         }
-        throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+        throw new Error(videoCreateErrorGuidance(status, readAxiosError(error, apiText("videoTaskCreateFailed")), model));
     }
 }
 
@@ -689,10 +722,6 @@ async function assertVideoBlob(blob: Blob) {
     }
     if (typeof payload.code === "number" && payload.code !== 0) throw new Error(readApiErrorMessage(payload) || apiText("videoDownloadFailed"));
     if (payload.error?.message) throw new Error(readApiErrorMessage(payload.error.message) || payload.error.message);
-}
-
-function isPublicMediaUrl(value: string) {
-    return /^https?:\/\//i.test(value || "");
 }
 
 function delay(ms: number, signal?: AbortSignal) {

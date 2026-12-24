@@ -1,6 +1,7 @@
 import { isSiteTool, SITE_TOOL_LABELS } from "@/lib/agent/agent-site-tools";
 import i18n from "@/i18n";
 import { summarizeCanvasAgentOps, type CanvasAgentOp } from "@/lib/canvas/canvas-agent-ops";
+import { agentModelErrorGuidance } from "@/lib/model-capabilities";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { randomId } from "@/lib/utils";
 import { resolveAgentMessageAssetUrl } from "@/services/api/canvas-agent";
@@ -318,11 +319,15 @@ export function agentEventErrorCode(event?: { code?: string; error?: { message?:
 
 export function agentErrorView(value: unknown, code?: string) {
     const text = normalizeText(value);
-    // 带已知错误码时以码的本地化标签作标题，message 原文保留为正文；无码时走下面的既有口径，逐字不变。
+    // 工具/看图不支持、Gemini 上游鉴权 403 这类模型能力错误：原文保留，
+    // 末尾追加中文换模型引导（点名+替代路径），不让用户对着英文 400 猜。
+    const guidance = agentModelErrorGuidance(text);
+    const withGuidance = (body: string) => (guidance ? `${body}\n${guidance}` : body);
+    // 带已知错误码时以码的本地化标签作标题，message 原文保留为正文；无码时走下面的既有口径。
     const label = agentErrorCodeLabel(code);
-    if (label) return { title: label, text: text || tr("taskFailedDescription") };
+    if (label) return { title: label, text: withGuidance(text || tr("taskFailedDescription")) };
     if (/selected model is at capacity/i.test(text)) return { title: tr("modelBusy"), text: tr("modelBusyDescription") };
-    return { title: tr("taskFailed"), text: text || tr("taskFailedDescription") };
+    return { title: tr("taskFailed"), text: withGuidance(text || tr("taskFailedDescription")) };
 }
 
 export function eventUsage(event: AgentEventPayload): AgentTokenUsage {

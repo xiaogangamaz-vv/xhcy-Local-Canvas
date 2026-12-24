@@ -3,7 +3,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import axios, { AxiosError } from "axios";
 
 import { defaultConfig, type AiConfig } from "@/stores/use-config-store";
-import { cloneVoice, designVoice, parseVoiceCreationResponse, transcribeAudio } from "./audio-unlock";
+import { cloneVoice, designVoice, parseUploadedFileId, parseVoiceCreationResponse, transcribeAudio } from "./audio-unlock";
 
 // track() 模式：本机 Bun 对 pending promise 的 expect().rejects 会阻塞事件循环。
 function track<T>(promise: Promise<T>) {
@@ -77,14 +77,50 @@ describe("audio unlock billing guard", () => {
 });
 
 describe("voice clone / design fake endpoint", () => {
-    test("clone uploads then posts file_id + voice_id, lands voice id", async () => {
-        mockPost((url) => (url.endsWith("/files/upload") ? { file_id: "file-123" } : { voice_id: "my-voice-1" }));
+    test("clone uploads (numeric file_id) then posts file_id + voice_id + trial text/model, never preview_text", async () => {
+        mockPost((url) => (url.endsWith("/files/upload") ? { file: { file_id: 123456789 } } : { voice_id: "my-voice-1" }));
         const result = await cloneVoice(config(), { file: audioFile(), voiceId: "my-voice-1", previewText: "试听一下" }, { billingConfirmed: true });
         expect(calls.map((call) => call.url)).toEqual(["https://ai.xhcyai.org/v1/files/upload", "https://ai.xhcyai.org/v1/voice_clone"]);
         expect(calls[0].body).toBeInstanceOf(FormData);
         expect((calls[0].body as FormData).get("purpose")).toBe("voice_clone");
-        expect(calls[1].body).toEqual({ file_id: "file-123", voice_id: "my-voice-1", preview_text: "试听一下" });
+        // file_id 数字型原样下发；试听字段 text+model（当前音频模型），无 preview_text。
+        expect(calls[1].body).toEqual({ file_id: 123456789, voice_id: "my-voice-1", text: "试听一下", model: "speech-2.8-hd" });
+        expect(calls[1].body).not.toHaveProperty("preview_text");
         expect(result).toMatchObject({ status: "done", voiceId: "my-voice-1" });
+    });
+
+    test("clone without preview text sends no text/model; explicit trial model wins", async () => {
+        mockPost((url) => (url.endsWith("/files/upload") ? { file_id: "file-9" } : { voice_id: "v2" }));
+        await cloneVoice(config(), { file: audioFile(), voiceId: "v2" }, { billingConfirmed: true });
+        expect(calls[1].body).toEqual({ file_id: "file-9", voice_id: "v2" });
+        mockPost((url) => (url.endsWith("/files/upload") ? { file_id: 42 } : { voice_id: "v3" }));
+        await cloneVoice(config(), { file: audioFile(), voiceId: "v3", previewText: "听", trialModel: "speech-2.8-turbo" }, { billingConfirmed: true });
+        expect(calls[1].body).toEqual({ file_id: 42, voice_id: "v3", text: "听", model: "speech-2.8-turbo" });
+    });
+
+    test("parseUploadedFileId accepts numeric/string/wrapped, rejects missing", () => {
+        expect(parseUploadedFileId({ file_id: 123456789 })).toBe(123456789);
+        expect(parseUploadedFileId({ file: { id: 987 } })).toBe(987);
+        expect(parseUploadedFileId({ data: { file_id: " file-1 " } })).toBe("file-1");
+        expect(parseUploadedFileId({ file_id: "" })).toBeUndefined();
+        expect(parseUploadedFileId({ ok: true })).toBeUndefined();
+        expect(parseUploadedFileId(null)).toBeUndefined();
+    });
+
+    test("clone preview over 1000 chars is blocked before upload", async () => {
+        mockPost(() => ({}));
+        const attempt = track(cloneVoice(config(), { file: audioFile(), voiceId: "v1", previewText: "听".repeat(1001) }, { billingConfirmed: true }));
+        await attempt.done;
+        expect(attempt.state.error?.message).toContain("1000");
+        expect(calls).toHaveLength(0);
+    });
+
+    test("voice design preview over 500 chars is blocked before sending", async () => {
+        mockPost(() => ({}));
+        const attempt = track(designVoice(config(), { prompt: "温柔女声", previewText: "你".repeat(501) }, { billingConfirmed: true }));
+        await attempt.done;
+        expect(attempt.state.error?.message).toContain("500");
+        expect(calls).toHaveLength(0);
     });
 
     test("design posts prompt + preview_text and parses nested voice_id + trial hex", async () => {
@@ -146,17 +182,26 @@ describe("voice clone / design fake endpoint", () => {
 });
 
 describe("ASR fake endpoint", () => {
-    test("transcribe uploads then posts model/file_id/response_format and parses timestamps", async () => {
-        mockPost((url) => (url.endsWith("/files/upload") ? { file: { id: "file-asr" } } : { text: "你好世界", segments: [{ start: 0, end: 2, text: "你好世界" }] }));
-        const result = await transcribeAudio(config(), { file: audioFile() }, { billingConfirmed: true });
-        expect(calls[1].url).toBe("https://ai.xhcyai.org/v1/speech_to_text");
-        expect(calls[1].body).toEqual({ model: "Speech-to-Text", file_id: "file-asr", response_format: "json" });
+    test("transcribe posts multipart directly (file+model+response_format), no upload step", async () => {
+        mockPost(() => ({ text: "你好世界", segments: [{ start: 0, end: 2, text: "你好世界" }] }));
+        const file = audioFile();
+        const result = await transcribeAudio(config(), { file }, { billingConfirmed: true });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].url).toBe("https://ai.xhcyai.org/v1/speech_to_text");
+        expect(calls[0].body).toBeInstanceOf(FormData);
+        const form = calls[0].body as FormData;
+        expect(form.get("model")).toBe("Speech-to-Text");
+        expect(form.get("response_format")).toBe("json");
+        expect(form.get("file_id")).toBeNull();
+        const sentFile = form.get("file") as File;
+        expect(sentFile.name).toBe("sample.mp3");
+        expect(sentFile.size).toBe(file.size);
         expect(result.text).toBe("你好世界");
         expect(result.segments).toEqual([{ startSec: 0, endSec: 2, text: "你好世界" }]);
     });
 
     test("empty transcription response fails visibly instead of fabricating subtitles", async () => {
-        mockPost((url) => (url.endsWith("/files/upload") ? { file_id: "f1" } : { data: {} }));
+        mockPost(() => ({ data: {} }));
         const attempt = track(transcribeAudio(config(), { file: audioFile() }, { billingConfirmed: true }));
         await attempt.done;
         expect(attempt.state.error?.message).toContain("没有文本");

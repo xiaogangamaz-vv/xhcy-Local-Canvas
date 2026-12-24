@@ -177,14 +177,19 @@ export function buildChatCompletionTextParams(config: AiConfig): Record<string, 
     };
 }
 
-/** Responses 请求体片段：maxTokens 映射为 max_output_tokens（Responses 口径）；reasoning:{effort} 由调用点单独组装，不在此处理。 */
+/**
+ * Responses 请求体片段：maxTokens 映射为 max_output_tokens（Responses 口径）；
+ * reasoning:{effort} 由调用点单独组装，不在此处理。
+ * seed 不下发：Responses 路径无 seed 落点，平台收到也会静默丢弃——控件侧
+ * 已明示无效（text-settings-panel），这里不发假参数。seed 只在
+ * chat-completions / Gemini / 模型脚本路径生效。
+ */
 export function buildResponsesTextParams(config: AiConfig): Record<string, unknown> {
-    const { temperature, topP, maxTokens, seed } = resolveTextGenerationParams(config);
+    const { temperature, topP, maxTokens } = resolveTextGenerationParams(config);
     return {
         ...(temperature !== undefined ? { temperature } : {}),
         ...(topP !== undefined ? { top_p: topP } : {}),
         ...(maxTokens !== undefined ? { max_output_tokens: maxTokens } : {}),
-        ...(seed !== undefined ? { seed } : {}),
     };
 }
 

@@ -9,6 +9,8 @@ import {
     buildSemanticSplitPrompt,
     checkAudioFileInput,
     checkVoiceDesignInput,
+    isNonGenerativeAudioModel,
+    nonGenerativeAudioModelHint,
     parseAsrResponse,
     parseSemanticSplitResponse,
     segmentsToCues,
@@ -43,10 +45,23 @@ describe("audio input guards", () => {
         expect(checkAudioFileInput({ size: 10, type: "application/octet-stream" }, ASR_MAX_BYTES).ok).toBe(true);
     });
 
-    test("voice design requires prompt and preview text", () => {
+    test("voice design requires prompt and preview text, preview capped at 500 chars", () => {
         expect(checkVoiceDesignInput({ prompt: " ", previewText: "你好" })).toEqual({ ok: false, reason: "promptEmpty" });
         expect(checkVoiceDesignInput({ prompt: "温柔女声", previewText: "" })).toEqual({ ok: false, reason: "previewEmpty" });
         expect(checkVoiceDesignInput({ prompt: " 温柔女声 ", previewText: " 你好 " })).toEqual({ ok: true, prompt: "温柔女声", previewText: "你好" });
+        expect(checkVoiceDesignInput({ prompt: "温柔女声", previewText: "你".repeat(500) }).ok).toBe(true);
+        expect(checkVoiceDesignInput({ prompt: "温柔女声", previewText: "你".repeat(501) })).toEqual({ ok: false, reason: "previewTooLong", count: 501 });
+    });
+
+    test("non-generative audio models are named with their real entry, generative ones pass", () => {
+        for (const id of ["Speech-to-Text", "speech-to-text", "minimax-voice-design", "minimax-voice-clone", "minimax-audio-file"]) {
+            expect(isNonGenerativeAudioModel(id)).toBe(true);
+            expect(nonGenerativeAudioModelHint(id)).toContain("speech-2.8");
+        }
+        for (const id of ["speech-2.8-hd", "speech-2.8-turbo", "gpt-4o-mini-tts", "my-voice-clone-pro"]) {
+            expect(isNonGenerativeAudioModel(id)).toBe(false);
+        }
+        expect(nonGenerativeAudioModelHint("Speech-to-Text")).toContain("ASR");
     });
 
     test("suggestVoiceId sanitizes and always returns non-empty id", () => {

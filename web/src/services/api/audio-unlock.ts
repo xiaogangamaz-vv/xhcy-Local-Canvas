@@ -1,7 +1,7 @@
 import axios from "axios";
 
-import { hexToBytes } from "@/lib/audio-generation";
-import { ASR_MAX_BYTES, VOICE_CLONE_MAX_BYTES, checkAudioFileInput, checkVoiceDesignInput, parseAsrResponse, type AsrSegment } from "@/lib/canvas/audio-unlock";
+import { hexToBytes, isDedicatedMinimaxSpeechModel } from "@/lib/audio-generation";
+import { ASR_MAX_BYTES, VOICE_CLONE_MAX_BYTES, VOICE_CLONE_PREVIEW_MAX_CHARS, VOICE_DESIGN_PREVIEW_MAX_CHARS, checkAudioFileInput, checkVoiceDesignInput, parseAsrResponse, type AsrSegment } from "@/lib/canvas/audio-unlock";
 import { buildApiUrl, isXhcyChannelBaseUrl, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import { readApiErrorMessage, readAxiosError, scrubPresentedErrorText } from "./request";
 
@@ -80,12 +80,27 @@ function assertNoBusinessError(data: unknown, fallback: string) {
 }
 
 /**
- * 上传参考/转写音频拿 file_id：POST /v1/files/upload（multipart）。
+ * 上传克隆参考音频拿 file_id：POST /v1/files/upload（multipart）。ASR 不走这里（multipart 直传转写路由）。
  * multipart 字段名与 purpose 取值未在允许来源登记：按平台文件路由的
  * 通用形发送 file + purpose（purpose 由调用方显式传入），平台拒绝时
  * 错误原文显形。上传本身是否计费未登记，同样受计费确认守卫。
  */
-export async function uploadAudioFileForVoice(config: AiConfig, file: Blob, purpose: string, options?: AudioUnlockOptions): Promise<string> {
+/**
+ * 解析上传响应的 file_id：平台返回数字型（int64），也兼容字符串形与
+ * file/data 包裹。数字原样保留数字型下发（克隆接口 file_id 是 integer，
+ * 转字符串可能被平台拒）；解析不到回 undefined，调用方显形不假成功。
+ */
+export function parseUploadedFileId(data: unknown): string | number | undefined {
+    const root = asRecord(data);
+    const inner = asRecord(root?.file) ?? asRecord(root?.data) ?? {};
+    for (const value of [root?.file_id, root?.id, inner.file_id, inner.id]) {
+        if (typeof value === "number" && Number.isFinite(value)) return value;
+        if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return undefined;
+}
+
+export async function uploadAudioFileForVoice(config: AiConfig, file: Blob, purpose: string, options?: AudioUnlockOptions): Promise<string | number> {
     assertBillingConfirmed(options);
     const requestConfig = resolveNativeChannel(config);
     const form = new FormData();
@@ -99,11 +114,9 @@ export async function uploadAudioFileForVoice(config: AiConfig, file: Blob, purp
         throw new Error(readAxiosError(error, "音频文件上传失败"));
     }
     assertNoBusinessError(data, "音频文件上传失败");
-    const root = asRecord(data);
-    const inner = asRecord(root?.file) ?? asRecord(root?.data) ?? {};
-    const fileId = [root?.file_id, root?.id, inner.file_id, inner.id].find((value) => typeof value === "string" && value.trim()) as string | undefined;
-    if (!fileId) throw new Error(`上传响应里没有 file_id，无法继续（响应摘要：${summarize(data)}）`);
-    return fileId.trim();
+    const fileId = parseUploadedFileId(data);
+    if (fileId === undefined) throw new Error(`上传响应里没有 file_id，无法继续克隆（响应摘要：${summarize(data)}）。未提交克隆、未收音色费，可重试上传。`);
+    return fileId;
 }
 
 /** 防御解析克隆/设计响应：voice_id 顶层或 data 内；试听音频认 hex / data URL / demo_audio。 */
@@ -125,9 +138,11 @@ export function parseVoiceCreationResponse(data: unknown, fallbackVoiceId?: stri
 }
 
 /**
- * 声音克隆：上传参考音频（≤20MB）→ POST /v1/voice_clone {file_id, voice_id, model?}。
- * 「试听带模型」为规格文档登记口径，字段名按 model 发送（合成模型 id）；
- * previewText 非空时以 preview_text 发送。两者平台若不认会以原文报错显形。
+ * 声音克隆：上传参考音频（≤20MB）→ POST /v1/voice_clone {file_id, voice_id}。
+ * 试听字段是 text + model（带 text 时 model 必填、须是合成模型 id），不是
+ * preview_text——旧字段名会被平台静默忽略，克隆「成功」却永远没有试听。
+ * 未显式给 trialModel 时用当前音频模型（speech-2.8 系），否则回落
+ * speech-2.8-hd 并在请求里明示，不静默省略。text 超 1000 字符发送前拦截。
  */
 export async function cloneVoice(
     config: AiConfig,
@@ -139,37 +154,62 @@ export async function cloneVoice(
     if (!check.ok) throw new Error(check.reason === "tooLarge" ? "参考音频超过 20MB 上限，未发送。" : check.reason === "notAudio" ? "所选文件不是音频，未发送。" : "参考音频为空，未发送。");
     const voiceId = input.voiceId.trim();
     if (!voiceId) throw new Error("voice_id 不能为空：给克隆音色起一个 id 再提交。");
+    const previewText = input.previewText?.trim() || "";
+    if (previewText.length > VOICE_CLONE_PREVIEW_MAX_CHARS) {
+        throw new Error(`克隆试听文本 ${previewText.length} 字符，超过 ${VOICE_CLONE_PREVIEW_MAX_CHARS} 字符上限，未发送、未计费；请删减试听文本后重试。`);
+    }
     const requestConfig = resolveNativeChannel(config);
     const fileId = await uploadAudioFileForVoice(config, input.file, "voice_clone", options);
     const body: Record<string, unknown> = { file_id: fileId, voice_id: voiceId };
-    if (input.trialModel?.trim()) body.model = input.trialModel.trim();
-    if (input.previewText?.trim()) body.preview_text = input.previewText.trim();
+    if (previewText) {
+        body.text = previewText;
+        body.model = input.trialModel?.trim() || (isDedicatedMinimaxSpeechModel(requestConfig.model) ? requestConfig.model.trim() : "speech-2.8-hd");
+    }
     const data = await postJson(requestConfig, "/voice_clone", body, options);
     return parseVoiceCreationResponse(data, voiceId);
 }
 
-/** 声音设计：POST /v1/voice_design {prompt, preview_text}（规格文档登记字段）。 */
+/** 声音设计：POST /v1/voice_design {prompt, preview_text}（preview_text ≤500 字符，超长发送前拦截）。 */
 export async function designVoice(config: AiConfig, input: { prompt: string; previewText: string }, options?: AudioUnlockOptions): Promise<VoiceCreationResult> {
     assertBillingConfirmed(options);
     const check = checkVoiceDesignInput(input);
-    if (!check.ok) throw new Error(check.reason === "promptEmpty" ? "声音描述（prompt）不能为空，未发送。" : "试听文本（preview_text）不能为空，未发送。");
+    if (!check.ok) {
+        throw new Error(
+            check.reason === "promptEmpty"
+                ? "声音描述（prompt）不能为空，未发送、未计费。"
+                : check.reason === "previewTooLong"
+                  ? `声音设计试听文本 ${check.count} 字符，超过 ${VOICE_DESIGN_PREVIEW_MAX_CHARS} 字符上限，未发送、未计费；请删减试听文本后重试。`
+                  : "试听文本（preview_text）不能为空，未发送、未计费。",
+        );
+    }
     const requestConfig = resolveNativeChannel(config);
     const data = await postJson(requestConfig, "/voice_design", { prompt: check.prompt, preview_text: check.previewText }, options);
     return parseVoiceCreationResponse(data);
 }
 
 /**
- * ASR 转写：上传（≤50MB）→ POST /v1/speech_to_text {model, file_id, response_format}。
- * response_format 四种枚举未登记，默认 json（要时间戳的形态）；平台不认时原文显形。
- * 响应无时间戳时 segments 为空数组，调用方明示只有纯文本。
+ * ASR 转写：multipart 直传 POST /v1/speech_to_text（file + model +
+ * response_format），与平台对齐。旧「先 /files/upload 拿 file_id、再 JSON
+ * 提交 file_id」两步法平台必 400，不再走。response_format 四种枚举未登记，
+ * 默认 json（要时间戳的形态）；平台不认时原文显形。响应无时间戳时
+ * segments 为空数组，调用方明示只有纯文本。
  */
 export async function transcribeAudio(config: AiConfig, input: { file: Blob; responseFormat?: string }, options?: AudioUnlockOptions): Promise<TranscriptionResult> {
     assertBillingConfirmed(options);
     const check = checkAudioFileInput({ size: input.file.size, type: input.file.type }, ASR_MAX_BYTES);
-    if (!check.ok) throw new Error(check.reason === "tooLarge" ? "音频超过 50MB 上限，未发送。" : check.reason === "notAudio" ? "所选文件不是音频，未发送。" : "音频为空，未发送。");
+    if (!check.ok) throw new Error(check.reason === "tooLarge" ? "音频超过 50MB 上限，未发送、未计费；请压缩或截取片段后重试。" : check.reason === "notAudio" ? "所选文件不是音频，未发送、未计费。" : "音频为空，未发送、未计费。");
     const requestConfig = resolveNativeChannel(config);
-    const fileId = await uploadAudioFileForVoice(config, input.file, "speech_to_text", options);
-    const data = await postJson(requestConfig, "/speech_to_text", { model: "Speech-to-Text", file_id: fileId, response_format: input.responseFormat?.trim() || "json" }, options);
+    const form = new FormData();
+    form.append("file", input.file, input.file instanceof File ? input.file.name : "audio.wav");
+    form.append("model", "Speech-to-Text");
+    form.append("response_format", input.responseFormat?.trim() || "json");
+    let data: unknown;
+    try {
+        const response = await axios.post<unknown>(buildApiUrl(requestConfig.baseUrl, "/speech_to_text"), form, { headers: headers(requestConfig), signal: options?.signal });
+        data = response.data;
+    } catch (error) {
+        throw new Error(readAxiosError(error, "语音识别失败（Speech-to-Text）"));
+    }
     assertNoBusinessError(data, "语音识别失败");
     const parsed = parseAsrResponse(data);
     if (!parsed.text && !parsed.segments.length) throw new Error(`转写响应里没有文本，未假造字幕（响应摘要：${summarize(data)}）`);

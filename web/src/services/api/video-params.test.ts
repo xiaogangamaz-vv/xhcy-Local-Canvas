@@ -273,3 +273,81 @@ describe("spec-generic models (magi-2 / MiniMax H3, no contract)", () => {
         expect("size" in postCalls[0].body).toBe(true);
     });
 });
+
+describe("P0/P1 发送层（2026-12-24 泳道B，假端点断言请求形状）", () => {
+    const platformConfig = (model: string, patch: Partial<AiConfig> = {}): AiConfig => ({
+        ...videoConfig({ model, videoModel: model, ...patch }),
+        channels: [
+            {
+                id: "relay",
+                name: "中转",
+                baseUrl: "https://ai.xhcyai.org/v1",
+                apiKey: "sk-test",
+                apiFormat: "openai",
+                models: [{ name: model, capability: "video" }],
+            },
+        ],
+    });
+    const publicVideo = { id: "v1", name: "ref.mp4", type: "video/mp4", url: "https://example.com/ref.mp4" };
+    const localVideo = { id: "v2", name: "ref.mp4", type: "video/mp4", url: "data:video/mp4;base64,AAAA" };
+
+    test("13 模型公网参考视频原样透传，本地 dataURL 发送前拦截不发请求", async () => {
+        mockPost({ task_id: "task-lipsync" });
+        await createVideoGenerationTask(platformConfig("pixverse-lipsync", { videoSeconds: "10" }), "", [], {
+            videos: [publicVideo],
+            audios: [{ id: "a1", name: "ref.mp3", type: "audio/mpeg", url: "https://example.com/ref.mp3" }],
+        });
+        expect(postCalls).toHaveLength(1);
+        expect(postCalls[0].body.content).toEqual([
+            { type: "video_url", video_url: { url: "https://example.com/ref.mp4" } },
+            { type: "audio_url", audio_url: { url: "https://example.com/ref.mp3" } },
+        ]);
+        mockPost({ task_id: "task-lipsync-local" });
+        const blocked = track(
+            createVideoGenerationTask(platformConfig("pixverse-lipsync", { videoSeconds: "10" }), "", [], {
+                videos: [localVideo],
+                audios: [{ id: "a1", name: "ref.mp3", type: "audio/mpeg", url: "https://example.com/ref.mp3" }],
+            }),
+        );
+        await blocked.done;
+        expect(blocked.state.rejected).toBe(true);
+        expect(String(blocked.state.error)).toContain("pixverse-lipsync");
+        expect(String(blocked.state.error)).toContain("公网");
+        expect(postCalls).toHaveLength(0);
+    });
+
+    test("magi-2 auto 画幅与 H3 空提示词发送前拦截不发请求", async () => {
+        mockPost({ task_id: "task-x" });
+        const magi = track(createVideoGenerationTask(platformConfig("magi-2", { size: "auto", videoSeconds: "10" }), "一只猫", []));
+        await magi.done;
+        expect(magi.state.rejected).toBe(true);
+        expect(String(magi.state.error)).toContain("magi-2");
+        const h3 = track(createVideoGenerationTask(platformConfig("MiniMax-H3", { size: "16:9", videoSeconds: "10" }), "  ", []));
+        await h3.done;
+        expect(h3.state.rejected).toBe(true);
+        expect(String(h3.state.error)).toContain("MiniMax-H3");
+        expect(postCalls).toHaveLength(0);
+    });
+
+    test("Seedance 2.0 未声明门控拦截不发请求", async () => {
+        mockPost({ task_id: "task-seedance" });
+        const gated = track(createVideoGenerationTask(platformConfig("seedance-2.0-fast"), "一只猫", []));
+        await gated.done;
+        expect(gated.state.rejected).toBe(true);
+        expect(String(gated.state.error)).toContain("seedance-2.0-fast");
+        expect(postCalls).toHaveLength(0);
+    });
+
+    test("400/502 区分重试引导且保留平台原文", async () => {
+        const { videoCreateErrorGuidance } = await import("./video");
+        const rejected = videoCreateErrorGuidance(400, "invalid_video_request: bad ratio", "kling-video-4.0");
+        expect(rejected).toContain("400");
+        expect(rejected).toContain("不计入成功率分母");
+        expect(rejected).toContain("invalid_video_request: bad ratio");
+        const upstream = videoCreateErrorGuidance(502, "upstream timeout", "kling-video-4.0");
+        expect(upstream).toContain("502");
+        expect(upstream).toContain("原样重试");
+        expect(upstream).toContain("upstream timeout");
+        expect(videoCreateErrorGuidance(500, "boom", "kling-video-4.0")).toBe("boom");
+    });
+});

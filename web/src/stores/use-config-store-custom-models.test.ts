@@ -12,6 +12,7 @@ import {
     modelOptionsFromChannels,
     normalizeChannelModels,
     reconcileChannelModels,
+    resolveModelForCapability,
     resolveModelRequestConfig,
     selectableModelsByCapability,
     useConfigStore,
@@ -157,5 +158,31 @@ describe("存储版本化/备份/损坏拒绝", () => {
         // WebDAV 已下线：旧持久化里的 webdav 字段忽略不判损坏（形状再怪也不拦配置载入）。
         expect(validatePersistedConfigState({ config: {}, webdav: { url: "https://nas.example.com/webdav" } })).toBeNull();
         expect(validatePersistedConfigState({ config: {}, webdav: "junk" })).toBeNull();
+    });
+});
+
+describe("音频选择器排除非生成类模型", () => {
+    const audioModels: ChannelModel[] = [
+        { name: "Speech-to-Text", capability: "audio" },
+        { name: "minimax-voice-design", capability: "audio" },
+        { name: "minimax-voice-clone", capability: "audio" },
+        { name: "minimax-audio-file", capability: "audio" },
+        { name: "speech-2.8-hd", capability: "audio" },
+        { name: "speech-2.8-turbo", capability: "audio" },
+    ];
+
+    test("生成选择器与可用集只剩生成模型，默认挑选不落非生成类", () => {
+        const config = { ...configWith(audioModels), audioModel: "c1::Speech-to-Text" };
+        expect(modelOptionsByCapability(config, "audio").map((option) => option.value)).toEqual(["c1::speech-2.8-hd", "c1::speech-2.8-turbo"]);
+        expect(selectableModelsByCapability(config, "audio")).toEqual(["c1::speech-2.8-hd", "c1::speech-2.8-turbo"]);
+        // 存量默认是转写模型：生效模型落首个可生成模型，不把必 400 的模型带进生成。
+        expect(resolveModelForCapability(config, "c1::minimax-voice-clone", "audio")).toBe("c1::speech-2.8-hd");
+        expect(resolveModelForCapability(config, "c1::speech-2.8-turbo", "audio")).toBe("c1::speech-2.8-turbo");
+    });
+
+    test("只有非生成类时音频可用集为空（选择器明示改选，不假装可用）", () => {
+        const config = configWith(audioModels.slice(0, 4));
+        expect(selectableModelsByCapability(config, "audio")).toEqual([]);
+        expect(resolveModelForCapability(config, "c1::Speech-to-Text", "audio")).toBe("");
     });
 });

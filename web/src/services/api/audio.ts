@@ -1,6 +1,7 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
+import { isNonGenerativeAudioModel, nonGenerativeAudioModelHint } from "@/lib/canvas/audio-unlock";
 import { audioMimeType, buildMinimaxSpeechBody, hasMinimaxVoiceModify, hexToBytes, isDedicatedMinimaxSpeechModel, isMinimaxAudioFormat, MINIMAX_SPEECH_TEXT_LIMIT, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue, normalizeMinimaxAudioSpeedValue, type MinimaxVoiceParams } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
@@ -46,6 +47,9 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
             throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
         }
     }
+    // 非生成类音频模型（转写/克隆/设计/文件 id）存量已选时发送前拦截点名：
+    // 走生成入口平台必 400，给出正经入口与改选建议，不发请求、不计费。
+    if (isNonGenerativeAudioModel(model)) throw new Error(`${nonGenerativeAudioModelHint(model)}（未发送、未计费）`);
     assertAudioConfig(requestConfig, model);
     // 显形护栏：平台对 speech-2.8-hd / speech-2.8-turbo 在通用 /audio/speech 上按模型名硬拒
     // （400「only available on its speech route」）；渠道协议不是原生时提前拦下并说清改法，
@@ -109,6 +113,11 @@ async function requestMinimaxSpeech(requestConfig: AiConfig, model: string, prom
     if (!isMinimaxAudioFormat(format)) throw new Error(apiText("minimaxAudioFormatUnsupported", { format: format.toUpperCase() }));
     const voiceId = requestConfig.audioVoice.trim();
     if (!voiceId) throw new Error(apiText("minimaxVoiceRequired"));
+    // alloy 是 OpenAI 预设音色名（全局默认），不是 MiniMax voice_id：没选真音色
+    // 就生成必被平台拒。发送前拦截点名，给拉取音色列表/填克隆设计 voice_id 的出路。
+    if (voiceId === "alloy") {
+        throw new Error(apiText("minimaxVoiceAlloyBlocked", { model, defaultValue: `模型 ${model} 还没选真音色：当前音色 alloy 是 OpenAI 预设名、不是 MiniMax voice_id，生成必被平台拒绝（未发送、未计费）。请在音频设置里点「拉取音色列表」选一个系统音色，或填克隆/设计得到的 voice_id 后再生成。` }));
+    }
     const params: MinimaxVoiceParams = {
         emotion: requestConfig.audioEmotion,
         pitch: requestConfig.audioPitch,

@@ -14,7 +14,7 @@ export type VisionSupport = {
     contextLimit?: number;
 };
 
-type RegistryEntry = { vision: boolean; contextLimit?: number };
+type RegistryEntry = { vision: boolean; toolCall?: boolean; contextLimit?: number };
 
 const CACHE_KEY = "xhcy-models-dev-registry-v1";
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -38,10 +38,11 @@ function parseRegistry(raw: unknown): Map<string, RegistryEntry> {
         const models = (provider as { models?: Record<string, unknown> } | null)?.models;
         if (!models || typeof models !== "object") continue;
         for (const [id, model] of Object.entries(models)) {
-            const entry = model as { attachment?: boolean; modalities?: { input?: string[] }; limit?: { context?: number } };
+            const entry = model as { attachment?: boolean; tool_call?: boolean; modalities?: { input?: string[] }; limit?: { context?: number } };
             const vision = entry.attachment === true || (Array.isArray(entry.modalities?.input) && entry.modalities.input.includes("image"));
+            const toolCall = typeof entry.tool_call === "boolean" ? entry.tool_call : undefined;
             const contextLimit = typeof entry.limit?.context === "number" && entry.limit.context > 0 ? entry.limit.context : undefined;
-            if (!map.has(id)) map.set(id, { vision, ...(contextLimit ? { contextLimit } : {}) });
+            if (!map.has(id)) map.set(id, { vision, ...(toolCall !== undefined ? { toolCall } : {}), ...(contextLimit ? { contextLimit } : {}) });
         }
     }
     return map;
@@ -102,4 +103,46 @@ export function visionSupportSync(modelName: string, channelVision?: boolean): V
     if (entry) return { vision: entry.vision, source: "registry", ...(entry.contextLimit ? { contextLimit: entry.contextLimit } : {}) };
     if (heuristicVision(modelName)) return { vision: true, source: "heuristic" };
     return { vision: false, source: "none" };
+}
+
+/** 工具调用支持结论：source=registry 为注册表明确结论，none=无信号（未确认，不冒充支持/不支持）。 */
+export type ToolSupport = { tools: boolean; source: "registry" | "none" };
+
+/** 同步版工具支持判定（不触发网络）：只认已加载的 models.dev 注册表 tool_call 字段。 */
+export function toolSupportSync(modelName: string): ToolSupport {
+    const entry = registryCache?.get(modelName);
+    if (entry && entry.toolCall !== undefined) return { tools: entry.toolCall, source: "registry" };
+    return { tools: false, source: "none" };
+}
+
+/**
+ * 平台上游鉴权被拒的 Gemini 文本模型（实测 403、非画布问题）：选前标注避让，
+ * 不从列表静默删除——上游恢复后仍可选。恢复确认前不要扩名单/不要当可用推荐。
+ */
+const GEMINI_UPSTREAM_AUTH_BLOCKED = new Set(["gemini-3.8-flash", "gemini-4-hydrogen"]);
+
+export function isGeminiUpstreamAuthBlockedModel(modelName: string): boolean {
+    return GEMINI_UPSTREAM_AUTH_BLOCKED.has(modelName.trim().toLowerCase());
+}
+
+/**
+ * Agent 回合错误 → 换模型引导（中文点名+替代路径，原文保留在前由调用方拼接）：
+ * 只对能明确归因的形态给引导——工具不支持、图片输入不支持、Gemini 上游
+ * 鉴权 403；其余错误回空串，不乱猜、不掩盖原文。
+ */
+export function agentModelErrorGuidance(errorText: string): string {
+    const text = errorText || "";
+    if (/gemini-3\.8-flash|gemini-4-hydrogen/i.test(text) && /403|unauthorized|forbidden|auth/i.test(text)) {
+        return "该 Gemini 模型当前上游鉴权被拒（403，非画布配置问题）：请在 Agent 模型下拉里换一个文本模型再发，不要反复重试同一模型。";
+    }
+    if (/tool[_ ]?(call|choice)?[^.]{0,60}(not supported|unsupported|invalid|unknown)|does not support (tool|function)|function calling is not supported|tools? (is|are) not supported/i.test(text)) {
+        return "当前模型不支持工具调用，Agent 无法用它操作画布（400）：请在 Agent 模型下拉里换标有「支持工具」的模型再发。";
+    }
+    if (/(image|vision|multimodal)[^.]{0,60}(not supported|unsupported)|does not support (image|vision)/i.test(text)) {
+        return "当前模型不支持图片输入（400）：请换标有「可看图」的模型，或去掉图片附件/引用后再发。";
+    }
+    if (/\b403\b/.test(text) && /gemini/i.test(text)) {
+        return "Gemini 模型返回 403（多为上游鉴权被拒）：请换一个文本模型再发；反复 403 时避开 gemini-3.8-flash / gemini-4-hydrogen。";
+    }
+    return "";
 }

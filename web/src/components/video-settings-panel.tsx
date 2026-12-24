@@ -9,7 +9,7 @@ import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
 import { isPlatformImageChannel } from "@/services/api/image-platform-compat";
 import { fetchPixverseRestylePresets, fetchPixverseTtsSpeakers, type PixverseRestylePreset, type PixverseTtsSpeaker } from "@/services/api/video";
-import { resolveContractResolution, videoModelCapability, type VideoModelCapability } from "@/services/api/video-model-contract";
+import { isSeedance20Model, resolveContractResolution, videoModelCapability, type VideoModelCapability } from "@/services/api/video-model-contract";
 import { isMinimaxVideoModel, MINIMAX_VIDEO_RESOLUTIONS, resolveMinimaxVideoResolution } from "@/services/api/video-platform-compat";
 import { modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 
@@ -32,7 +32,7 @@ const pixverseSubModeOptions = [
     { value: "transition", labelDefault: "首尾帧" },
     { value: "fusion", labelDefault: "融合" },
     { value: "extend", labelDefault: "延长" },
-    { value: "expand", labelDefault: "扩图" },
+    { value: "expand", labelDefault: "扩画幅" },
 ];
 
 export const videoResolutionOptions = resolutionOptions.map((item) => ({ value: item.value, label: item.label }));
@@ -130,7 +130,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const smartDurationSelected = Boolean(declared?.smartDuration) && String(config.videoSeconds).trim() === "-1";
     // 音频/水印开关只在真实下发的路径可用：Gemini/插件恒下发；平台登记模型按声明；
     // 通用 OpenAI 组装不下发，无声明（或非平台同名）禁用明示，不摆假控件。
-    const audioSupported = geminiPath || pluginPath || Boolean(declared?.generateAudio);
+    // PixVerse Video 音频开关版本×模式门禁（与组装拦截同口径）：老版本或延长/扩画幅
+    // 子模式下禁用并明示，不摆假开关；auto 模式按输入判定，发送前仍有拦截兜底。
+    const pixverseAudioBlocked =
+        declared?.id === "pixverse-video" &&
+        (!["v5.5", "v5.6", "v6", "c1"].includes(config.videoModelVersion || declared.defaultModelVersion || "v6") || ["extend", "expand"].includes(config.videoSubMode || "auto"));
+    const audioSupported = geminiPath || pluginPath || (Boolean(declared?.generateAudio) && !pixverseAudioBlocked);
     const watermarkSupported = geminiPath || pluginPath || Boolean(declared?.watermark);
     const seedSupported = !declared || declared.seed;
     const verificationLabel = declared
@@ -154,6 +159,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 </p>
             ) : null}
         </div>
+    ) : platformPath && isSeedance20Model(modelOptionName(config.model || "")) ? (
+        <p className="rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
+            {t("settingsPanels.video.seedance20GatedHint", {
+                defaultValue: "Seedance 2.0 三模型画布尚未补能力声明，入口未接线：当前选中会在发送前拦截明示，不会提交生成；请改选已声明的视频模型。",
+            })}
+        </p>
     ) : capability ? (
         <p className="rounded-xl px-3 py-2 text-xs leading-relaxed" style={{ background: theme.node.fill, color: theme.node.muted }}>
             {t("settingsPanels.video.genericChannelHint", {
@@ -168,9 +179,11 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 {t("settingsPanels.video.generateAudio")}
                 {audioSupported ? null : (
                     <span className="ml-2 font-normal opacity-75">
-                        {declared
-                            ? t("settingsPanels.video.contractAudioUnsupported", { defaultValue: "该模型无音频开关参数，不下发" })
-                            : t("settingsPanels.video.genericAudioUnsupported", { defaultValue: "当前组装路径不下发音频开关，已禁用" })}
+                        {pixverseAudioBlocked
+                            ? t("settingsPanels.video.pixverseAudioVersionModeUnsupported", { defaultValue: "当前版本/模式不支持生成音频（仅 v5.5/v5.6/v6/c1 的文生/图生/首尾帧/融合），已禁用" })
+                            : declared
+                              ? t("settingsPanels.video.contractAudioUnsupported", { defaultValue: "该模型无音频开关参数，不下发" })
+                              : t("settingsPanels.video.genericAudioUnsupported", { defaultValue: "当前组装路径不下发音频开关，已禁用" })}
                     </span>
                 )}
             </div>

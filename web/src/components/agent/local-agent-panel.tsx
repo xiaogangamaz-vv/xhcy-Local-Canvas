@@ -22,7 +22,7 @@ import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentCreationMode, type AgentModel, type AgentPendingApproval, type AgentProviderDiagnostics, type AgentPendingAsk, type AgentPendingToolCall, type AgentPermissionMode, type AgentQueuedMessage, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
 import { decodeChannelModel, encodeChannelModel, resolveAgentModelValue, resolveModelRequestConfig, useConfigStore } from "@/stores/use-config-store";
-import { resolveVisionSupport, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
+import { agentModelErrorGuidance, isGeminiUpstreamAuthBlockedModel, resolveVisionSupport, toolSupportSync, visionSupportSync, type VisionSupport } from "@/lib/model-capabilities";
 import { ModelSyncFooter } from "@/components/model-sync-footer";
 import { type CanvasAgentOp, type CanvasAgentOpReceipt, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { executeDocsOps, getDocumentTreeForAgent, notifyDocsChanged, readDocumentForAgent, validateDocsDeleteInput, validateDocsWriteInput, type DocsOpEntry } from "@/lib/canvas/document-agent";
@@ -122,6 +122,23 @@ type AgentWorkspaceEvent = { activeThreadId?: string; threadId?: string; sourceC
 type AgentChatEvent = { threadId?: string; turnId?: string; sourceClientId?: string; replayed?: boolean; message?: AgentChatItem };
 type AgentBootstrapEvent = { type?: "codex.preparing" | "codex.prepare_failed" | "mcp.startup" | "mcp.complete"; phase?: "preheat" | "runtime"; threadId?: string; name?: string; status?: "starting" | "ready" | "failed" | "cancelled"; error?: string | null; failureReason?: string | null };
 type AgentClientGlobal = typeof globalThis & { __infiniteCanvasAgentClientIdPromise?: Promise<string> };
+
+/**
+ * Agent 模型下拉的能力门标注（选前可见）：看图（支持/明确不支持/未确认）、
+ * 工具调用（注册表明确结论才标支持/不支持，无信号标未确认不冒充）、
+ * Gemini 上游鉴权 403 避让。选了不支持工具/看图的模型，回合 400 时另有
+ * agentModelErrorGuidance 换模型引导。
+ */
+function agentModelCapabilitySuffix(name: string, channelVision?: boolean): string {
+    const vision = visionSupportSync(name, channelVision);
+    const tools = toolSupportSync(name);
+    const parts = [
+        vision.vision ? i18n.t("agent.nativeModel.visionSuffix") : vision.source === "channel" || vision.source === "registry" ? i18n.t("agent.nativeModel.noVisionSuffix", { defaultValue: " · 不能看图" }) : i18n.t("agent.nativeModel.visionUnknownSuffix", { defaultValue: " · 看图未确认" }),
+        tools.source === "registry" ? (tools.tools ? i18n.t("agent.nativeModel.toolsSuffix", { defaultValue: " · 支持工具" }) : i18n.t("agent.nativeModel.noToolsSuffix", { defaultValue: " · 不支持工具" })) : i18n.t("agent.nativeModel.toolsUnknownSuffix", { defaultValue: " · 工具未确认" }),
+        ...(isGeminiUpstreamAuthBlockedModel(name) ? [i18n.t("agent.nativeModel.geminiAuthBlockedSuffix", { defaultValue: " · 上游鉴权403·避让" })] : []),
+    ];
+    return parts.join("");
+}
 
 function authoritativeHistoryTurnKeys(threadId: string, settledTurnIds: string[]) {
     return new Set(settledTurnIds.map((turnId) => `${threadId}\0${turnId}`));
@@ -1252,7 +1269,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 ...(turnContextLimit ? { contextLimit: turnContextLimit } : {}),
             });
         } catch (error) {
-            const errorText = error instanceof Error ? error.message : rt("sendFailed");
+            const rawErrorText = error instanceof Error ? error.message : rt("sendFailed");
+            const guidance = agentModelErrorGuidance(`${resolved.model} ${rawErrorText}`);
+            const errorText = guidance ? `${rawErrorText}\n${guidance}` : rawErrorText;
             const state = useAgentStore.getState();
             const removeFailedPending = (messages: AgentChatItem[]) => messages.filter((item) => item.clientMessageId !== messageId || Boolean(item.turnId));
             threadMessagesRef.current.forEach((messages, cachedThreadId) => {
@@ -2924,7 +2943,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                                             {nativeTextModelOptions.map((option) => (
                                                 <SelectItem key={option.value} value={option.value} disabled={option.missing}>
                                                     {option.name}
-                                                    {visionSupportSync(option.name, option.vision).vision ? t("agent.nativeModel.visionSuffix") : ""}
+                                                    {agentModelCapabilitySuffix(option.name, option.vision)}
                                                     {nativeTextModelOptions.some((other) => other.name === option.name && other.value !== option.value) ? ` · ${option.channelName}` : ""}
                                                     {option.missing ? ` · ${t("config.customModels.missingTag")}` : ""}
                                                 </SelectItem>
