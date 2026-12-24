@@ -206,6 +206,18 @@ export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[
     });
 }
 
+/**
+ * 连入的文本输入清单（面板可见性与生成可用态共用，与组装同序同去重）：
+ * 顺序 = 连线顺序（组内按组内顺序），重复连入只算一次，空文本不算。
+ * 合并口径：面板提示词在前，接入文本按此顺序以【文本N】块拼在其后；
+ * 面板为空时接入文本即完整提示词（单靠文本可文生图/文生视频）。
+ */
+export function connectedTextInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): Array<{ nodeId: string; title: string; text: string }> {
+    return flattenGenerationInputs(buildNodeGenerationInputs(nodeId, nodes, connections))
+        .filter((input) => input.type === "text" && input.text?.trim())
+        .map((input) => ({ nodeId: input.nodeId, title: input.title, text: input.text! }));
+}
+
 function flattenGenerationInputs(inputs: NodeGenerationInput[]) {
     const resources = inputs.flatMap((input) => (input.type === "group" ? input.children : [input]));
     return [...new Map(resources.map((input) => [input.nodeId, input])).values()];

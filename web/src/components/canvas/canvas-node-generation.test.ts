@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { buildNodeGenerationContext } from "./canvas-node-generation";
+import { buildNodeGenerationContext, connectedTextInputs } from "./canvas-node-generation";
 import { getConfigResourceInputNodes } from "@/lib/canvas/canvas-resource-references";
 import { buildDirectorPrompt, DIRECTOR_DIMENSIONS, type DirectorSelection } from "@/lib/canvas/director-presets";
 import i18n from "@/i18n";
@@ -219,5 +219,33 @@ describe("文本/剧本连入视频结构化注入", () => {
         const imageContext = buildNodeGenerationContext("cfg-i", [imageConfig, script], [{ id: "c3", fromNodeId: "script-1", toNodeId: "cfg-i" }], "生成");
         expect(imageContext.prompt).not.toContain("不是媒体附件");
         expect(imageContext.textInjections).toBeUndefined();
+    });
+});
+
+describe("connectedTextInputs · 文本连线即提示词", () => {
+    const imgTarget = node({ id: "img-t", type: CanvasNodeType.Image, metadata: {} });
+    const vidTarget = node({ id: "vid-t", type: CanvasNodeType.Video, metadata: {} });
+    const t1 = node({ id: "tx-1", type: CanvasNodeType.Text, title: "提示词A", metadata: { content: "a red cat on a roof" } });
+    const t2 = node({ id: "tx-2", type: CanvasNodeType.Text, title: "提示词B", metadata: { content: "golden hour light" } });
+    const empty = node({ id: "tx-3", type: CanvasNodeType.Text, title: "空", metadata: { content: "  " } });
+    const conns: CanvasConnection[] = [
+        { id: "k1", fromNodeId: "tx-2", toNodeId: "img-t" },
+        { id: "k2", fromNodeId: "tx-1", toNodeId: "img-t" },
+        { id: "k3", fromNodeId: "tx-3", toNodeId: "img-t" },
+        { id: "k4", fromNodeId: "tx-1", toNodeId: "vid-t" },
+    ];
+    test("按连线顺序、空文本排除、标题与全文保留", () => {
+        const list = connectedTextInputs("img-t", [imgTarget, t1, t2, empty], conns);
+        expect(list.map((item) => item.nodeId)).toEqual(["tx-2", "tx-1"]);
+        expect(list[0].text).toBe("golden hour light");
+    });
+    test("面板提示词为空时接入文本即完整提示词（文生图）", () => {
+        const context = buildNodeGenerationContext("img-t", [imgTarget, t1], conns, "");
+        expect(context.prompt).toContain("a red cat on a roof");
+        expect(context.textCount).toBe(1);
+    });
+    test("面板补充与接入文本都发送，面板在前（文生视频）", () => {
+        const context = buildNodeGenerationContext("vid-t", [vidTarget, t1], conns, "slow push in");
+        expect(context.prompt.indexOf("slow push in")).toBeLessThan(context.prompt.indexOf("a red cat on a roof"));
     });
 });

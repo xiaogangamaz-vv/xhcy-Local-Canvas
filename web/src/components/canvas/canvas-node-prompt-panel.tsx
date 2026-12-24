@@ -29,7 +29,7 @@ import { sanitizeReferenceOrder, sanitizeReferenceRoles } from "@/lib/canvas/ref
 import { CanvasNodeReferenceBar, type CanvasReferenceAnnotation } from "./canvas-node-reference-bar";
 import type { ReferenceAddPayload } from "@/lib/canvas/reference-sources";
 import { CanvasReferenceLimitBar } from "./canvas-reference-limit-bar";
-import { buildNodeGenerationContext } from "./canvas-node-generation";
+import { buildNodeGenerationContext, connectedTextInputs } from "./canvas-node-generation";
 import { CanvasDubbingDialog } from "./canvas-dubbing-dialog";
 import { audioConfigPatch, buildConfigNodeConfig, textConfigPatch, videoConfigPatch } from "./canvas-config-node-panel";
 import { usePromptAssist } from "./use-prompt-assist";
@@ -205,12 +205,15 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         return context.textInjections?.length ? context.textInjections : null;
     }, [connections, mode, node.id, nodes, prompt]);
 
+    // 连线文本即提示词：接入文本非空时面板可空生成（文生图/文生视频单靠文本生效）。
+    const connectedTexts = useMemo(() => connectedTextInputs(node.id, nodes, connections), [connections, node.id, nodes]);
+    const canGenerate = Boolean(prompt.trim()) || connectedTexts.length > 0;
     const markPoints = mode === "image" ? sanitizeMarkPoints(node.metadata?.markPoints) : [];
     const submit = (options?: CanvasNodeGenerateOptions) => {
         const base = prompt.trim();
         // 标记点选清单随提示词发送（面板有明示 chip，不改用户提示词文本本身）。
         const text = base && markPoints.length ? `${base}\n${buildMarkManifest(markPoints, i18n.language)}` : base;
-        if (!text || isRunning) return;
+        if ((!text && !connectedTexts.length) || isRunning) return;
         // 超限且用户未明确选择「只用前 N 个」时拦截：警告条已说明原因与出口，不静默截断。
         if (overLimit && options?.referenceLimit === undefined) return;
         // 渠道未就绪时发送前拦截：打开配置弹窗并靠面板内的常驻引导说明原因，不让请求发出去撞失败。
@@ -242,7 +245,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
         submit();
     };
     const handleExpandedKeyDownCapture = (event: ReactKeyboardEvent) => {
-        if (!isGenerateShortcut(event) || isRunning || !prompt.trim()) return;
+        if (!isGenerateShortcut(event) || isRunning || !canGenerate) return;
         event.preventDefault();
         event.stopPropagation();
         // 关掉放大窗再走同一提交路径，超限警告条/配置引导在主面板可见，不藏在弹窗后。
@@ -266,7 +269,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                 includesSourceReference={referenceLimitState.includesSourceReference}
                 switchCandidates={overLimit.switchCandidates.map((candidate) => ({ ...candidate, label: modelOptionLabel(globalConfig, candidate.model) }))}
                 disabled={isRunning}
-                useFirstDisabled={!prompt.trim()}
+                useFirstDisabled={!canGenerate}
                 onUseFirst={onUseFirst}
                 onSwitchModel={(model) => onConfigChange(node.id, { model })}
             />
@@ -396,6 +399,22 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
             {/* @ 提及排除只在配置节点 composer 路径生效，本面板不传 mentionText：直连条目按 mode 判定，
                 配置展开条目是上次输入（previous 置灰），与生成侧口径一致。 */}
             <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connections={connections} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} onAddReference={onAddReference} annotation={referenceAnnotation} mode={mode} onFocusNode={onFocusNode} />
+            {connectedTexts.length ? (
+                <div data-connected-texts className="mb-2 rounded-xl border px-3 py-2" style={{ borderColor: theme.toolbar.border, background: theme.node.panel }}>
+                    <div className="text-[11px] font-medium" style={{ color: theme.node.muted }}>
+                        {t("canvas.promptPanel.connectedTextTitle", { count: connectedTexts.length })}
+                    </div>
+                    {connectedTexts.map((item, index) => (
+                        <div key={item.nodeId} className="mt-1 text-xs leading-5" style={{ color: theme.node.text }} title={item.text}>
+                            <span className="font-medium">{t("canvas.promptPanel.connectedTextItem", { index: index + 1, title: item.title || t("canvas.node.untitled") })}</span>
+                            <span className="opacity-80">：{item.text.length > 140 ? `${item.text.slice(0, 140)}…` : item.text}</span>
+                        </div>
+                    ))}
+                    <div className="mt-1 text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                        {prompt.trim() ? t("canvas.promptPanel.connectedTextMergeWithPanel") : t("canvas.promptPanel.connectedTextMergeAlone")}
+                    </div>
+                </div>
+            ) : null}
             <div onKeyDownCapture={handlePromptKeyDownCapture}>
                 <CanvasPromptChipInput
                     value={prompt}
@@ -562,10 +581,10 @@ export function CanvasNodePromptPanel({ node, nodes, connections = [], isRunning
                                 ? { background: theme.error.strong, color: theme.node.panel }
                                 : { background: theme.node.activeStroke, color: theme.node.panel }
                         }
-                        disabled={!isRunning && (!prompt.trim() || Boolean(overLimit))}
+                        disabled={!isRunning && (!canGenerate || Boolean(overLimit))}
                         onMouseDown={(event) => event.stopPropagation()}
                         onClick={() => (isRunning ? onStop(node.id) : submit())}
-                        title={isRunning ? t("canvas.promptPanel.stopGeneration") : overLimit && referenceLimitState ? t("canvas.referenceLimit.generateBlocked", { count: referenceLimitState.referenceCount, limit: overLimit.limit }) : t("canvas.promptPanel.generateWithShortcut")}
+                        title={isRunning ? t("canvas.promptPanel.stopGeneration") : overLimit && referenceLimitState ? t("canvas.referenceLimit.generateBlocked", { count: referenceLimitState.referenceCount, limit: overLimit.limit }) : !canGenerate ? t("canvas.promptPanel.generateNeedsPromptOrText") : t("canvas.promptPanel.generateWithShortcut")}
                         aria-label={isRunning ? t("canvas.promptPanel.stopGeneration") : overLimit && referenceLimitState ? t("canvas.referenceLimit.generateBlocked", { count: referenceLimitState.referenceCount, limit: overLimit.limit }) : t("canvas.promptPanel.generateWithShortcut")}
                     >
                         {isRunning ? (

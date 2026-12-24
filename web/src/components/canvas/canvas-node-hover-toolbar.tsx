@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
 import { Camera, Copy, Download, Ellipsis, FolderPlus, Frame, Grid2x2, Hash, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -149,6 +149,50 @@ export function CanvasNodeHoverToolbar({
     const boundTaskStatus = useGenerationTaskStore((state) => (node?.metadata?.taskId ? state.tasks.find((task) => task.id === node.metadata?.taskId)?.status : undefined));
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [barRef, clampOffset] = useViewportClamp<HTMLDivElement>([node?.id, node?.position.x, node?.position.y, viewport.x, viewport.y, viewport.k]);
+    // 宽面板避让：面板打开时（尤其翻到节点上方）工具条不得横切面板、盖住底行
+    // 模型胶囊/生成按钮。实测面板 rect 与工具条 rect 重叠时把工具条移到面板
+    // 上方 8px；上方空间不足则移到面板下方 8px。面板尺寸/位置变化持续重测。
+    const [panelAvoidY, setPanelAvoidY] = useState(0);
+    const panelAvoidRef = useRef(0);
+    panelAvoidRef.current = panelAvoidY;
+    useLayoutEffect(() => {
+        setPanelAvoidY(0);
+    }, [node?.id]);
+    useEffect(() => {
+        if (!node) return;
+        let raf = 0;
+        const measure = () => {
+            const bar = barRef.current;
+            const panel = document.querySelector<HTMLElement>(`[data-node-panel="${CSS.escape(node.id)}"]`);
+            if (!bar) return;
+            if (!panel) {
+                if (panelAvoidRef.current !== 0) setPanelAvoidY(0);
+                return;
+            }
+            const barRect = bar.getBoundingClientRect();
+            const panelRect = panel.getBoundingClientRect();
+            const overlapX = barRect.left < panelRect.right && barRect.right > panelRect.left;
+            const overlapY = barRect.top < panelRect.bottom && barRect.bottom > panelRect.top;
+            if (!overlapX || !overlapY) return;
+            const shiftUp = panelRect.top - 8 - barRect.bottom;
+            const next = barRect.top + shiftUp >= 12 ? panelAvoidRef.current + shiftUp : panelAvoidRef.current + (panelRect.bottom + 8 - barRect.top);
+            if (Math.abs(next - panelAvoidRef.current) > 0.5) setPanelAvoidY(next);
+        };
+        measure();
+        raf = requestAnimationFrame(measure);
+        const panel = document.querySelector<HTMLElement>(`[data-node-panel="${CSS.escape(node.id)}"]`);
+        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+        if (observer && panel) observer.observe(panel);
+        if (observer && barRef.current) observer.observe(barRef.current);
+        window.addEventListener("resize", measure);
+        const interval = window.setInterval(measure, 400);
+        return () => {
+            cancelAnimationFrame(raf);
+            observer?.disconnect();
+            window.removeEventListener("resize", measure);
+            window.clearInterval(interval);
+        };
+    }, [node, viewport.x, viewport.y, viewport.k, barRef]);
 
     useEffect(() => {
         try {
@@ -363,7 +407,7 @@ export function CanvasNodeHoverToolbar({
                 ref={barRef}
                 className="thin-scrollbar absolute z-[70] flex h-12 max-w-[calc(100vw-24px)] -translate-x-1/2 -translate-y-full items-center overflow-x-auto overflow-y-visible rounded-[18px] border text-[15px]"
                 data-node-toolbar={node.id}
-                style={{ left, top, marginLeft: clampOffset.x, marginTop: clampOffset.y, background: theme.toolbar.surface, color: theme.toolbar.surfaceText, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow, "--xhcy-surface-hover": theme.toolbar.surfaceHover } as CSSProperties}
+                style={{ left, top, marginLeft: clampOffset.x, marginTop: clampOffset.y + panelAvoidY, background: theme.toolbar.surface, color: theme.toolbar.surfaceText, borderColor: theme.toolbar.surfaceBorder, boxShadow: theme.toolbar.surfaceShadow, "--xhcy-surface-hover": theme.toolbar.surfaceHover } as CSSProperties}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
                     if (!imageToolSettingsOpen && !videoToolSettingsOpen) onLeave();

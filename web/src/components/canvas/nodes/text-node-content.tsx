@@ -100,7 +100,7 @@ export function TextContent({
                       .filter((text) => text.id !== primaryTextId)
                       .map((text, index) => <ExpandedTextCard key={text.id} node={node} text={text} index={index} onSetPrimary={() => onSetBatchPrimary?.(text.id)} onDownload={() => onDownloadBatchText?.(text.id)} />)
                 : null}
-            <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl" style={background ? { background } : undefined}>
+            <div className={`flex h-full w-full flex-col rounded-3xl ${isEditingContent ? "overflow-visible" : "overflow-hidden"}`} style={background ? { background } : undefined}>
                 {isEditingContent ? (
                     <>
                         {onMetadataChange ? (
@@ -134,6 +134,8 @@ export function TextContent({
                             onChange={handleContentChange}
                             onBlur={onStopEditing}
                             onSelect={(event) => setSelection({ start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd })}
+                            onMouseUp={(event) => setSelection({ start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd })}
+                            onKeyUp={(event) => setSelection({ start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd })}
                             onKeyDown={(event) => {
                                 if (event.key === "Escape") onStopEditing();
                                 if (onMetadataChange && (event.metaKey || event.ctrlKey) && !event.altKey) {
@@ -526,7 +528,6 @@ function RichFormatToolbar({
     content,
     rich,
     selection,
-    batchRoot,
     onMark,
     onLine,
     onClear,
@@ -558,11 +559,11 @@ function RichFormatToolbar({
         { patch: { quote: true }, icon: <Quote className="size-3.5" />, label: t("canvas.node.richQuote"), active: Boolean(lineFormat?.quote) },
     ];
     const buttonClass = (active: boolean, disabled = false) => `grid size-7 shrink-0 place-items-center rounded-full transition ${disabled ? "cursor-not-allowed opacity-35" : "hover:bg-black/5 dark:hover:bg-white/10"} ${active ? "" : ""}`;
-    const buttonStyle = (active: boolean): React.CSSProperties => ({ color: theme.toolbar.activeText, ...(active ? { background: theme.toolbar.activeBg } : {}) });
+    const buttonStyle = (active: boolean): React.CSSProperties => ({ color: theme.toolbar.activeText, ...(active ? { background: theme.toolbar.activeBg, boxShadow: `inset 0 0 0 1px ${theme.toolbar.activeText}` } : {}) });
     return (
         <div
             data-text-rich-toolbar
-            className={`thin-scrollbar absolute left-2 top-2 z-40 flex items-center gap-0.5 overflow-x-auto rounded-full border px-1 py-0.5 shadow-[0_6px_18px_rgba(28,25,23,.12)] backdrop-blur-md ${batchRoot ? "max-w-[calc(100%-8.5rem)]" : "max-w-[calc(100%-1rem)]"}`}
+            className="absolute left-1/2 top-2 z-40 flex w-max max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-full border px-1 py-0.5 shadow-[0_6px_18px_rgba(28,25,23,.12)] backdrop-blur-md"
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
