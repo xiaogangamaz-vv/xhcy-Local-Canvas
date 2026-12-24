@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { computeMediaSize, extremeMediaRatioOptions, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, readMediaDimensions } from "@/lib/media-size";
-import { GROK_IMAGINE_EXACT_SIZES, GROK_IMAGINE_IMAGE_MODEL_ID, imageRatioSupport, isLayerDecompositionModel, isPlatformImageChannel, isSeedreamV5SizeTierModel, LAYER_DECOMPOSITION_SIZE_TIERS, platformDeclaredQualityValues, platformDeclaresBackground, platformImageModelNote } from "@/services/api/image-platform-compat";
+import { GROK_IMAGINE_EXACT_SIZES, GROK_IMAGINE_IMAGE_MODEL_ID, imageRatioSupport, isLayerDecompositionModel, isPlatformImageChannel, isSeedreamV5SizeTierModel, LAYER_DECOMPOSITION_SIZE_TIERS, platformDeclaredQualityValues, platformDeclaresBackground, platformImageModelNote, platformImageSizeIssue } from "@/services/api/image-platform-compat";
 import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import { GENERATION_COUNT_MAX } from "@/lib/canvas/generation-count";
 
@@ -70,6 +70,12 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const applySize = (scale: string, ratio: string) => onConfigChange("size", computeMediaSize(scale, ratio));
     const selectScale = (scale: string) => applySize(scale, selectedRatio === "auto" ? "1:1" : selectedRatio);
     const selectRatio = (ratio: string) => applySize(selectedScale, ratio);
+    // 平台像素门禁（seedream-v5.5 总像素下限 / seedream-v5-flash 长边上限等）：
+    // 必报组合在面板直接禁用并带原因，不让选到平台才 400；与发送前预检同一口径。
+    const sizeIssueFor = (candidate: string) => (isPlatform && !isGrokExactSize ? platformImageSizeIssue(requestConfig.model, candidate) : undefined);
+    const currentSizeIssue = sizeIssueFor(activeSize);
+    const ratioSizeIssue = (ratio: string) => (ratio === "auto" ? undefined : sizeIssueFor(computeMediaSize(selectedScale, ratio)));
+    const scaleSizeIssue = (scale: string) => (scale === "auto" ? undefined : sizeIssueFor(computeMediaSize(scale, selectedRatio === "auto" ? "1:1" : selectedRatio)));
     const updateDimension = (key: "width" | "height", value: number | null) => {
         const next = Math.max(1, Math.floor(value || dimensions[key] || 1024));
         const width = key === "width" ? next : dimensions.width;
@@ -91,7 +97,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             {isGrokExactSize ? (
                                 <RefSelect theme={theme} value={activeSize} onChange={(value) => onConfigChange("size", value)} options={[...GROK_IMAGINE_EXACT_SIZES.map((value) => ({ value, label: value })), { value: "auto", label: t("settingsPanels.common.auto") }]} />
                             ) : (
-                                <RefSelect theme={theme} value={selectedScale} onChange={selectScale} options={visibleScaleOptions.map((value) => ({ value, label: value === "auto" ? t("settingsPanels.common.auto") : value.toUpperCase() }))} />
+                                <RefSelect theme={theme} value={selectedScale} onChange={selectScale} options={visibleScaleOptions.map((value) => { const issue = scaleSizeIssue(value); return { value, label: value === "auto" ? t("settingsPanels.common.auto") : value.toUpperCase(), disabled: Boolean(issue), title: issue }; })} />
                             )}
                         </div>
                     </div>
@@ -107,14 +113,16 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             <div className="flex rounded-2xl p-1.5" style={{ background: theme.node.fill }}>
                                 {orderedRatios.map((item) => {
                                     const selected = selectedRatio === item.value;
+                                    const issue = ratioSizeIssue(item.value);
                                     return (
-                                        <button key={item.value} type="button" aria-pressed={selected} className="flex min-w-0 flex-1 cursor-pointer flex-col items-center gap-1 rounded-xl px-0.5 py-2 transition hover:opacity-80" style={{ background: selected ? theme.toolbar.activeBg : "transparent", color: selected ? theme.node.text : theme.node.muted }} onMouseDown={(event) => event.stopPropagation()} onClick={() => selectRatio(item.value)}>
+                                        <button key={item.value} type="button" aria-pressed={selected} disabled={Boolean(issue)} title={issue} className="flex min-w-0 flex-1 flex-col items-center gap-1 rounded-xl px-0.5 py-2 transition enabled:cursor-pointer enabled:hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40" style={{ background: selected ? theme.toolbar.activeBg : "transparent", color: selected ? theme.node.text : theme.node.muted }} onMouseDown={(event) => event.stopPropagation()} onClick={() => selectRatio(item.value)}>
                                             {item.value === "auto" ? <span className="grid h-5 place-items-center text-[10px] leading-none">{t("settingsPanels.common.auto")}</span> : <AspectIcon width={item.width} height={item.height} color={selected ? theme.node.text : theme.node.muted} small />}
                                             <span className="text-[11px] leading-none">{item.value === "auto" ? "" : item.value}</span>
                                         </button>
                                     );
                                 })}
                             </div>
+                            {currentSizeIssue ? <div className="text-xs leading-relaxed" style={{ color: theme.node.muted }}>{currentSizeIssue}</div> : null}
                         </div>
                     ) : null}
                     <div>
@@ -259,30 +267,39 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.resolution")}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
-                        {visibleScaleOptions.map((value) => (
-                            <OptionPill key={value} selected={selectedScale === value} theme={theme} onClick={() => selectScale(value)}>
-                                {value === "auto" ? t("settingsPanels.common.auto") : value}
-                            </OptionPill>
-                        ))}
+                        {visibleScaleOptions.map((value) => {
+                            const issue = scaleSizeIssue(value);
+                            return (
+                                <OptionPill key={value} selected={selectedScale === value} disabled={Boolean(issue)} title={issue} theme={theme} onClick={() => selectScale(value)}>
+                                    {value === "auto" ? t("settingsPanels.common.auto") : value}
+                                </OptionPill>
+                            );
+                        })}
                     </div>
                 </div>
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.aspectRatio")}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
-                        {mediaRatioOptions.map((item) => (
-                            <button
-                                key={item.value}
-                                type="button"
-                                className="flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border bg-transparent text-sm transition hover:opacity-80"
-                                style={{ borderColor: selectedRatio === item.value ? theme.node.text : theme.node.stroke, background: "transparent", color: theme.node.text }}
-                                onMouseDown={(event) => event.stopPropagation()}
-                                onClick={() => selectRatio(item.value)}
-                            >
-                                <AspectIcon width={item.width} height={item.height} color={theme.node.text} />
-                                <span>{item.value === "auto" ? t("settingsPanels.common.auto") : item.value}</span>
-                            </button>
-                        ))}
+                        {mediaRatioOptions.map((item) => {
+                            const issue = ratioSizeIssue(item.value);
+                            return (
+                                <button
+                                    key={item.value}
+                                    type="button"
+                                    disabled={Boolean(issue)}
+                                    title={issue}
+                                    className="flex h-[72px] flex-col items-center justify-center gap-1.5 rounded-xl border bg-transparent text-sm transition enabled:cursor-pointer enabled:hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40"
+                                    style={{ borderColor: selectedRatio === item.value ? theme.node.text : theme.node.stroke, background: "transparent", color: theme.node.text }}
+                                    onMouseDown={(event) => event.stopPropagation()}
+                                    onClick={() => selectRatio(item.value)}
+                                >
+                                    <AspectIcon width={item.width} height={item.height} color={theme.node.text} />
+                                    <span>{item.value === "auto" ? t("settingsPanels.common.auto") : item.value}</span>
+                                </button>
+                            );
+                        })}
                     </div>
+                    {currentSizeIssue ? <div className="text-xs leading-relaxed" style={{ color: theme.node.muted }}>{currentSizeIssue}</div> : null}
                 </div>
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.extremeAspectRatio", { defaultValue: "极端比例" })}</SettingTitle>
@@ -392,11 +409,13 @@ export function imageSizeLabel(size: string) {
     return `${scale} · ${ratio}`;
 }
 
-function OptionPill({ selected, theme, onClick, children }: { selected: boolean; theme: CanvasTheme; onClick: () => void; children: ReactNode }) {
+function OptionPill({ selected, theme, onClick, children, disabled = false, title }: { selected: boolean; theme: CanvasTheme; onClick: () => void; children: ReactNode; disabled?: boolean; title?: string }) {
     return (
         <button
             type="button"
-            className="h-9 cursor-pointer rounded-full border px-2 text-sm transition hover:opacity-80"
+            disabled={disabled}
+            title={title}
+            className="h-9 rounded-full border px-2 text-sm transition enabled:cursor-pointer enabled:hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40"
             style={{ background: "transparent", borderColor: selected ? theme.node.text : theme.node.stroke, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onClick={onClick}
@@ -520,12 +539,12 @@ export function AspectIcon({ width, height, color, small = false }: { width: num
 }
 
 /** 参考图同款下拉：整行填充底、圆角、右箭头。 */
-export function RefSelect({ theme, value, options, onChange, disabled = false }: { theme: CanvasTheme; value: string; options: { value: string; label: string }[]; onChange: (value: string) => void; disabled?: boolean }) {
+export function RefSelect({ theme, value, options, onChange, disabled = false }: { theme: CanvasTheme; value: string; options: { value: string; label: string; disabled?: boolean; title?: string }[]; onChange: (value: string) => void; disabled?: boolean }) {
     return (
         <label className="relative flex h-11 min-w-0 items-center rounded-xl border" style={{ background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text }}>
             <select value={value} disabled={disabled} className="h-full w-full min-w-0 cursor-pointer appearance-none bg-transparent px-3.5 pr-9 text-sm font-medium outline-none" style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()} onChange={(event) => onChange(event.target.value)}>
                 {options.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
+                    <option key={option.value} value={option.value} disabled={option.disabled} title={option.title}>{option.label}</option>
                 ))}
             </select>
             <ChevronDown className="pointer-events-none absolute right-3 size-4 opacity-60" />

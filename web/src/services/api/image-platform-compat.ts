@@ -188,8 +188,7 @@ export const GROK_IMAGINE_EXACT_SIZES = ["1024x1024", "1536x1024", "1024x1536", 
  * seedream-v5-flash / seedream-v5-pro 分辨率档位声明（2026-12-21 广场文案口径未核实：
  * flash 文案原文 1K/1.5K/2K，pro 文案只说输出 2K 高清、档位按同家族声明）：
  * 画布尺寸仍以像素框下发（保比例信息，不编造档位字段拼法）；面板隐藏 4K 档、
- * 1.5K 无像素预设入口未接并明示，组装对 4K 预设框发送前拦截。手动 W/H 像素框
- * 无文案像素阈值，不拦截、撞平台原文显形。
+ * 1.5K 无像素预设入口未接并明示，组装对 4K 预设框发送前拦截。
  */
 export const SEEDREAM_V5_SIZE_TIER_MODEL_IDS = ["seedream-v5-flash", "seedream-v5-pro"] as const;
 export const SEEDREAM_V5_SIZE_TIERS = ["1K", "1.5K", "2K"] as const;
@@ -198,19 +197,65 @@ export function isSeedreamV5SizeTierModel(model: string | undefined | null): boo
     return Boolean(model) && (SEEDREAM_V5_SIZE_TIER_MODEL_IDS as readonly string[]).includes(model!.trim());
 }
 
-/** 平台渠道尺寸约束预检（grok 精确分辨率 / seedream 档位上限）；无约束或无 size 时放行。 */
-export function assertPlatformImageSize(model: string, size?: string): void {
+/**
+ * seedream 像素框门禁（平台 relay/billing/ratio/image.go 代码登记，2026-12-24 核对）：
+ * - seedream-v5.5：像素框总像素 921,600–8,294,400。画布 1K 档 3:4（768x1024）与
+ *   4:3（1024x768）只有 786,432 像素，低于下限必被平台 400 size_not_supported；
+ * - seedream-v5-flash：长边 ≤2048 且总像素 ≤4,194,304（2048x2048）。画布 2K 档
+ *   21:9 / 9:21 预设框长边 2688，越界必被拒绝（此前只拦 4K 预设、漏了这两格）。
+ * 手动 W/H 与预设框同口径拦截，报错点名模型、当前框与改选建议，不静默换尺寸。
+ */
+export const SEEDREAM_V55_MODEL_ID = "seedream-v5.5";
+export const SEEDREAM_V55_MIN_PIXELS = 921_600;
+export const SEEDREAM_V55_MAX_PIXELS = 8_294_400;
+export const SEEDREAM_V5_FLASH_MODEL_ID = "seedream-v5-flash";
+export const SEEDREAM_V5_FLASH_MAX_LONG_SIDE = 2048;
+export const SEEDREAM_V5_FLASH_MAX_PIXELS = 4_194_304;
+
+function formatPixels(value: number): string {
+    return value.toLocaleString("en-US");
+}
+
+/**
+ * 平台渠道尺寸约束检查：返回中文问题说明（面板禁用/提示与发送前预检共用同一口径），
+ * 无约束或无 size 时返回 undefined。比例串 / 档位 token 不是像素框，不在此拦截。
+ */
+export function platformImageSizeIssue(model: string, size?: string): string | undefined {
     const value = (size || "").trim();
-    if (!value || value.toLowerCase() === "auto") return;
+    if (!value || value.toLowerCase() === "auto") return undefined;
     if (model === GROK_IMAGINE_IMAGE_MODEL_ID && !(GROK_IMAGINE_EXACT_SIZES as readonly string[]).includes(value)) {
-        throw new Error(`平台 ${model} 模型只支持精确分辨率 ${GROK_IMAGINE_EXACT_SIZES.join(" / ")}（广场文案口径，未核实），当前 size=${value}，请改选其中一组`);
+        return `平台 ${model} 模型只支持精确分辨率 ${GROK_IMAGINE_EXACT_SIZES.join(" / ")}（广场文案口径，未核实），当前 size=${value}，请改选其中一组`;
     }
     if (isSeedreamV5SizeTierModel(model)) {
         const preset = presetForPixelBox(value);
         if (preset?.scale === "4k") {
-            throw new Error(`平台 ${model} 模型分辨率档位为 ${SEEDREAM_V5_SIZE_TIERS.join(" / ")}（广场文案口径，未核实），当前选了 4K 档（${value}），请改选 2K 或以下`);
+            return `平台 ${model} 模型分辨率档位为 ${SEEDREAM_V5_SIZE_TIERS.join(" / ")}（广场文案口径，未核实），当前选了 4K 档（${value}），请改选 2K 或以下`;
         }
     }
+    const pixels = parsePixelSize(value);
+    if (!pixels) return undefined;
+    const total = pixels.width * pixels.height;
+    if (model === SEEDREAM_V55_MODEL_ID) {
+        if (total < SEEDREAM_V55_MIN_PIXELS) {
+            return `平台 ${model} 模型当前尺寸 ${value}（${formatPixels(total)} 像素）低于总像素下限 ${formatPixels(SEEDREAM_V55_MIN_PIXELS)}，请改选 2K 档或换比例（1K 的 3:4 / 4:3 不可用）`;
+        }
+        if (total > SEEDREAM_V55_MAX_PIXELS) {
+            return `平台 ${model} 模型当前尺寸 ${value}（${formatPixels(total)} 像素）超过总像素上限 ${formatPixels(SEEDREAM_V55_MAX_PIXELS)}，请改选更低档位或缩小尺寸`;
+        }
+    }
+    if (model === SEEDREAM_V5_FLASH_MODEL_ID) {
+        const longSide = Math.max(pixels.width, pixels.height);
+        if (longSide > SEEDREAM_V5_FLASH_MAX_LONG_SIDE || total > SEEDREAM_V5_FLASH_MAX_PIXELS) {
+            return `平台 ${model} 模型当前尺寸 ${value} 超出上限（长边 ≤${SEEDREAM_V5_FLASH_MAX_LONG_SIDE}、总像素 ≤${formatPixels(SEEDREAM_V5_FLASH_MAX_PIXELS)}），请改选 1K 档或换比例（2K 的 21:9 / 9:21 不可用）`;
+        }
+    }
+    return undefined;
+}
+
+/** 平台渠道尺寸约束预检（grok 精确分辨率 / seedream 像素门禁）；无约束或无 size 时放行。 */
+export function assertPlatformImageSize(model: string, size?: string): void {
+    const issue = platformImageSizeIssue(model, size);
+    if (issue) throw new Error(issue);
 }
 
 /**
@@ -230,7 +275,7 @@ const PLATFORM_IMAGE_MODEL_NOTES: Record<string, PlatformImageModelNote> = {
     },
     "seedream-v5-flash": {
         key: "settingsPanels.image.modelNotes.seedreamV5Flash",
-        defaultText: "文案口径（未核实、付费未验）：参考图最多 10 张，分辨率档位 1K/1.5K/2K。画布按像素框下发，1.5K 档位入口未接，4K 已隐藏且发送前拦截；quality 文案未提，未声明不下发。",
+        defaultText: "文案口径（未核实、付费未验）：参考图最多 10 张，分辨率档位 1K/1.5K/2K。画布按像素框下发，1.5K 档位入口未接，4K 已隐藏；长边超过 2048 的尺寸（如 2K 的 21:9 / 9:21）面板禁用且发送前拦截；quality 文案未提，未声明不下发。",
     },
     "seedream-v5-pro": {
         key: "settingsPanels.image.modelNotes.seedreamV5Pro",

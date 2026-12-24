@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { AxiosError, CanceledError } from "axios";
 
-import { assertPlatformImageSize, buildLayerDecompositionBody, buildPlatformGenerationBody, GROK_IMAGINE_EXACT_SIZES, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, normalizeLayerSizeTier, isPlatformImageChannel, LAYER_DECOMPOSITION_MAX_LAYERS, LAYER_DECOMPOSITION_SIZE_TIERS, parseLayerDecompositionPayload, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformImageModelNote, platformRequestRuns, SEEDREAM_V5_SIZE_TIERS, supportsExtremeImageRatio } from "./image-platform-compat";
+import { assertPlatformImageSize, buildLayerDecompositionBody, buildPlatformGenerationBody, GROK_IMAGINE_EXACT_SIZES, imageRatioSupport, isExtremeImageRatio, isLayerDecompositionModel, isNetworkLayerFailure, normalizeLayerSizeTier, isPlatformImageChannel, LAYER_DECOMPOSITION_MAX_LAYERS, LAYER_DECOMPOSITION_SIZE_TIERS, parseLayerDecompositionPayload, platformAspectParams, platformDeclaredQualityValues, platformExtraParamFields, platformImageModelNote, platformImageSizeIssue, platformRequestRuns, SEEDREAM_V5_FLASH_MAX_LONG_SIDE, SEEDREAM_V5_FLASH_MAX_PIXELS, SEEDREAM_V5_SIZE_TIERS, SEEDREAM_V55_MAX_PIXELS, SEEDREAM_V55_MIN_PIXELS, supportsExtremeImageRatio } from "./image-platform-compat";
 
 describe("isPlatformImageChannel", () => {
     test("matches the exact host with or without path and scheme variants", () => {
@@ -359,8 +359,48 @@ describe("P1 泳道 B 图像侧声明（2026-12-21 文案口径，未核实）",
             expect(() => buildPlatformGenerationBody({ model, prompt: "p", size: "2880x2880" })).toThrow(/分辨率档位为 1K \/ 1\.5K \/ 2K/);
             expect(platformImageModelNote(model)?.defaultText).toContain("最多 10 张");
         }
-        // 手动像素框无文案阈值不拦截。
+        // 手动像素框在长边/总像素上限内不拦截。
         expect(() => assertPlatformImageSize("seedream-v5-flash", "1600x1600")).not.toThrow();
+    });
+
+    test("seedream-v5.5：总像素下限 921,600 预检，1K 的 3:4/4:3 必报组合发送前拦截", () => {
+        expect(SEEDREAM_V55_MIN_PIXELS).toBe(921600);
+        expect(SEEDREAM_V55_MAX_PIXELS).toBe(8294400);
+        // 漏网组合：1K 3:4 / 4:3 预设框 786,432 像素，低于下限。
+        for (const size of ["768x1024", "1024x768"]) {
+            expect(() => assertPlatformImageSize("seedream-v5.5", size)).toThrow(/seedream-v5\.5.*低于总像素下限 921,600.*改选 2K/);
+            expect(() => buildPlatformGenerationBody({ model: "seedream-v5.5", prompt: "p", size })).toThrow(/低于总像素下限/);
+            expect(platformImageSizeIssue("seedream-v5.5", size)).toContain(size);
+        }
+        // 手动 W/H 同拦；边界值放行（960x960=921,600 下限、2880x2880=8,294,400 上限）。
+        expect(() => assertPlatformImageSize("seedream-v5.5", "800x1000")).toThrow(/低于总像素下限/);
+        expect(() => assertPlatformImageSize("seedream-v5.5", "3840x3840")).toThrow(/超过总像素上限 8,294,400/);
+        for (const size of ["960x960", "2880x2880", "1024x1024", "1536x2048", "2048x1536"]) {
+            expect(() => assertPlatformImageSize("seedream-v5.5", size)).not.toThrow();
+            expect(platformImageSizeIssue("seedream-v5.5", size)).toBeUndefined();
+        }
+        // auto / 比例串不拦截；其他模型同尺寸不误拦。
+        expect(platformImageSizeIssue("seedream-v5.5", "auto")).toBeUndefined();
+        expect(platformImageSizeIssue("seedream-v5.5", "3:4")).toBeUndefined();
+        expect(() => assertPlatformImageSize("gpt-image-2.5", "768x1024")).not.toThrow();
+    });
+
+    test("seedream-v5-flash：长边 ≤2048 预检，2K 的 21:9/9:21 漏网组合发送前拦截", () => {
+        expect(SEEDREAM_V5_FLASH_MAX_LONG_SIDE).toBe(2048);
+        expect(SEEDREAM_V5_FLASH_MAX_PIXELS).toBe(4194304);
+        for (const size of ["2688x1152", "1152x2688"]) {
+            expect(() => assertPlatformImageSize("seedream-v5-flash", size)).toThrow(/seedream-v5-flash.*长边 ≤2048.*2K 的 21:9 \/ 9:21 不可用/);
+            expect(() => buildPlatformGenerationBody({ model: "seedream-v5-flash", prompt: "p", size })).toThrow(/超出上限/);
+        }
+        // 手动 W/H 同拦；边界与正常组合放行（2048x2048 恰为上限、2K 其余预设、1K 21:9）。
+        expect(() => assertPlatformImageSize("seedream-v5-flash", "2049x1024")).toThrow(/超出上限/);
+        for (const size of ["2048x2048", "2048x1536", "1536x2048", "2016x864", "864x2016", "1024x1024"]) {
+            expect(() => assertPlatformImageSize("seedream-v5-flash", size)).not.toThrow();
+            expect(platformImageSizeIssue("seedream-v5-flash", size)).toBeUndefined();
+        }
+        // pro 不套 flash 长边上限（只拦 4K 预设）；auto 不拦截。
+        expect(() => assertPlatformImageSize("seedream-v5-pro", "2688x1152")).not.toThrow();
+        expect(platformImageSizeIssue("seedream-v5-flash", "auto")).toBeUndefined();
     });
 
     test("gpt-image-2-vip：与 gpt-image 家族同 extra 声明，任意 size 比例明示", () => {
