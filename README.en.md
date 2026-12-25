@@ -8,6 +8,13 @@
 
 <p align="center"><a href="README.md">简体中文</a> | English</p>
 
+<p align="center">
+  <a href="https://github.com/xiaogangamaz-vv/xhcy-Local-Canvas/stargazers"><img src="https://img.shields.io/github/stars/xiaogangamaz-vv/xhcy-Local-Canvas?style=flat-square" alt="Stars"></a>
+  <a href="https://github.com/xiaogangamaz-vv/xhcy-Local-Canvas/network/members"><img src="https://img.shields.io/github/forks/xiaogangamaz-vv/xhcy-Local-Canvas?style=flat-square" alt="Forks"></a>
+  <a href="https://github.com/xiaogangamaz-vv/xhcy-Local-Canvas/commits/main"><img src="https://img.shields.io/github/last-commit/xiaogangamaz-vv/xhcy-Local-Canvas?style=flat-square" alt="Last commit"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-%E6%98%9F%E7%81%AB%E7%94%BB%E5%B8%83%E8%AE%B8%E5%8F%AF%E8%AF%81-blue?style=flat-square" alt="License: Xinghuo Canvas License"></a>
+</p>
+
 ---
 
 ## What is this
@@ -16,15 +23,9 @@ Xinghuo Canvas is an AI visual creation workbench that runs in your browser. It 
 
 Models come through the preset [ai.xhcyai.org](https://ai.xhcyai.org) relay: no need to hunt for a provider or fill in a Base URL — enter an API key and you are ready, and the models your key can use sync into the canvas automatically. The canvas itself does not collect payment and does not record your key (the key stays in your browser's local storage).
 
-### Models and pricing: ai.xhcyai.org
+## 🧡 Sponsors
 
-Xinghuo Canvas presets [ai.xhcyai.org](https://ai.xhcyai.org) as its model relay. Image, video, text, and audio models all sit under one key: create a key at ai.xhcyai.org, paste it into the canvas Settings, and the model list syncs automatically — pick a model and generate, with billing settled in your ai.xhcyai.org account.
-
-Example public prices (see the [model plaza](https://ai.xhcyai.org/models) for live listings):
-
-- Nano Banana 3: ¥0.16/image at 1K / 2K, ¥0.30/image at 4K, ¥0.40/image at 8K
-- MAGI-2 (1080p, native audio): ¥0.65/second
-- Kling 4.5 Preview: from ¥1.40/second
+Thanks to [ai.xhcyai.org](https://ai.xhcyai.org) for sponsoring this project! ai.xhcyai.org is an API relay focused on AI image and video generation, and Xinghuo Canvas comes preset for it: open Settings, enter an API key, and you are ready — the model list syncs automatically, with no provider hunting and no Base URL to fill in. Image, video, audio, and text models all run through one interface, pay-as-you-go with no monthly fee (NB3 images from ¥0.16 each, Kling video from ¥1.40/second; prices subject to the [model plaza](https://ai.xhcyai.org/models) listings). Sign up via the [registration link](https://ai.xhcyai.org) to get started, with billing settled in your ai.xhcyai.org account.
 
 Promotions follow the announcements on ai.xhcyai.org.
 <!-- Promotion placeholder: campaign name / discount or credit / eligible models / dates to be filled in once confirmed; no specific figures until then. -->

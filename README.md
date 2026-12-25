@@ -8,6 +8,13 @@
 
 <p align="center">简体中文 | <a href="README.en.md">English</a></p>
 
+<p align="center">
+  <a href="https://github.com/xiaogangamaz-vv/xhcy-Local-Canvas/stargazers"><img src="https://img.shields.io/github/stars/xiaogangamaz-vv/xhcy-Local-Canvas?style=flat-square" alt="Stars"></a>
+  <a href="https://github.com/xiaogangamaz-vv/xhcy-Local-Canvas/network/members"><img src="https://img.shields.io/github/forks/xiaogangamaz-vv/xhcy-Local-Canvas?style=flat-square" alt="Forks"></a>
+  <a href="https://github.com/xiaogangamaz-vv/xhcy-Local-Canvas/commits/main"><img src="https://img.shields.io/github/last-commit/xiaogangamaz-vv/xhcy-Local-Canvas?style=flat-square" alt="Last commit"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-%E6%98%9F%E7%81%AB%E7%94%BB%E5%B8%83%E8%AE%B8%E5%8F%AF%E8%AF%81-blue?style=flat-square" alt="License: 星火画布许可证"></a>
+</p>
+
 ---
 
 ## 这是什么
@@ -16,15 +23,9 @@
 
 模型通过预置的 [ai.xhcyai.org](https://ai.xhcyai.org) 中转站接入：不用自己找渠道、不用填 Base URL，填入 API Key 就能用，Key 能用的模型会自动同步进画布。画布本身不代收费用、不记录你的密钥（Key 只保存在你浏览器本地）。
 
-### 模型与价格：ai.xhcyai.org
+## 🧡 赞助与支持
 
-星火画布预置 [ai.xhcyai.org](https://ai.xhcyai.org) 作为模型中转站。图片、视频、文本、音频模型都在同一个 Key 下，在 ai.xhcyai.org 创建 Key 后填进画布「配置」，模型列表自动同步，选模型即可生成，费用在 ai.xhcyai.org 账户里统一结算。
-
-公开价格举例（以[模型广场](https://ai.xhcyai.org/models)实时公示为准）：
-
-- Nano Banana 3：1K / 2K ¥0.16/张、4K ¥0.30/张、8K ¥0.40/张
-- MAGI-2（1080p、原生带音频）：¥0.65/秒
-- Kling 4.5 Preview：¥1.40/秒起
+感谢 [ai.xhcyai.org](https://ai.xhcyai.org) 赞助了本项目！ai.xhcyai.org 是专注 AI 图片/视频生成的 API 中转站，星火画布已预置接入：打开配置填入 API Key 即可使用，模型列表自动同步，无需自己找渠道、不用填 Base URL。图片、视频、音频、文本模型一套接口通吃，按量付费、无月费（NB3 生图 ¥0.16/张起、Kling 视频 ¥1.40/秒起，价格以[模型广场](https://ai.xhcyai.org/models)公示为准）。通过[注册链接](https://ai.xhcyai.org)开通即可开用，费用在 ai.xhcyai.org 账户里统一结算。
 
 优惠活动以 ai.xhcyai.org 站内公告为准。
 <!-- 优惠活动占位：活动名称/折扣或赠额/适用模型/起止时间待确认后填入此处，确认前不写具体数字。 -->
