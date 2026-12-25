@@ -10,7 +10,7 @@
  *   同镜分割段之间是连续源，永远硬切（中间段停用时是跳切）。
  * - 产物缺失/无产物/无媒体的段不跳过：标记 placeholder 占位（黑场+镜号文案），
  *   时长照常计入，原因如实带出（product-missing / no-product / no-media）。
- *   productMissing 即使还有另一类产物残存也占位——成片引用的产物已删，
+ *   productMissing/videoProductMissing 即使还有静帧残存也占位——成片引用的视频已删，
  *   拿残存图冒充成片会掩盖源缺失（与 missingReport 同口径）。
  * - 轨隐藏（trackHidden）只隐藏画面，时长与声音照常；静音口径 audible =
  *   !muted && !trackMuted。字幕轨隐藏时 cuesSuppressed，文本轨隐藏时 textSuppressed，
@@ -151,7 +151,7 @@ const PLACEHOLDER_LABEL: Record<SequencePreviewPlaceholderReason, string> = {
 };
 
 function placeholderOf(shot: SequenceShotClip): SequencePreviewSegment["placeholder"] {
-    const reason: SequencePreviewPlaceholderReason | undefined = shot.productMissing ? "product-missing" : !shot.productNodeId ? "no-product" : !shot.thumbnail?.storageKey && !shot.thumbnail?.contentUrl ? "no-media" : undefined;
+    const reason: SequencePreviewPlaceholderReason | undefined = shot.productMissing || shot.videoProductMissing ? "product-missing" : !shot.productNodeId ? "no-product" : !shot.thumbnail?.storageKey && !shot.thumbnail?.contentUrl ? "no-media" : undefined;
     return reason ? { reason, label: `第 ${shot.no} 镜 · ${PLACEHOLDER_LABEL[reason]}` } : undefined;
 }
 

@@ -5,8 +5,11 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { exportEdlPackageZip } from "@/lib/canvas/edl-export";
+import { boardRawVideoNodes, exportAdoptedDelivery, exportRawVideos } from "@/lib/canvas/canvas-export";
+import { adoptedNodesView, buildDeliveryManifest, confirmDeliveryBaseline, diffDeliveryManifests, type DeliveryManifest } from "@/lib/canvas/delivery-manifest";
 import { exportFcpxmlPackageZip } from "@/lib/canvas/fcpxml-export";
-import { exportJianyingDraftZip } from "@/lib/canvas/jianying-draft";
+import { exportJianyingDraftZipStrict } from "@/lib/canvas/jianying-draft";
+import { findStoryboardMirrorNodes } from "@/lib/canvas/storyboard-mirror";
 import { buildJianyingProject, buildProjectFromFilmSequence, type ExportReportEntry, type JianyingClip, type JianyingProject, type JianyingSkip, type JianyingSubtitle } from "@/lib/canvas/jianying-project";
 import { exportPremierePackageZip } from "@/lib/canvas/premiere-export";
 import { resolveSequenceFrame } from "@/lib/canvas/sequence-frame";
@@ -17,6 +20,7 @@ import { saveAs } from "file-saver";
 import { downloadSubtitleSrt } from "@/lib/canvas/subtitle-export";
 import { downloadShotListHtml } from "@/lib/canvas/shot-list-export";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
 import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
 
 type Props = {
@@ -29,6 +33,12 @@ type Props = {
      * 文本片段/缺失报告全带上）；不传时沿用节点顺序导出口径。集成方从项目数据透传。
      */
     sequenceEdits?: SequenceEdits;
+    /** 全项目节点（A5）：分镜表范围判定与选表用；nodes 仍为勾选范围（节点顺序模式）。 */
+    allNodes?: CanvasNodeData[];
+    /** C3 交付清单身份与已确认基线；确认交接后经 onConfirmDelivery 回写项目。 */
+    projectId?: string;
+    deliveryBaselines?: Record<string, DeliveryManifest>;
+    onConfirmDelivery?: (baselines: Record<string, DeliveryManifest>) => void;
 };
 
 type ProjectExtras = {
@@ -74,9 +84,9 @@ function removeItem(setter: Dispatch<SetStateAction<JianyingClip[]>>, id: string
     setter((current) => current.filter((clip) => rowId(clip) !== id));
 }
 
-export function JianyingExportDialog({ open, nodes, connections, onClose, sequenceEdits }: Props) {
+export function JianyingExportDialog({ open, nodes, connections, onClose, sequenceEdits, allNodes, projectId, deliveryBaselines, onConfirmDelivery }: Props) {
     const { t } = useTranslation();
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [loading, setLoading] = useState(false);
     const [draftName, setDraftName] = useState("");
@@ -88,6 +98,8 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
     const [exporting, setExporting] = useState(false);
     const [extras, setExtras] = useState<ProjectExtras>({});
     const [timelineMode, setTimelineMode] = useState(false);
+    const [boardNodeId, setBoardNodeId] = useState<string | undefined>(undefined);
+    const boards = useMemo(() => findStoryboardMirrorNodes(allNodes ?? nodes), [allNodes, nodes]);
     const [lastReport, setLastReport] = useState<ExportReportEntry[]>([]);
     // MP4 成片（泳道 D）：film 保留供合成计划现算；进度/取消/能力探针独立状态。
     const [film, setFilm] = useState<FilmSequence | null>(null);
@@ -100,8 +112,10 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
     const mp4Plan = useMemo(() => (film ? buildMp4ExportPlan(film, { resolution: mp4Resolution, fps: mp4Fps }) : null), [film, mp4Resolution, mp4Fps]);
 
     // 打开时才按当时的画布数据构建一次工程；构建期间画布数据变化不重置用户已调整的顺序。
-    const propsRef = useRef({ nodes, connections, sequenceEdits });
-    propsRef.current = { nodes, connections, sequenceEdits };
+    const propsRef = useRef({ nodes, connections, sequenceEdits, allNodes, projectId, deliveryBaselines });
+    propsRef.current = { nodes, connections, sequenceEdits, allNodes, projectId, deliveryBaselines };
+    // C3：本次已生成（未确认交接）的交付清单；生成包不推进基线。
+    const [generatedDelivery, setGeneratedDelivery] = useState<DeliveryManifest | null>(null);
     useEffect(() => {
         if (!open) return;
         let cancelled = false;
@@ -118,11 +132,12 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
         setFilm(null);
         setMp4Progress(null);
         setMp4Degradations([]);
+        setGeneratedDelivery(null);
         void probeMp4ExportSupport().then(setMp4Support);
         const fallbackName = t("canvas.jianying.defaultName");
         // 时间线模式：传入 sequenceEdits 且画布有分镜镜像时按成片序列组装，
         // 缺失/停用/隐藏清单在导出前就展示（extras.exportReport），不静默剔除。
-        const film = propsRef.current.sequenceEdits !== undefined ? assembleFilmSequence(propsRef.current.nodes, propsRef.current.sequenceEdits) : null;
+        const film = propsRef.current.sequenceEdits !== undefined ? assembleFilmSequence(propsRef.current.allNodes ?? propsRef.current.nodes, propsRef.current.sequenceEdits, useCanvasChromeStore.getState().currentBoardNodeId || undefined) : null;
         if (film) {
             const { project, report } = buildProjectFromFilmSequence(film, propsRef.current.nodes, fallbackName);
             setClips(project.clips);
@@ -130,6 +145,7 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
             setSubtitles(project.subtitles ?? []);
             setExtras({ textClips: project.textClips, trackStates: project.trackStates, missingReport: project.missingReport, exportReport: report });
             setTimelineMode(true);
+            setBoardNodeId(film.storyboardNodeId);
             setFilm(film);
             setDraftName(project.clips[0]?.title || project.name || fallbackName);
             setLoading(false);
@@ -156,6 +172,65 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
         };
     }, [open, message, t]);
 
+    // A5：多张分镜表必须明确选择一张，切换后按该表范围重组，不无提示采用第一张。
+    const switchBoard = (nextBoardId: string) => {
+        const nextFilm = assembleFilmSequence(propsRef.current.allNodes ?? propsRef.current.nodes, propsRef.current.sequenceEdits, nextBoardId);
+        if (!nextFilm) {
+            message.error(t("canvas.jianying.boardGone", { defaultValue: "所选分镜表已不在画布上，未切换导出范围" }));
+            return;
+        }
+        const { project, report } = buildProjectFromFilmSequence(nextFilm, propsRef.current.allNodes ?? propsRef.current.nodes, draftName || t("canvas.jianying.defaultName"));
+        setBoardNodeId(nextBoardId);
+        useCanvasChromeStore.getState().setCurrentBoardNodeId(nextBoardId);
+        setFilm(nextFilm);
+        setClips(project.clips);
+        setAudioClips(project.audioClips ?? []);
+        setSubtitles(project.subtitles ?? []);
+        setExtras({ textClips: project.textClips, trackStates: project.trackStates, missingReport: project.missingReport, exportReport: report });
+        setLastReport([]);
+    };
+
+    // B4 双模式：按选中节点只处理勾选项；按分镜表从全项目按所选表组装（无 sequenceEdits 也按分镜序）。
+    const switchToNodeMode = () => {
+        setLoading(true);
+        buildJianyingProject(propsRef.current.nodes, propsRef.current.connections, draftName || t("canvas.jianying.defaultName"))
+            .then(({ project, skipped: skippedNodes }) => {
+                setClips(project.clips);
+                setAudioClips(project.audioClips ?? []);
+                setSubtitles(project.subtitles ?? []);
+                setUnalignedSubtitles(project.unalignedSubtitleCount ?? 0);
+                setSkipped(skippedNodes);
+                setExtras({});
+                setTimelineMode(false);
+                setFilm(null);
+                setLastReport([]);
+            })
+            .catch((error) => message.error(t("canvas.jianying.failed", { error: error instanceof Error ? error.message : String(error) })))
+            .finally(() => setLoading(false));
+    };
+    const switchToBoardMode = () => {
+        const all = propsRef.current.allNodes ?? propsRef.current.nodes;
+        const current = useCanvasChromeStore.getState().currentBoardNodeId || boardNodeId;
+        const nextFilm = assembleFilmSequence(all, propsRef.current.sequenceEdits, current || undefined);
+        if (!nextFilm) {
+            message.warning(t("canvas.jianying.selectBoardFirst", { defaultValue: "项目有多张分镜表，请先在下方明确选择一张" }));
+            setTimelineMode(true);
+            return;
+        }
+        const { project, report } = buildProjectFromFilmSequence(nextFilm, all, draftName || t("canvas.jianying.defaultName"));
+        setBoardNodeId(nextFilm.storyboardNodeId);
+        useCanvasChromeStore.getState().setCurrentBoardNodeId(nextFilm.storyboardNodeId);
+        setFilm(nextFilm);
+        setClips(project.clips);
+        setAudioClips(project.audioClips ?? []);
+        setSubtitles(project.subtitles ?? []);
+        setUnalignedSubtitles(0);
+        setSkipped([]);
+        setExtras({ textClips: project.textClips, trackStates: project.trackStates, missingReport: project.missingReport, exportReport: report });
+        setTimelineMode(true);
+        setLastReport([]);
+    };
+
     const setClipDuration = (id: string, seconds: number | null) => {
         if (seconds == null || !Number.isFinite(seconds)) return;
         setClips((current) => current.map((clip) => (rowId(clip) === id ? { ...clip, durationSec: Math.min(60, Math.max(0.5, seconds)) } : clip)));
@@ -179,12 +254,38 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
         if (!clips.length) return;
         setExporting(true);
         try {
+            // A5：剪映/CapCut 走严格交付入口（缺必要视频/越界不下载，缺音轨先确认）；
+            // Premiere/FCPXML/EDL 保留普通部分导出行为。
+            if (kind === "jianying" || kind === "capcut") {
+                const target = kind === "capcut" ? "capcut" : "jianying";
+                let strict = await exportJianyingDraftZipStrict(project, name, target);
+                if (strict.status === "needs_audio_confirmation") {
+                    const confirmed = await new Promise<boolean>((resolve) => {
+                        modal.confirm({
+                            title: t("canvas.jianying.audioMissingTitle", { defaultValue: "可选音轨缺失" }),
+                            content: strict.report.map((entry) => entry.message).join("；"),
+                            okText: t("canvas.jianying.audioMissingOk", { defaultValue: "不带缺失音轨导出" }),
+                            cancelText: t("common.cancel"),
+                            onOk: () => resolve(true),
+                            onCancel: () => resolve(false),
+                        });
+                    });
+                    if (!confirmed) { setLastReport(strict.report); return; }
+                    strict = await exportJianyingDraftZipStrict(project, name, target, { confirmMissingAudio: true });
+                }
+                setLastReport(strict.report);
+                if (strict.status === "blocked") {
+                    message.error(t("canvas.jianying.strictBlocked", { defaultValue: "严格交付检查未通过，未下载草稿，请按下方清单返回修改" }));
+                } else if (strict.report.length) {
+                    message.warning(t("timeline4d.reportKeptOpen"));
+                } else {
+                    message.success(t("timeline4d.success", { count: strict.exported }));
+                    onClose();
+                }
+                return;
+            }
             const result =
-                kind === "jianying"
-                    ? await exportJianyingDraftZip(project, name)
-                    : kind === "capcut"
-                      ? await exportJianyingDraftZip(project, name, "capcut")
-                      : kind === "premiere"
+                kind === "premiere"
                         ? await exportPremierePackageZip(project, name)
                         : kind === "fcpxml"
                           ? await exportFcpxmlPackageZip(project, name)
@@ -204,6 +305,104 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
         } finally {
             setExporting(false);
         }
+    };
+
+    // B5 按场原片包：只含本场确认镜头当前主槽，缺失走部分导出确认，附 manifest 对账。
+    const handleExportBoardRaw = async () => {
+        if (!film) return;
+        const all = propsRef.current.allNodes ?? propsRef.current.nodes;
+        const { nodes: rawNodes, shotByNodeId } = boardRawVideoNodes(all, film.storyboardNodeId);
+        const name = `${draftName.trim() || t("canvas.jianying.defaultName")}-原片`;
+        const result = await exportRawVideos(rawNodes, name, { shotByNodeId });
+        if (result.status === "all_failed") {
+            message.error(t("canvas.sidePanel.rawAllFailed", { defaultValue: "所选视频全部取不到有效原片，未下载。缺失：{{names}}", names: result.manifest.skipped.map((item) => item.title).join("、") }));
+            return;
+        }
+        if (result.status === "needs_confirmation") {
+            modal.confirm({
+                title: t("canvas.sidePanel.rawPartialTitle", { defaultValue: "有 {{count}} 条原片取不到", count: result.manifest.skipped.length }),
+                content: result.manifest.skipped.map((item) => `${item.shotNo ? `第 ${item.shotNo} 镜 ` : ""}${item.title}（${item.reason}）`).join("；"),
+                okText: t("canvas.sidePanel.rawPartialOk", { defaultValue: "部分导出" }),
+                cancelText: t("common.cancel"),
+                onOk: async () => { await exportRawVideos(rawNodes, name, { shotByNodeId, allowPartial: true }); },
+            });
+            return;
+        }
+        message.success(t("canvas.sidePanel.exported", { count: result.manifest.clips.length }));
+    };
+
+    // C3 交付已采用镜头：清单只收人工采用版，与当前预览主槽无关；原片/草稿同源。
+    const deliveryManifest = film
+        ? buildDeliveryManifest({ projectId: projectId || "", boardNodeId: film.storyboardNodeId, nodes: allNodes ?? nodes, sequenceEdits })
+        : null;
+    const deliveryBaseline = film ? deliveryBaselines?.[film.storyboardNodeId] : undefined;
+    const deliveryDiff = deliveryManifest ? diffDeliveryManifests(deliveryBaseline, deliveryManifest) : [];
+
+    const handleAdoptedRaw = async (mode: "full" | "changes", allowPartial = false) => {
+        if (!deliveryManifest) return;
+        const name = `${draftName.trim() || t("canvas.jianying.defaultName")}-${mode === "changes" ? "补交" : "交付"}`;
+        const result = await exportAdoptedDelivery(deliveryManifest, name, { mode, baseline: deliveryBaseline, allowPartial });
+        if (result.status === "all_failed") {
+            message.error(t("canvas.sidePanel.rawAllFailed", { defaultValue: "所选视频全部取不到有效原片，未下载。缺失：{{names}}", names: result.skipped.map((item) => item.path).join("、") }));
+            return;
+        }
+        if (result.status === "needs_confirmation") {
+            modal.confirm({
+                title: t("canvas.jianying.deliveryPartialTitle"),
+                content: [...deliveryManifest.problems.map((item) => item.detail), ...result.skipped.map((item) => `第 ${item.shotNo} 镜 ${item.path}（${item.reason}）`)].join("；"),
+                okText: t("canvas.jianying.deliveryPartialOk"),
+                cancelText: t("common.cancel"),
+                onOk: () => void handleAdoptedRaw(mode, true),
+            });
+            return;
+        }
+        setGeneratedDelivery(deliveryManifest);
+        message.success(t("canvas.jianying.deliveryGenerated"));
+    };
+
+    const handleAdoptedDraft = async () => {
+        if (!deliveryManifest || !film) return;
+        const view = adoptedNodesView(allNodes ?? nodes, deliveryManifest);
+        const adoptedFilm = assembleFilmSequence(view, sequenceEdits, film.storyboardNodeId);
+        if (!adoptedFilm) {
+            message.error(t("canvas.jianying.boardGone", { defaultValue: "所选分镜表已不在画布上，未切换导出范围" }));
+            return;
+        }
+        const { project } = buildProjectFromFilmSequence(adoptedFilm, view, draftName.trim() || t("canvas.jianying.defaultName"));
+        let strict = await exportJianyingDraftZipStrict(project, draftName.trim() || t("canvas.jianying.defaultName"), "jianying", { delivery: deliveryManifest });
+        if (strict.status === "needs_audio_confirmation") {
+            const confirmed = await new Promise<boolean>((resolve) => {
+                modal.confirm({
+                    title: t("canvas.jianying.audioMissingTitle", { defaultValue: "可选音轨缺失" }),
+                    content: strict.report.map((entry) => entry.message).join("；"),
+                    okText: t("canvas.jianying.audioMissingOk", { defaultValue: "不带缺失音轨导出" }),
+                    cancelText: t("common.cancel"),
+                    onOk: () => resolve(true),
+                    onCancel: () => resolve(false),
+                });
+            });
+            if (!confirmed) { setLastReport(strict.report); return; }
+            strict = await exportJianyingDraftZipStrict(project, draftName.trim() || t("canvas.jianying.defaultName"), "jianying", { confirmMissingAudio: true, delivery: deliveryManifest });
+        }
+        setLastReport(strict.report);
+        if (strict.status === "blocked") {
+            message.error(t("canvas.jianying.strictBlocked", { defaultValue: "严格交付检查未通过，未下载草稿，请按下方清单返回修改" }));
+            return;
+        }
+        setGeneratedDelivery(deliveryManifest);
+        message.success(t("canvas.jianying.deliveryGenerated"));
+    };
+
+    const handleConfirmDelivery = () => {
+        if (!generatedDelivery) return;
+        const result = confirmDeliveryBaseline(deliveryBaselines, generatedDelivery);
+        if (result.error) {
+            message.error(result.error);
+            return;
+        }
+        onConfirmDelivery?.(result.baselines);
+        setGeneratedDelivery(null);
+        message.success(t("canvas.jianying.deliveryConfirmed"));
     };
 
     const handleExportShotList = () => {
@@ -381,11 +580,51 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
                     </>
                 )}
 
-                {timelineMode ? (
-                    <div className="text-xs" style={{ color: theme.node.faint }}>
-                        {t("timeline4d.timelineMode")}
+                <div className="space-y-1.5 text-xs" style={{ color: theme.node.faint }}>
+                    {boards.length ? (
+                        <div className="flex flex-wrap gap-1.5">
+                            <button type="button" onClick={switchToNodeMode} className="rounded-md border px-2 py-1 transition hover:bg-black/5 dark:hover:bg-white/10" style={{ borderColor: theme.node.stroke, color: theme.node.text, background: timelineMode ? undefined : theme.toolbar.activeBg }}>
+                                {t("canvas.jianying.modeNodesShort", { defaultValue: "按选中节点" })}
+                            </button>
+                            <button type="button" onClick={switchToBoardMode} className="rounded-md border px-2 py-1 transition hover:bg-black/5 dark:hover:bg-white/10" style={{ borderColor: theme.node.stroke, color: theme.node.text, background: timelineMode ? theme.toolbar.activeBg : undefined }}>
+                                {t("canvas.jianying.modeBoardShort", { defaultValue: "按分镜表" })}
+                            </button>
+                        </div>
+                    ) : null}
+                    <div>
+                        {timelineMode
+                            ? t("canvas.jianying.modeStoryboard", { defaultValue: "导出模式：按分镜表（共 {{count}} 镜，含未勾选的参考图不算删除）", count: film?.shots.length ?? clips.length })
+                            : t("canvas.jianying.modeNodes", { defaultValue: "导出模式：按勾选节点顺序（共 {{count}} 个节点，未按分镜表组装）", count: nodes.length })}
                     </div>
-                ) : null}
+                    {timelineMode && film ? (
+                        <div>
+                            {(() => {
+                                const byId = new Map((allNodes ?? nodes).map((node) => [node.id, node]));
+                                let knownBytes = 0;
+                                let unknownCount = 0;
+                                for (const shot of film.shots) {
+                                    const bytes = shot.productNodeId ? byId.get(shot.productNodeId)?.metadata?.bytes : undefined;
+                                    if (typeof bytes === "number") knownBytes += bytes;
+                                    else unknownCount += 1;
+                                }
+                                return t("canvas.jianying.boardRawStats", { defaultValue: "本场原片：{{count}} 镜，已知体积 {{mb}} MB，未能统计 {{unknown}} 条", count: film.shots.length, mb: (knownBytes / 1024 / 1024).toFixed(1), unknown: unknownCount });
+                            })()}
+                        </div>
+                    ) : null}
+                    {boards.length > 1 && (timelineMode || !film) ? (
+                        <label className="flex items-center gap-2">
+                            <span>{t("canvas.jianying.selectBoard", { defaultValue: "选择分镜表（共 {{count}} 张）", count: boards.length })}</span>
+                            <select value={boardNodeId || ""} onChange={(event) => switchBoard(event.target.value)} className="rounded border px-1.5 py-0.5" style={{ borderColor: theme.node.stroke, background: "transparent", color: theme.node.text }}>
+                                <option value="" disabled>{t("canvas.jianying.selectBoardFirst", { defaultValue: "请先明确选择一张分镜表" })}</option>
+                                {boards.map(({ node: board, mirror }) => (
+                                    <option key={board.id} value={board.id}>
+                                        {board.title || board.id}（{mirror.shots.length} 镜）
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    ) : null}
+                </div>
 
                 {!loading && extras.exportReport?.length ? (
                     <div>
@@ -398,6 +637,43 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
                                     {entry.message}
                                 </div>
                             ))}
+                        </div>
+                    </div>
+                ) : null}
+
+                {timelineMode && film && deliveryManifest ? (
+                    <div>
+                        <div className="mb-1.5 text-xs font-medium" style={{ color: theme.node.muted }}>
+                            {t("canvas.jianying.deliveryTitle")}
+                        </div>
+                        <div className="space-y-1 text-xs" style={{ color: theme.node.faint }}>
+                            <div>{t("canvas.jianying.deliverySummary", { rows: deliveryManifest.rows.length, problems: deliveryManifest.problems.length, diff: deliveryDiff.length })}</div>
+                            {deliveryManifest.problems.map((item, index) => (
+                                <div key={index} style={{ color: theme.error.strong }}>
+                                    {item.detail}
+                                </div>
+                            ))}
+                            {deliveryDiff.slice(0, 20).map((entry, index) => (
+                                <div key={index}>{entry.detail}</div>
+                            ))}
+                            {deliveryManifest.sharedMedia.map((item) => (
+                                <div key={item.storageKey}>{`素材复用提示：第 ${item.shotNos.join("、")} 镜共用同一采用素材`}</div>
+                            ))}
+                            <div>{t("canvas.jianying.deliveryNotHandover")}</div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 pt-1.5">
+                            <button type="button" disabled={loading || exporting} onClick={() => void handleAdoptedRaw("full")} className="rounded-md border px-2.5 py-1.5 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
+                                {t("canvas.jianying.deliveryRaw")}
+                            </button>
+                            <button type="button" disabled={loading || exporting || !deliveryBaseline} onClick={() => void handleAdoptedRaw("changes")} className="rounded-md border px-2.5 py-1.5 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
+                                {t("canvas.jianying.deliveryChanges")}
+                            </button>
+                            <button type="button" disabled={loading || exporting} onClick={() => void handleAdoptedDraft()} className="rounded-md border px-2.5 py-1.5 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
+                                {t("canvas.jianying.deliveryDraft")}
+                            </button>
+                            <button type="button" disabled={!generatedDelivery} onClick={handleConfirmDelivery} className="rounded-md border px-2.5 py-1.5 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10" style={{ borderColor: theme.node.stroke, color: theme.node.text, background: generatedDelivery ? theme.toolbar.activeBg : undefined }}>
+                                {t("canvas.jianying.deliveryConfirm")}
+                            </button>
                         </div>
                     </div>
                 ) : null}
@@ -428,6 +704,17 @@ export function JianyingExportDialog({ open, nodes, connections, onClose, sequen
                                 {label}
                             </button>
                         ))}
+                        {timelineMode && film ? (
+                            <button
+                                type="button"
+                                disabled={loading || exporting}
+                                onClick={() => void handleExportBoardRaw()}
+                                className="rounded-md border px-2.5 py-1.5 text-xs transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                                style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                            >
+                                {t("canvas.jianying.exportBoardRaw", { defaultValue: "导出本场原片包" })}
+                            </button>
+                        ) : null}
                         <button
                             type="button"
                             disabled={loading}

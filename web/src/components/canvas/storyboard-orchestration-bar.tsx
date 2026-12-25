@@ -6,7 +6,8 @@ import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
     applyShotPrompts,
-    bindStoryboardShotProducts,
+    bindStoryboardShotProductsDetailed,
+    createShotAttemptRegistry,
     assessStoryboardReadiness,
     buildShotSynthesisMessages,
     buildStoryboardBatchNodes,
@@ -30,7 +31,7 @@ type StoryboardOrchestrationBarProps = {
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
     boardNodeId: string;
-    onNodesChange: (nodes: CanvasNodeData[]) => void;
+    onNodesChange: (nodes: CanvasNodeData[] | ((prev: CanvasNodeData[]) => CanvasNodeData[])) => void;
     onConnectionsChange: (connections: CanvasConnection[]) => void;
     /** 派发一镜生成（生产 = project 的 checked 包装：handleGenerateNode + 回读状态判成败，失败抛原文）。 */
     onGenerateNode: (nodeId: string, mode: "image" | "video", prompt: string) => Promise<string | undefined>;
@@ -40,6 +41,8 @@ type StoryboardOrchestrationBarProps = {
 };
 
 let batchSeq = 0;
+/** 同镜重做尝试注册表（A3）：跨批次共享，旧请求迟到完成转待认领，不覆盖新版本。 */
+const shotAttempts = createShotAttemptRegistry();
 const createBatchId = (kind: string) => `${kind}-batch-${Date.now()}-${batchSeq++}-${Math.random().toString(36).slice(2, 7)}`;
 
 /**
@@ -175,16 +178,26 @@ export function StoryboardOrchestrationBar({ nodes, connections, boardNodeId, on
                 await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
                 setBusy(plan.kind);
                 try {
-                    const productByIndex = new Map<number, string>();
+                    // A3：每镜完成即按稳定 shot.id 函数式回绑当前状态（调序/倒序完成不串镜，
+                    // 第一镜完成可单独落盘）；无结果 ID 不算成功；迟到/镜头已删转待认领显形。
+                    const unclaimed: string[] = [];
                     const outcome = await runStoryboardBatch(built.dispatch, async (item) => {
+                        const attempt = shotAttempts.begin(boardNodeId, item.shotId);
                         const resultId = await onGenerateNode(item.nodeId, item.mode, item.prompt);
-                        if (resultId) productByIndex.set(item.shotIndex, resultId);
+                        if (!resultId) throw new Error(t("storyboard.orchestration.noResultNode", { defaultValue: "生成完成但无法确定结果节点，本镜未回绑" }));
+                        if (!shotAttempts.isCurrent(boardNodeId, item.shotId, attempt)) {
+                            unclaimed.push(t("storyboard.orchestration.unclaimedStale", { no: item.shotNo, defaultValue: "第 {{no}} 镜的旧请求迟到返回，结果保留在画布待认领，未覆盖新版本" }));
+                            return;
+                        }
+                        let report: ReturnType<typeof bindStoryboardShotProductsDetailed>["unclaimed"] = [];
+                        onNodesChange((prev) => {
+                            const bound = bindStoryboardShotProductsDetailed(prev, boardNodeId, plan.kind, new Map([[item.shotId, resultId]]));
+                            report = bound.unclaimed;
+                            return bound.nodes;
+                        });
+                        if (report.length) unclaimed.push(t("storyboard.orchestration.unclaimedMissing", { no: item.shotNo, defaultValue: "第 {{no}} 镜已删除或分镜表已不在，结果保留在画布待认领" }));
                     });
-                    if (productByIndex.size) {
-                        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-                        const bound = bindStoryboardShotProducts(nodesRef.current, boardNodeId, plan.kind, productByIndex);
-                        if (bound !== nodesRef.current) onNodesChange(bound);
-                    }
+                    if (unclaimed.length) message.warning(unclaimed.join("；"));
                     message[outcome.failed.length ? "warning" : "success"](t("storyboard.orchestration.batchDone", { succeeded: outcome.succeeded.length, failed: outcome.failed.length }));
                     if (outcome.failed.length) {
                         const detail = outcome.failed

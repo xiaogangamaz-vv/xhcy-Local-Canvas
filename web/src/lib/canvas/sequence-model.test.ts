@@ -61,6 +61,7 @@ describe("sanitizeSequenceEdits", () => {
             detachedAudioShotKeys: [],
             textClips: [],
             exportTargetNodeId: undefined,
+            boardNodeId: undefined,
         });
     });
 });
@@ -138,13 +139,15 @@ describe("assembleFilmSequence", () => {
     test("missing products are flagged like the storyboard board and focus falls back", () => {
         const nodes = [storyboardNode([shot({ no: 1, id: "s1", state: "video_done", videoNodeId: "deleted-video", imageNodeId: "img1" }), shot({ no: 2, id: "s2", state: "image_done", imageNodeId: "deleted-image" })]), node({ id: "img1", type: CanvasNodeType.Image, metadata: { content: "data:image/png;base64,x" } })];
         const film = assembleFilmSequence(nodes);
-        expect(film?.shots[0].productMissing).toBe(true);
+        // A5：视频已删、静帧仍在——选定产物（静帧）可用，视频缺失单独标记供视频交付拦截。
+        expect(film?.shots[0].productMissing).toBe(false);
+        expect(film?.shots[0].videoProductMissing).toBe(true);
         expect(film?.shots[0].productNodeId).toBe("img1");
         expect(film?.shots[0].productKind).toBe("image");
         expect(film?.shots[1].productMissing).toBe(true);
         expect(film?.shots[1].productNodeId).toBeUndefined();
         expect(film?.shots[1].focusNodeId).toBe("sb1");
-        expect(film?.missingProductShots).toBe(2);
+        expect(film?.missingProductShots).toBe(1);
     });
 
     test("disabled shots keep their axis slot but leave totals and subtitles", () => {
@@ -362,6 +365,88 @@ describe("batch4 timeline edits (transitions/clip/split/track/text)", () => {
         const film = assembleFilmSequence(nodes(), edits);
         expect(film?.textClips.map((clip) => clip.id)).toEqual(["t1", "t2"]);
         expect(film?.textClips[0].transform).toEqual({ x: 50, scale: 2 });
-        expect(film?.missingReport).toEqual([{ key: "s2", no: 2, reason: "no-product" }]);
+        expect(film?.missingReport).toEqual([{ key: "s2", no: 2, reason: "no-product", enabled: true }]);
+    });
+});
+
+describe("A5 参考图缺失与交付产物缺失分离", () => {
+    test("视频可用时不能因参考图不在集合里剔除视频", () => {
+        const board = storyboardNode([shot({ id: "a", no: 1, imageNodeId: "image-a", videoNodeId: "v" })]);
+        const v = videoNode("v", { storageKey: "video:a", durationMs: 5000, naturalWidth: 1280, naturalHeight: 720 });
+        const film = assembleFilmSequence([board, v])!;
+        expect(film.shots[0].productNodeId).toBe("v");
+        expect(film.shots[0].productKind).toBe("video");
+        expect(film.shots[0].productMissing).toBe(false);
+        expect(film.shots[0].referenceImageMissing).toBe(true);
+        expect(film.missingReport).toHaveLength(0);
+    });
+
+    test("视频已删但图片仍在：时间线保留静帧，视频交付缺失单独标记", () => {
+        const board = storyboardNode([shot({ id: "a", no: 1, imageNodeId: "img", videoNodeId: "gone" })]);
+        const img = node({ id: "img", type: CanvasNodeType.Image, metadata: { content: "x.png", storageKey: "image:a" } });
+        const film = assembleFilmSequence([board, img])!;
+        expect(film.shots[0].productNodeId).toBe("img");
+        expect(film.shots[0].productKind).toBe("image");
+        expect(film.shots[0].videoProductMissing).toBe(true);
+    });
+
+    test("多表显式选表；选不存在的表返回 null 不回退第一张", () => {
+        const b1 = storyboardNode([shot({ id: "a", no: 1 })], "board-A");
+        const b2 = storyboardNode([shot({ id: "b", no: 1 })], "board-B");
+        expect(assembleFilmSequence([b1, b2], undefined, "board-B")?.storyboardNodeId).toBe("board-B");
+        expect(assembleFilmSequence([b1, b2], undefined, "removed")).toBeNull();
+    });
+});
+
+describe("B4 multi-board scope", () => {
+    const board50 = (boardId: string, prefix: string) => {
+        const shots = Array.from({ length: 50 }, (_, i) => shot({ id: `shot-${i + 1}`, no: i + 1, duration: 5, imageNodeId: `${prefix}-img-${i + 1}`, videoNodeId: `${prefix}-v-${i + 1}`, dialogue: `${prefix}台词${i + 1}` }));
+        const videos = shots.map((sh) => videoNode(sh.videoNodeId!, { status: "success", content: "blob:x", storageKey: `video:${sh.videoNodeId}`, durationMs: 5000, naturalWidth: 1280, naturalHeight: 720 }));
+        return { board: storyboardNode(shots, boardId), videos };
+    };
+
+    test("two boards x50 same shot ids: explicit selection, no silent first board", () => {
+        const a = board50("board-A", "a");
+        const b = board50("board-B", "b");
+        const nodes = [a.board, b.board, ...a.videos, ...b.videos];
+        expect(assembleFilmSequence(nodes)).toBeNull();
+        expect(assembleFilmSequence(nodes, undefined, "board-B")?.storyboardNodeId).toBe("board-B");
+        expect(assembleFilmSequence(nodes, undefined, "removed")).toBeNull();
+        const filmB = assembleFilmSequence(nodes, undefined, "board-B")!;
+        expect(filmB.shots).toHaveLength(50);
+        expect(filmB.shots.every((sh) => sh.productNodeId?.startsWith("b-v-"))).toBe(true);
+        expect(filmB.subtitles.every((cue) => cue.text.startsWith("b台词"))).toBe(true);
+        // B 表单独调序不串 A；编辑绑定 B 后套到 A 不生效。
+        const editsB: SequenceEdits = { version: 1, boardNodeId: "board-B", order: [...filmB.shots.map((sh) => sh.key)].reverse(), durationOverridesSec: {}, disabledShotKeys: ["shot-1"], transitions: {} };
+        const reordered = assembleFilmSequence(nodes, editsB, "board-B")!;
+        expect(reordered.shots[0].no).toBe(50);
+        expect(reordered.shots.find((sh) => sh.no === 1)?.enabled).toBe(false);
+        const filmA = assembleFilmSequence(nodes, editsB, "board-A")!;
+        expect(filmA.shots[0].no).toBe(1);
+        expect(filmA.shots.every((sh) => sh.enabled)).toBe(true);
+        // 编辑所属表可自动确定范围。
+        expect(assembleFilmSequence(nodes, editsB)?.storyboardNodeId).toBe("board-B");
+    });
+
+    test("single board 100 shots without reference images still assembles 100; missing video named", () => {
+        const shots = Array.from({ length: 100 }, (_, i) => shot({ id: `s${i + 1}`, no: i + 1, duration: 5, imageNodeId: `img-${i + 1}`, videoNodeId: `v-${i + 1}` }));
+        const videos = shots.filter((_, i) => i !== 36).map((sh) => videoNode(sh.videoNodeId!, { status: "success", content: "blob:x", storageKey: `video:${sh.videoNodeId}`, durationMs: 5000 }));
+        const film = assembleFilmSequence([storyboardNode(shots, "only"), ...videos])!;
+        expect(film.shots).toHaveLength(100);
+        expect(film.shots.filter((sh) => sh.referenceImageMissing)).toHaveLength(100);
+        expect(film.shots[36].videoProductMissing).toBe(true);
+        expect(film.missingReport.map((entry) => entry.no)).toEqual([37]);
+    });
+
+    test("dubbing audio follows board attribution, ambiguous same shot id excluded", () => {
+        const a = board50("board-A", "a");
+        const b = board50("board-B", "b");
+        const nodes = [a.board, b.board, ...a.videos, ...b.videos,
+            audioNode("dub-ambiguous", { status: "success", content: "blob:a", storageKey: "audio:1", durationMs: 1000, shotId: "shot-1" }),
+            audioNode("dub-b", { status: "success", content: "blob:b", storageKey: "audio:2", durationMs: 1000, shotId: "shot-1", boardNodeId: "board-B" } as CanvasNodeData["metadata"]),
+            audioNode("bgm", { status: "success", content: "blob:c", storageKey: "audio:3", durationMs: 1000 }),
+        ];
+        const filmB = assembleFilmSequence(nodes, undefined, "board-B")!;
+        expect(filmB.audioClips.map((clip) => clip.nodeId)).toEqual(["dub-b", "bgm"]);
     });
 });

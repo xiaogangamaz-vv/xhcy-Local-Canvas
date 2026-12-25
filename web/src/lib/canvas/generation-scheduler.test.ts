@@ -134,6 +134,26 @@ describe("generation-scheduler", () => {
         blockers.forEach((blocker) => releaseGenerationSlot(blocker.id));
     });
 
+    // B1 复现（现行限制，待用户确认保留范围后改期望为 0 拒绝）：全部记录共留 200，
+    // B1：205 条同轮排队全部受保护不被裁剪，逐个取得执行位完成，0 拒绝。
+    // 并发 3 不变；已结算记录仍只留最近 200 条。
+    test("205 queued under B1 protected retention: none trimmed or cancelled, slots all released", async () => {
+        const jobs = Array.from({ length: 205 }, () => {
+            const { id } = startQueuedTask();
+            return track(
+                acquireGenerationSlot(id).then(() => {
+                    try { store().finishTask(id, { status: "succeeded" }); }
+                    finally { releaseGenerationSlot(id); }
+                }),
+            );
+        });
+        await Promise.all(jobs.map((job) => job.done));
+        const rejected = jobs.filter((job) => job.state.rejected);
+        expect(rejected.length).toBe(0);
+        expect(store().tasks).toHaveLength(200); // 全部已结算，只留最近 200 条
+        expect(getGenerationSchedulerSnapshot()).toEqual({ activeTaskIds: [], queuedTaskIds: [] });
+    });
+
     test("a task finished while waiting is skipped instead of promoted", async () => {
         const blockers = Array.from({ length: GENERATION_MAX_CONCURRENCY }, () => startQueuedTask());
         const blockerWaits = blockers.map((task) => track(acquireGenerationSlot(task.id)));

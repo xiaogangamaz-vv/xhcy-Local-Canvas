@@ -41,6 +41,11 @@ function resolveConnectedAgent() {
     return endpoint && token ? { endpoint, token } : null;
 }
 
+/** 本地 Agent 代理当前是否可用（B3：已知需代理的渠道据此首次即选代理路径，只发一次）。 */
+export function isAgentMediaProxyConnected() {
+    return resolveConnectedAgent() !== null;
+}
+
 export type AgentAudioSpeechParams = {
     baseUrl: string;
     apiKey: string;

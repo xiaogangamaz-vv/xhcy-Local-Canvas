@@ -1,8 +1,9 @@
 import { saveAs } from "file-saver";
 
 import { createZip } from "@/lib/zip";
-import { collectExportMedia, layoutSequence, safeExportFileName, transitionDegradeReport, type ExportReportEntry, type JianyingClip, type JianyingProject } from "./jianying-project";
+import { collectExportMedia, layoutSequence, safeExportFileName, transitionDegradeReport, validateExportSourceRanges, type ExportReportEntry, type JianyingClip, type JianyingProject } from "./jianying-project";
 import { resolveSequenceFrame } from "./sequence-frame";
+import type { DeliveryManifest } from "./delivery-manifest";
 
 /**
  * 剪映草稿写出器：把顺序工程（jianying-project.ts）写成剪映草稿包
@@ -387,13 +388,27 @@ export function jianyingDraftReport(project: JianyingProject, target: JianyingDr
  * 纯函数：由工程 + 与 [...clips, ...audioClips] 一一对应的资源相对路径，
  * 产出草稿包的四个文本文件与导出报告。target=capcut 时结构与剪映同构、README 与报告明示未实测。
  */
-export function buildJianyingDraftPackage(project: JianyingProject, resourcePaths: string[], target: JianyingDraftTarget = "jianying"): { files: { name: string; content: string }[]; report: ExportReportEntry[] } {
+export function buildJianyingDraftPackage(project: JianyingProject, resourcePaths: string[], target: JianyingDraftTarget = "jianying", delivery?: DeliveryManifest): { files: { name: string; content: string }[]; report: ExportReportEntry[] } {
     const draft = buildDraftContent(project, resourcePaths);
     const meta = buildDraftMeta(project, resourcePaths, draft.duration);
     const allClips = [...project.clips, ...(project.audioClips ?? [])];
+    // C3：保留既有 asset_manifest 字段；交付已采用镜头时补充可追溯信息
+    // （镜头/候选/存储键/交付路径），与原片包 delivery-manifest.json 同源对账。
+    const deliveryByShotKey = new Map((delivery?.rows || []).map((row) => [row.shotId, row]));
     const manifest = {
         generatedBy: "xhcy-canvas",
-        assets: allClips.map((clip, index) => ({ index, type: clip.kind ?? "video", name: clip.title, nodeId: clip.nodeId, packedPath: resourcePaths[index] })),
+        assets: allClips.map((clip, index) => {
+            const row = clip.shotKey ? deliveryByShotKey.get(clip.shotKey) : undefined;
+            return {
+                index,
+                type: clip.kind ?? "video",
+                name: clip.title,
+                nodeId: clip.nodeId,
+                packedPath: resourcePaths[index],
+                ...(row ? { shotId: row.shotId, shotNo: row.shotNo, slotId: row.slotId, storageKey: row.storageKey, deliveryPath: row.path } : {}),
+            };
+        }),
+        ...(delivery ? { delivery: { projectId: delivery.projectId, boardNodeId: delivery.boardNodeId, generatedAt: delivery.generatedAt, rows: delivery.rows } } : {}),
     };
     return {
         files: [
@@ -422,6 +437,70 @@ export async function exportJianyingDraftZip(project: JianyingProject, fileName:
     const downloadName = safeExportFileName(fileName) || (target === "capcut" ? "capcut-draft" : "jianying-draft");
     saveAs(zip, downloadName.endsWith(".zip") ? downloadName : `${downloadName}.zip`);
     return {
+        exported: collected.exported,
+        droppedTitles: collected.droppedTitles,
+        report: [...(project.exportReport ?? []), ...collected.report, ...report],
+    };
+}
+
+export type StrictJianyingExportResult = {
+    status: "exported" | "blocked" | "needs_audio_confirmation";
+    exported: number;
+    droppedTitles: string[];
+    report: ExportReportEntry[];
+};
+
+/**
+ * 严格生产交付入口（A5）：先收集实际可读媒体再决定是否下载，避免弹窗清单与
+ * 打包读取不一致。必要视频缺失（启用镜产物缺失/主片段素材读不到）、源区间
+ * 越界或时长未核实一律拦住完整草稿下载并逐条点名；缺可选音轨先返回清单待
+ * 明确确认，确认后至多下载一次。普通部分导出仍走 exportJianyingDraftZip，
+ * Premiere/EDL 等共享调用行为不变。
+ */
+export async function exportJianyingDraftZipStrict(
+    project: JianyingProject,
+    fileName: string,
+    target: JianyingDraftTarget = "jianying",
+    options: { confirmMissingAudio?: boolean; delivery?: DeliveryManifest } = {},
+): Promise<StrictJianyingExportResult> {
+    const blockers: ExportReportEntry[] = [];
+    for (const item of project.missingReport ?? []) {
+        if (item.enabled) blockers.push({ code: "missing-product", message: `第 ${item.no} 镜${item.reason === "product-missing" ? "的产物节点已被删除" : "还没有产物"}，严格交付已拦住完整草稿下载，请返回修改或停用该镜` });
+    }
+    blockers.push(...validateExportSourceRanges(project));
+    // C3 交付已采用镜头：清单有未采用/失效/越界问题时严格拦截，不以预览版冒充采用版。
+    for (const problem of options.delivery?.problems || []) {
+        blockers.push({ code: `delivery-${problem.reason}`, message: `${problem.detail}，严格交付已拦住草稿下载` });
+    }
+    // 视频已删只剩静帧：严格视频交付不允许静帧替代（普通时间线仍可保留静帧）。
+    blockers.push(...(project.exportReport ?? []).filter((entry) => entry.code === "video-product-missing"));
+    let collected;
+    try {
+        collected = await collectExportMedia(project);
+    } catch (error) {
+        blockers.push({ code: "media-unreadable", message: error instanceof Error ? error.message : String(error) });
+        return { status: "blocked", exported: 0, droppedTitles: [], report: [...(project.exportReport ?? []), ...blockers] };
+    }
+    if (collected.droppedMainTitles.length) {
+        blockers.push(...collected.report.filter((entry) => entry.code === "media-unreadable"));
+    }
+    if (blockers.length) {
+        return { status: "blocked", exported: 0, droppedTitles: collected.droppedTitles, report: [...(project.exportReport ?? []), ...blockers] };
+    }
+    if (collected.droppedAudioTitles.length && !options.confirmMissingAudio) {
+        return {
+            status: "needs_audio_confirmation",
+            exported: 0,
+            droppedTitles: collected.droppedAudioTitles,
+            report: [...(project.exportReport ?? []), { code: "audio-missing-confirm", message: `可选音轨缺失：${collected.droppedAudioTitles.join("、")}。确认后将不带这些音轨导出草稿` }],
+        };
+    }
+    const { files, report } = buildJianyingDraftPackage(collected.project, collected.resourcePaths, target, options.delivery);
+    const zip = await createZip([...files.map((file) => ({ name: file.name, data: file.content })), ...collected.resourceFiles]);
+    const downloadName = safeExportFileName(fileName) || (target === "capcut" ? "capcut-draft" : "jianying-draft");
+    saveAs(zip, downloadName.endsWith(".zip") ? downloadName : `${downloadName}.zip`);
+    return {
+        status: "exported",
         exported: collected.exported,
         droppedTitles: collected.droppedTitles,
         report: [...(project.exportReport ?? []), ...collected.report, ...report],

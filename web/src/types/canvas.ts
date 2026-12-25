@@ -217,6 +217,8 @@ export type CanvasNodeMetadata = {
     // speaker 是该句说话人。B1 序列模型的音轨按 shotId 反查音频节点认领配音；镜像侧暂不
     // 回写 audioNodeId（镜像类型未声明该字段），关联方向只有音频 → 镜头这一条。
     shotId?: string;
+    /** B4 产物/配音所属分镜表节点 id（同名 shotId 跨表时靠它归属）。 */
+    boardNodeId?: string;
     shotNo?: number;
     speaker?: string;
     // 产出该音频时用的音色预设（voice-library 的预设 id 与名称快照）；手工参数生成时不记。

@@ -181,7 +181,13 @@ export function postprocessStoryboardShots(
     const prev = (prevShots ?? []).map((shot) => ({ shot, fingerprint: storyboardShotFingerprint(shot), consumed: false }));
     const usedIds = new Set(shots.map((shot) => shot.id).filter((id): id is string => typeof id === "string" && !!id));
 
+    // 人工审片记录（C1）与 confirmedSteps 同纪律：只从匹配到的旧镜继承，
+    // 新稿自填的 review 一律忽略——Agent/改稿不得自行确认采用、备注或补拍。
+    const matchedShots = new Set<StoryboardShotDraft>();
     const inheritProducts = (out: StoryboardShotDraft, from: StoryboardShotMirror) => {
+        matchedShots.add(out);
+        if (from.review) out.review = from.review;
+        else delete out.review;
         let filled = false;
         if (!out.imageNodeId && from.imageNodeId) {
             out.imageNodeId = from.imageNodeId;
@@ -244,6 +250,8 @@ export function postprocessStoryboardShots(
         report.idsCreated += 1;
     });
 
+    // 未匹配到旧镜的新镜头不带审片记录（自填忽略，防程序伪造采用）。
+    for (const out of shots) if (!matchedShots.has(out)) delete out.review;
     report.unmatchedPrevShots = prev.filter((entry) => !entry.consumed).length;
     return { shots, report };
 }

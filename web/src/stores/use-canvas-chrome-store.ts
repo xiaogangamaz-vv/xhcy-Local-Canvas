@@ -30,6 +30,9 @@ type CanvasChromeStore = {
     inspirationOpen: boolean;
     commandPaletteOpen: boolean;
     shortcutsOpen: boolean;
+    /** B4 当前分镜表（故事板/时间线/导出弹窗共用，避免各默选第一张）。 */
+    currentBoardNodeId: string | null;
+    setCurrentBoardNodeId: (id: string | null) => void;
     setActivePanel: (id: CanvasChromePanelId | null) => void;
     togglePanel: (id: CanvasChromePanelId) => void;
     closePanel: () => void;
@@ -77,6 +80,8 @@ export const useCanvasChromeStore = create<CanvasChromeStore>((set, get) => {
         inspirationOpen: false,
         commandPaletteOpen: false,
         shortcutsOpen: false,
+        currentBoardNodeId: null,
+        setCurrentBoardNodeId: (id) => set({ currentBoardNodeId: id }),
         setActivePanel: (id) => {
             if (!id) {
                 set({ activePanel: null });

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 
 import { applyStackSlot, createStackSlots, deleteStackSlot, keepOnlyPrimaryResult, nodeStackCount, sanitizeRating, setStackPrimary, stackPageTarget, summarizeStack } from "./result-stack";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+import { applyShotReview, readNodeStoryboardMirror } from "./storyboard-mirror";
 
 function videoNode(slots = createStackSlots(["a", "b", "c"])): CanvasNodeData {
     return { id: "v1", type: CanvasNodeType.Video, title: "v", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: { status: "loading", videos: slots, primaryVideoId: "a", count: slots.length } };
@@ -67,5 +68,21 @@ describe("result-stack 多结果堆叠", () => {
         expect(sanitizeRating(0)).toBeUndefined();
         expect(sanitizeRating(3.5)).toBeUndefined();
         expect(sanitizeRating("4")).toBeUndefined();
+    });
+});
+
+describe("C2 采用版与预览/重做/评分独立", () => {
+    test("采用 V2 后预览 V3、生成 V4、评分，都不改采用版", () => {
+        const slot = (id: string) => ({ id, status: "success" as const, content: `blob:${id}`, storageKey: `video:${id}`, durationMs: 5000 });
+        const video: CanvasNodeData = { id: "v1", type: CanvasNodeType.Video, title: "镜1", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: { status: "success", content: "blob:s2", storageKey: "video:s2", primaryVideoId: "s2", videos: [slot("s1"), slot("s2"), slot("s3")] } };
+        const board: CanvasNodeData = { id: "board", type: CanvasNodeType.Text, title: "分镜表", position: { x: 0, y: 0 }, width: 320, height: 200, metadata: { storyboard: { version: 1, step: 4, confirmedSteps: [], shots: [{ id: "shot-1", no: 1, state: "video_done", videoNodeId: "v1" }] } } };
+        const adopted = applyShotReview([board, video], "board", "shot-1", { adopted: { nodeId: "v1", slotId: "s2", storageKey: "video:s2" } });
+        expect(adopted.error).toBeUndefined();
+        // 预览切到 V3（主槽变化）、重做生成 V4 入槽、节点评分 5 星。
+        let nextVideo = setStackPrimary(video, "s3");
+        nextVideo = { ...nextVideo, metadata: { ...nextVideo.metadata, rating: 5, videos: [...(nextVideo.metadata?.videos || []), slot("s4")] } };
+        const nodes = [adopted.nodes[0], nextVideo];
+        expect(readNodeStoryboardMirror(nodes[0])?.shots[0].review?.adopted).toEqual({ nodeId: "v1", slotId: "s2", storageKey: "video:s2" });
+        expect(nextVideo.metadata?.primaryVideoId).toBe("s3");
     });
 });

@@ -108,3 +108,14 @@ describe("mirror new fields storage", () => {
         expect(legacy?.shots[0].imagePrompt).toBeUndefined();
     });
 });
+
+describe("C1 生产列", () => {
+    test("production column is visible by default and table edits keep review", () => {
+        expect(defaultVisibleColumns().has("production")).toBe(true);
+        const review = { adopted: { nodeId: "v1", slotId: "s2", storageKey: "video:v1-2" }, continuityNote: "服装一致" };
+        const nodes = [boardNode([shot({ no: 1, id: "s1", review })])];
+        const result = updateStoryboardShotField(nodes, "sb1", "s1", "title", "新描述");
+        expect(result.error).toBeUndefined();
+        expect(readNodeStoryboardMirror(result.nodes[0])?.shots[0].review).toEqual(review);
+    });
+});

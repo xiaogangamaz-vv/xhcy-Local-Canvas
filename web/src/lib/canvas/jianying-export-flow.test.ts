@@ -106,3 +106,47 @@ describe("exportJianyingDraftZip task flow", () => {
         expect(saveCalls).toEqual([{ name: "带坏音频.zip" }]);
     });
 });
+
+const { exportJianyingDraftZipStrict } = await import("./jianying-draft");
+
+describe("A5 严格生产交付入口", () => {
+    test("坏一条主片段：拒绝且不下载（底层部分导出场景保留在上方用例）", async () => {
+        blobByKey.set("good", new Blob(["ok"], { type: "video/mp4" }));
+        const bad = clip({ nodeId: "v-bad", title: "第 2 镜坏片段", storageKey: "gone", shotNo: 2, sourceStartSec: 0, sourceDurationSec: 5, sourceMediaDurationSec: 5 });
+        const good = clip({ nodeId: "v-good", title: "第 1 镜", storageKey: "good", shotNo: 1, sourceStartSec: 0, sourceDurationSec: 5, sourceMediaDurationSec: 5 });
+        const result = await exportJianyingDraftZipStrict(project([good, bad]), "严格草稿");
+        expect(result.status).toBe("blocked");
+        expect(result.report.some((e) => e.message.includes("第 2 镜"))).toBe(true);
+        expect(saveCalls).toEqual([]);
+    });
+
+    test("源越界/时长未核实/启用镜产物缺失：拒绝且不下载", async () => {
+        blobByKey.set("k1", new Blob(["v1"], { type: "video/mp4" }));
+        const over = clip({ nodeId: "v1", title: "长镜", storageKey: "k1", shotNo: 3, durationSec: 12, sourceStartSec: 0, sourceDurationSec: 12, sourceMediaDurationSec: 5 });
+        const r1 = await exportJianyingDraftZipStrict(project([over]), "越界草稿");
+        expect(r1.status).toBe("blocked");
+        expect(r1.report.some((e) => e.code === "source-out-of-range" && e.message.includes("第 3 镜"))).toBe(true);
+        const unverified = clip({ nodeId: "v1", title: "未核实镜", storageKey: "k1", shotNo: 1, sourceStartSec: 0, sourceDurationSec: 5 });
+        const r2 = await exportJianyingDraftZipStrict(project([unverified]), "未核实草稿");
+        expect(r2.status).toBe("blocked");
+        expect(r2.report.some((e) => e.code === "source-duration-unverified")).toBe(true);
+        const okClip = clip({ nodeId: "v1", title: "好镜", storageKey: "k1", shotNo: 1, sourceStartSec: 0, sourceDurationSec: 5, sourceMediaDurationSec: 5 });
+        const withMissing = { ...project([okClip]), missingReport: [{ key: "s9", no: 9, reason: "product-missing" as const, enabled: true }] };
+        const r3 = await exportJianyingDraftZipStrict(withMissing, "缺镜草稿");
+        expect(r3.status).toBe("blocked");
+        expect(saveCalls).toEqual([]);
+    });
+
+    test("缺可选音轨：先清单确认，确认后至多下载一次", async () => {
+        blobByKey.set("good", new Blob(["ok"], { type: "video/mp4" }));
+        const good = clip({ nodeId: "v1", title: "主片段", storageKey: "good", shotNo: 1, sourceStartSec: 0, sourceDurationSec: 5, sourceMediaDurationSec: 5 });
+        const badAudio = clip({ nodeId: "a1", title: "坏旁白", storageKey: "gone-audio", kind: "audio", width: 0, height: 0 });
+        const first = await exportJianyingDraftZipStrict(project([good], [badAudio]), "带坏音频");
+        expect(first.status).toBe("needs_audio_confirmation");
+        expect(first.droppedTitles).toEqual(["坏旁白"]);
+        expect(saveCalls).toEqual([]);
+        const second = await exportJianyingDraftZipStrict(project([good], [badAudio]), "带坏音频", "jianying", { confirmMissingAudio: true });
+        expect(second.status).toBe("exported");
+        expect(saveCalls).toEqual([{ name: "带坏音频.zip" }]);
+    });
+});

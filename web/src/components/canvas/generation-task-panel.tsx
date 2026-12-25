@@ -10,7 +10,8 @@ import { generationStopCopyKeys } from "@/lib/canvas/generation-stop-copy";
 import { mergeGenerationHistory, readWorkbenchHistoryEntries, type UnifiedGenerationHistoryEntry, type WorkbenchHistoryEntry } from "@/lib/canvas/generation-history";
 import { cancelQueuedGeneration, getGenerationQueuePosition } from "@/lib/canvas/generation-scheduler";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
-import { isGenerationTaskTerminal, useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
+import { generationTaskRetentionRisk, isGenerationTaskTerminal, useGenerationTaskStore, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
+import { planVideoRecovery, summarizeRecovery } from "@/lib/canvas/video-recovery";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { formatDurationMs } from "@/lib/asset-folders";
 import { resolveMediaUrl } from "@/services/file-storage";
@@ -93,6 +94,12 @@ export function GenerationTaskPanel({ onFocusNode, open, onClose }: GenerationTa
     const visibleHistory = useMemo(() => history.slice(0, HISTORY_LIMIT), [history]);
     const hasFinished = useMemo(() => tasks.some((task) => isGenerationTaskTerminal(task.status)) || workbenchEntries.length > 0, [tasks, workbenchEntries]);
     const visible = active.length > 0 || recentProblems.length > 0 || hasFinished;
+    const retentionRisk = useMemo(() => generationTaskRetentionRisk(tasks), [tasks]);
+    const recoveryCounts = useMemo(() => {
+        const nodes = projects.flatMap((project) => project.nodes || []);
+        return summarizeRecovery(planVideoRecovery(nodes, tasks));
+    }, [projects, tasks]);
+    const showRecoveryCounts = recoveryCounts.poll + recoveryCounts.verify + recoveryCounts["not-sent"] > 0;
 
     useEffect(() => {
         if (!active.length && !recentProblems.length) return;
@@ -121,6 +128,17 @@ export function GenerationTaskPanel({ onFocusNode, open, onClose }: GenerationTa
                     <ChevronUp className="size-4" />
                 </button>
             </div>
+            {retentionRisk.atLimit && (retentionRisk.activeCount > 0 || retentionRisk.unknownCount > 0) ? (
+                <div className="flex items-start gap-1.5 px-3 py-2 text-[11px] font-medium leading-4" style={{ color: WARNING_COLOR, borderTop: `1px solid ${theme.toolbar.border}` }}>
+                    <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+                    <span>{t("canvas.generationTask.retentionRisk", { limit: retentionRisk.limit, active: retentionRisk.activeCount, unknown: retentionRisk.unknownCount })}</span>
+                </div>
+            ) : null}
+            {showRecoveryCounts ? (
+                <div className="px-3 py-1.5 text-[11px] leading-4" style={{ color: theme.node.muted, borderTop: `1px solid ${theme.toolbar.border}` }}>
+                    {t("canvas.generationTask.recoveryCounts", { reconcile: recoveryCounts.reconcile, poll: recoveryCounts.poll, verify: recoveryCounts.verify, notSent: recoveryCounts["not-sent"] })}
+                </div>
+            ) : null}
             <div className="max-h-[min(420px,55vh)] overflow-y-auto">
                 {[...active, ...recentProblems].map((task, index) => (
                     <TaskRow key={task.id} task={task} now={now} controls={controls} onFocusNode={onFocusNode} theme={theme} first={index === 0} projectName={task.projectId ? projectNames.get(task.projectId) || task.projectId.slice(0, 8) : undefined} />
@@ -189,7 +207,9 @@ export function GenerationTaskPanel({ onFocusNode, open, onClose }: GenerationTa
 
 function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName, entry, expanded, onToggleDetail }: { task: GenerationTaskRecord; now: number; controls: GenerationControls | null; onFocusNode?: (nodeId: string) => void; theme: CanvasTheme; first: boolean; projectName?: string; entry?: UnifiedGenerationHistoryEntry; expanded?: boolean; onToggleDetail?: () => void }) {
     const { t } = useTranslation();
-    const { modal } = App.useApp();
+    const { modal, message } = App.useApp();
+    const [upstreamDraft, setUpstreamDraft] = useState("");
+    const [showUpstreamInput, setShowUpstreamInput] = useState(false);
     const KindIcon = KIND_ICONS[task.kind];
     const title = task.promptSummary || task.model || t(`canvas.nodeTypes.${task.kind}`);
     const isActive = task.status === "queued" || task.status === "running";
@@ -232,6 +252,34 @@ function TaskRow({ task, now, controls, onFocusNode, theme, first, projectName, 
                         {projectName ? ` · ${projectName}` : null}
                     </div>
                 )}
+                {task.status === "submission_unknown" ? (
+                    <div className="mt-1.5 space-y-1.5">
+                        <div className="flex flex-wrap gap-1">
+                            <button type="button" className={actionButtonClass} style={{ color: theme.toolbar.item }} onClick={() => { void navigator.clipboard?.writeText(task.clientOperationId).then(() => message.success(task.clientOperationId)); }}>
+                                {t("canvas.generationTask.copyOperationId")}
+                            </button>
+                            {controls?.resumeUnknown ? (
+                                <button type="button" className={actionButtonClass} style={{ color: theme.toolbar.item }} onClick={() => setShowUpstreamInput((v) => !v)}>
+                                    {t("canvas.generationTask.fillUpstream")}
+                                </button>
+                            ) : null}
+                            {controls ? (
+                                <button type="button" className={actionButtonClass} style={{ color: theme.toolbar.item }} onClick={() => modal.confirm({ title: t("canvas.generationTask.newAttemptTitle"), content: t("canvas.generationTask.newAttemptContent"), okText: t("canvas.generationTask.newAttempt"), cancelText: t("common.cancel"), okButtonProps: { danger: true }, onOk: () => controls.retry(task) })}>
+                                    {t("canvas.generationTask.newAttempt")}
+                                </button>
+                            ) : null}
+                        </div>
+                        {showUpstreamInput && controls?.resumeUnknown ? (
+                            <div className="flex items-center gap-1">
+                                <input value={upstreamDraft} onChange={(event) => setUpstreamDraft(event.target.value)} placeholder={t("canvas.generationTask.upstreamPlaceholder")} className="min-w-0 flex-1 rounded-md border bg-transparent px-1.5 py-1 text-[11px] outline-none" style={{ borderColor: theme.toolbar.border, color: theme.node.text }} />
+                                <button type="button" disabled={!upstreamDraft.trim()} className={actionButtonClass} style={{ color: theme.toolbar.item }} onClick={() => controls.resumeUnknown?.(task, upstreamDraft)}>
+                                    {t("canvas.generationTask.resumePoll")}
+                                </button>
+                            </div>
+                        ) : null}
+                        {task.error ? <div className="truncate text-[11px] leading-4" style={{ color: theme.node.muted }} title={task.error}>{task.error}</div> : null}
+                    </div>
+                ) : null}
                 {(task.status === "failed" || task.status === "cancelled") && task.error ? (
                     <div className="mt-0.5 truncate text-[11px] leading-4" style={{ color: task.status === "failed" ? theme.error.strong : theme.node.muted }} title={task.error}>
                         {task.error}

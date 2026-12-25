@@ -2,7 +2,9 @@ import { defaultConfig, resolveModelForCapability, type AiConfig } from "@/store
 import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
 import i18n from "@/i18n";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { resolveMediaUrl, type UploadedFile } from "@/services/file-storage";
+import { resolveMediaUrlStrict, type UploadedFile } from "@/services/file-storage";
+import { applyRehydratedSlots, applyStackSlot, stackSlots } from "@/lib/canvas/result-stack";
+import { planVideoRecovery } from "@/lib/canvas/video-recovery";
 import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { imageMetadata, referenceUrl, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
@@ -76,13 +78,32 @@ function createUploadQueue() {
     };
 }
 
-export async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
+export async function hydrateCanvasImages(nodes: CanvasNodeData[], resolveMedia: (storageKey?: string) => Promise<string | null> = resolveMediaUrlStrict) {
     const uploadQueued = createUploadQueue();
     return Promise.all(
         nodes.map(async (node) => {
             const metadata = node.metadata;
             const content = metadata?.content;
-            if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && metadata?.storageKey) return { ...node, metadata: { ...metadata, content: await resolveMediaUrl(metadata.storageKey, content) } };
+            if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && metadata) {
+                // A2：videos/audios 每个有 storageKey 的槽都按存储键重新解析，失效 blob URL 不算恢复；
+                // 无 storageKey 的外链/data 槽与生成中空槽原样保留。单槽缺失只点名该槽。
+                const slots = stackSlots(node);
+                if (slots.length) {
+                    const resolved = new Map<string, string | null>();
+                    await Promise.all(slots.map(async (slot) => {
+                        if (slot.storageKey) resolved.set(slot.id, await resolveMedia(slot.storageKey).catch(() => null));
+                        else if (slot.content?.startsWith("blob:")) resolved.set(slot.id, null);
+                    }));
+                    return applyRehydratedSlots(node, resolved);
+                }
+                if (metadata.storageKey) {
+                    const url = await resolveMedia(metadata.storageKey).catch(() => null);
+                    if (url) return { ...node, metadata: { ...metadata, content: url } };
+                    if (metadata.status === "loading") return node;
+                    return { ...node, metadata: { ...metadata, content: "", status: "error" as const, errorDetails: `本地文件缺失（${metadata.storageKey}），该素材无法播放或导出` } };
+                }
+                return node;
+            }
             // 角色卡锁定图走图片存储（uploadImage/imageMetadata）：重载后旧 blob URL 必死，必须与图片同口径 resolveImageUrl 换新，
             // 否则正常角色卡也会破图、并被源缺失提示误报。无 storageKey（外链/dataURL）时 resolveImageUrl 原样返回 fallback。
             if (node.type === CanvasNodeType.Character && metadata?.storageKey) {
@@ -206,23 +227,61 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
 }
 
 export function hasResumableVideoTask(node: CanvasNodeData) {
-    return node.type === CanvasNodeType.Video && Boolean(node.metadata?.videoTaskId) && !node.metadata?.content;
+    // B2：任一候选槽有上游 ID 且未落盘即可续查，不再只看顶层镜像/主槽 content。
+    return planVideoRecovery([node], useGenerationTaskStore.getState().tasks).some((entry) => entry.action === "poll");
 }
 
 export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
     const taskStore = useGenerationTaskStore.getState();
     return nodes.map((node) => {
-        if (node.metadata?.status !== "loading") return node;
-        if (hasResumableVideoTask(node)) return node;
-        const task = node.metadata?.taskId ? taskStore.tasks.find((item) => item.id === node.metadata?.taskId) : undefined;
-        if (task?.upstreamTaskId && node.type === CanvasNodeType.Video && !node.metadata?.content) {
-            // The task record kept the upstream id even if the node metadata lost it; restore it so
-            // the existing video resume polling picks this node up with unchanged behavior.
-            return { ...node, metadata: { ...node.metadata, videoTaskId: task.upstreamTaskId } };
+        const hasLoadingSlot = Boolean(node.metadata?.videos?.some((slot) => slot.status === "loading"));
+        if (node.metadata?.status !== "loading" && !hasLoadingSlot) return node;
+        if (node.type === CanvasNodeType.Video) {
+            // B2 按候选恢复：poll 槽保留 loading 等续查；verify 保留待核实（任务置
+            // submission_unknown）；not-sent 明示未提交、不自动重发；cancelled/failed 不采纳。
+            const entries = planVideoRecovery([node], taskStore.tasks);
+            let next = node;
+            let touched = false;
+            for (const entry of entries) {
+                const task = entry.taskId ? taskStore.tasks.find((item) => item.id === entry.taskId) : undefined;
+                if (entry.action === "poll") {
+                    // 任务记录有上游 ID 而槽/节点丢了时补回，续查扫描据此认领。
+                    if (entry.upstreamTaskId) {
+                        if (entry.slotId) {
+                            const slot = next.metadata?.videos?.find((item) => item.id === entry.slotId);
+                            if (slot && !slot.videoTaskId) { next = applyStackSlot(next, entry.slotId, { videoTaskId: entry.upstreamTaskId, status: "loading" }); touched = true; }
+                        } else if (!next.metadata?.videoTaskId) {
+                            next = { ...next, metadata: { ...next.metadata, videoTaskId: entry.upstreamTaskId } }; touched = true;
+                        }
+                    }
+                    continue;
+                }
+                if (entry.action === "reconcile") continue;
+                const slotLoading = entry.slotId ? next.metadata?.videos?.find((item) => item.id === entry.slotId)?.status === "loading" : next.metadata?.status === "loading";
+                if (!slotLoading && entry.action !== "verify") continue;
+                const note = entry.action === "verify"
+                    ? i18n.t("canvas.generation.interruptedUnknown", { defaultValue: "提交结果未取回，可能已扣费：已保留待核实，不会自动重新提交" })
+                    : entry.action === "not-sent"
+                      ? i18n.t("canvas.generation.interruptedNotSent", { defaultValue: "该候选尚未提交（排队中刷新），未发出请求，可手动重新生成" })
+                      : entry.action === "cancelled"
+                        ? i18n.t("canvas.generation.canceledUpstreamNote", { defaultValue: "已取消，不自动采纳结果" })
+                        : i18n.t("canvas.generation.interrupted", { defaultValue: "生成已中断" });
+                if (task && (task.status === "running" || task.status === "queued")) {
+                    taskStore.finishTask(task.id, entry.action === "verify" ? { status: "submission_unknown", error: note } : entry.action === "not-sent" ? { status: "cancelled", error: note } : { status: task.status === "queued" ? "cancelled" : "failed", error: note });
+                }
+                if (entry.slotId) { next = applyStackSlot(next, entry.slotId, { status: "error", errorDetails: note }); touched = true; }
+                else if (next.metadata?.status === "loading" && !next.metadata?.content) {
+                    next = { ...next, metadata: { ...next.metadata, status: "error" as const, errorDetails: note } }; touched = true;
+                }
+            }
+            if (touched || entries.some((entry) => entry.action === "poll")) {
+                const anyLoading = next.metadata?.videos?.some((slot) => slot.status === "loading");
+                const anyContent = Boolean(next.metadata?.content) || next.metadata?.videos?.some((slot) => slot.content);
+                return { ...next, metadata: { ...next.metadata, status: anyContent ? ("success" as const) : anyLoading || entries.some((entry) => entry.action === "poll") ? ("loading" as const) : next.metadata?.status } };
+            }
+            if (node.metadata?.status !== "loading") return node;
         }
-        // Synchronous generations (image/text/audio) have no upstream id to resume from: the result
-        // is lost with the page, but the provider may already have charged. Say so honestly and mark
-        // the bound task submission_unknown instead of a plain failure.
+        const task = node.metadata?.taskId ? taskStore.tasks.find((item) => item.id === node.metadata?.taskId) : undefined;
         const kind = node.metadata?.generationMode || (node.type === CanvasNodeType.Image ? "image" : node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Audio ? "audio" : node.type === CanvasNodeType.Video ? "video" : undefined);
         const isSyncKind = kind === "image" || kind === "text" || kind === "audio";
         const errorDetails = i18n.t(isSyncKind ? "canvas.generation.interruptedUnknown" : "canvas.generation.interrupted");
@@ -237,6 +296,8 @@ export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
                 errorDetails,
                 images: node.metadata.images?.map((image) => (image.status === "loading" ? { ...image, status: "error" as const, errorDetails } : image)),
                 texts: node.metadata.texts?.map((text) => (text.status === "loading" ? { ...text, status: "error" as const, errorDetails } : text)),
+                videos: node.metadata.videos?.map((video) => (video.status === "loading" ? { ...video, status: "error" as const, errorDetails } : video)),
+                audios: node.metadata.audios?.map((audio) => (audio.status === "loading" ? { ...audio, status: "error" as const, errorDetails } : audio)),
             },
         };
     });

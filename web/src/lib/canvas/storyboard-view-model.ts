@@ -163,3 +163,141 @@ export function buildStoryboardBoards(nodes: readonly CanvasNodeData[]): Storybo
         ...buildStoryboardBoard(mirror, nodes),
     }));
 }
+
+// ---------------------------------------------------------------- C1 生产清单
+
+import type { AdoptedTake, ShotReview } from "./storyboard-mirror";
+
+/**
+ * 生产主状态（互斥，一镜只归一类，统计之和 = 总镜数）：
+ * missing 缺片（无可读候选）/ pending_review 待审（有候选未采用）/ reshoot 补拍 /
+ * verify 待核实（提交结果未知）/ adopted_undelivered 已选未交 / delivered 已交付 /
+ * adopted_invalid 采用失效（采用文件已删/存储键对不上，绝不自动换版）。
+ */
+export type ShotProductionStatus = "missing" | "pending_review" | "reshoot" | "verify" | "adopted_undelivered" | "delivered" | "adopted_invalid";
+export const SHOT_PRODUCTION_STATUSES: readonly ShotProductionStatus[] = ["missing", "pending_review", "reshoot", "verify", "adopted_undelivered", "delivered", "adopted_invalid"];
+
+/** 异常标签（允许重叠，与主状态分开计数）。 */
+export type ShotProductionTag = "missing_media" | "verify" | "reshoot" | "adopted_invalid" | "reference_missing" | "continuity_unchecked";
+
+export type ShotProductionRow = {
+    shotId?: string;
+    key: string;
+    no: number;
+    title?: string;
+    /** 计划秒数（镜像 duration）。 */
+    plannedSec?: number;
+    /** 实际秒数：采用版优先，否则当前主槽；无实测缺省。 */
+    actualSec?: number;
+    candidateCount: number;
+    readyCandidateCount: number;
+    /** 采用版展示名 V1/V2…（按候选槽序）；无采用缺省。 */
+    adoptedLabel?: string;
+    adopted?: AdoptedTake;
+    review?: ShotReview;
+    status: ShotProductionStatus;
+    tags: ShotProductionTag[];
+    thumbnail?: StoryboardCardThumbnail;
+    focusNodeId?: string;
+    videoNodeId?: string;
+};
+
+export type ShotProductionSummary = {
+    total: number;
+    byStatus: Record<ShotProductionStatus, number>;
+    byTag: Record<ShotProductionTag, number>;
+};
+
+function adoptedSlotState(adopted: AdoptedTake, nodesById: Map<string, CanvasNodeData>): { valid: boolean; durationMs?: number; label?: string; contentUrl?: string } {
+    const node = nodesById.get(adopted.nodeId);
+    if (!node) return { valid: false };
+    const slots = node.metadata?.videos || [];
+    if (adopted.slotId) {
+        const index = slots.findIndex((slot) => slot.id === adopted.slotId);
+        const slot = slots[index];
+        if (!slot || slot.storageKey !== adopted.storageKey || slot.status === "error") return { valid: false, label: index >= 0 ? `V${index + 1}` : undefined };
+        return { valid: true, durationMs: slot.durationMs, label: `V${index + 1}`, contentUrl: slot.content || undefined };
+    }
+    if (node.metadata?.storageKey !== adopted.storageKey) return { valid: false };
+    return { valid: true, durationMs: node.metadata?.durationMs, label: "V1", contentUrl: node.metadata?.content || undefined };
+}
+
+/**
+ * 生产清单行派生（C1）：任务状态、媒体可读、人工采用、已交付分别派生，互不冒充。
+ * deliveredStorageKeyByShotId 来自已确认交付基线（C3）：采用存储键与基线一致才算已交付，
+ * 换版后自动回落已选未交。verifyShotIds 来自任务中心 submission_unknown 记录。
+ */
+export function buildShotProductionRows(
+    mirror: StoryboardMirror | null | undefined,
+    nodes: readonly CanvasNodeData[],
+    options: { deliveredStorageKeyByShotId?: ReadonlyMap<string, string>; verifyShotIds?: ReadonlySet<string> } = {},
+): { rows: ShotProductionRow[]; summary: ShotProductionSummary } {
+    const nodesById = new Map((nodes || []).map((node) => [node.id, node]));
+    const shots = Array.isArray(mirror?.shots) ? mirror.shots : [];
+    const { cards } = buildStoryboardBoard(mirror, nodes || []);
+    const rows = shots.map((shot, index): ShotProductionRow => {
+        const card = cards[index];
+        const videoNode = shot.videoNodeId ? nodesById.get(shot.videoNodeId) : undefined;
+        const slots = videoNode?.metadata?.videos || [];
+        const readySlots = slots.filter((slot) => slot.status === "success" && (slot.storageKey || slot.content));
+        const candidateCount = slots.length || (videoNode?.metadata?.storageKey || videoNode?.metadata?.content ? 1 : 0);
+        const readyCandidateCount = slots.length ? readySlots.length : candidateCount && videoNode?.metadata?.status !== "error" ? 1 : 0;
+        const adopted = shot.review?.adopted;
+        const adoptedState = adopted ? adoptedSlotState(adopted, nodesById) : undefined;
+        const verify = Boolean(shot.id && options.verifyShotIds?.has(shot.id));
+        const delivered = Boolean(adopted && adoptedState?.valid && shot.id && options.deliveredStorageKeyByShotId?.get(shot.id) === adopted.storageKey);
+        const tags: ShotProductionTag[] = [];
+        if (!readyCandidateCount && !adoptedState?.valid) tags.push("missing_media");
+        if (verify) tags.push("verify");
+        if (shot.review?.reshootReason) tags.push("reshoot");
+        if (adopted && !adoptedState?.valid) tags.push("adopted_invalid");
+        if (card?.imageMissing) tags.push("reference_missing");
+        if (adopted && (shot.review?.continuityChecks?.length || 0) < 6) tags.push("continuity_unchecked");
+        const status: ShotProductionStatus =
+            adopted && !adoptedState?.valid
+                ? "adopted_invalid"
+                : shot.review?.reshootReason
+                  ? "reshoot"
+                  : delivered
+                    ? "delivered"
+                    : adopted
+                      ? "adopted_undelivered"
+                      : verify
+                        ? "verify"
+                        : readyCandidateCount
+                          ? "pending_review"
+                          : "missing";
+        const primaryDurationMs = slots.find((slot) => slot.id === videoNode?.metadata?.primaryVideoId)?.durationMs ?? videoNode?.metadata?.durationMs;
+        const actualMs = adoptedState?.valid ? adoptedState.durationMs : primaryDurationMs;
+        return {
+            shotId: shot.id,
+            key: card?.key || shot.id || `no-${shot.no}-${index}`,
+            no: shot.no,
+            title: shot.title,
+            plannedSec: card?.durationSec,
+            actualSec: typeof actualMs === "number" && actualMs > 0 ? Math.round(actualMs / 100) / 10 : undefined,
+            candidateCount,
+            readyCandidateCount,
+            adoptedLabel: adoptedState?.label,
+            adopted,
+            review: shot.review,
+            status,
+            tags,
+            thumbnail: adopted && adoptedState?.valid ? { kind: "video", nodeId: adopted.nodeId, storageKey: adopted.storageKey, contentUrl: adoptedState.contentUrl } : card?.thumbnail,
+            focusNodeId: adopted?.nodeId || card?.focusNodeId,
+            videoNodeId: shot.videoNodeId,
+        };
+    });
+    const byStatus = Object.fromEntries(SHOT_PRODUCTION_STATUSES.map((status) => [status, 0])) as Record<ShotProductionStatus, number>;
+    const byTag: Record<ShotProductionTag, number> = { missing_media: 0, verify: 0, reshoot: 0, adopted_invalid: 0, reference_missing: 0, continuity_unchecked: 0 };
+    for (const row of rows) {
+        byStatus[row.status] += 1;
+        for (const tag of row.tags) byTag[tag] += 1;
+    }
+    return { rows, summary: { total: rows.length, byStatus, byTag } };
+}
+
+/** 生产状态筛选（C1）：点击统计筛选并定位，all 返回全部。 */
+export function filterProductionRows(rows: readonly ShotProductionRow[], status: ShotProductionStatus | "all"): ShotProductionRow[] {
+    return status === "all" ? [...rows] : rows.filter((row) => row.status === status);
+}

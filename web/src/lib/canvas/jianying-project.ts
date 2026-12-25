@@ -25,6 +25,10 @@ export type JianyingClip = {
     /** 时间线片段编辑（第四批，来自 sequence-model；节点顺序导出时缺省即原样）。 */
     sourceStartSec?: number;
     sourceDurationSec?: number;
+    /** 所选视频实测源长（秒，来自 durationMs）；缺省=时长未核实，严格交付须明示（A5）。 */
+    sourceMediaDurationSec?: number;
+    /** 镜号（分镜导出时），源区间报告点名用。 */
+    shotNo?: number;
     speed?: number;
     volume?: number;
     fadeInSec?: number;
@@ -502,6 +506,12 @@ export function buildProjectFromFilmSequence(film: FilmSequence, nodes: readonly
             skippedDurationSec += shot.durationSec;
             continue;
         }
+        if (shot.videoProductMissing) {
+            report.push({ code: "video-product-missing", message: `${label}的视频产物已被删除，当前只能以静帧进入时间线；视频交付视为缺视频，不能自动用静帧替代` });
+        }
+        if (shot.referenceImageMissing && shot.productKind === "video") {
+            report.push({ code: "reference-image-missing", message: `${label}的参考图不在当前集合中，但视频产物可用，视频照常导出` });
+        }
         if (shot.trackMuted) report.push({ code: "track-muted", message: `${label}所在视频轨 ${shot.track + 1} 已静音，该镜声音按静音导出` });
         const enabledSegments = shot.segments.filter((segment) => segment.enabled);
         for (const segment of shot.segments) {
@@ -525,6 +535,8 @@ export function buildProjectFromFilmSequence(film: FilmSequence, nodes: readonly
                 kind: shot.productKind === "image" ? "photo" : "video",
                 sourceStartSec: segment.sourceStartSec,
                 sourceDurationSec: Math.round((segment.sourceEndSec - segment.sourceStartSec) * 1000) / 1000,
+                sourceMediaDurationSec: shot.productKind === "video" && productNode?.metadata?.durationMs ? Math.round(productNode.metadata.durationMs) / 1000 : undefined,
+                shotNo: shot.no,
                 speed: shot.speed,
                 volume: shot.volume,
                 fadeInSec: shot.fadeInSec,
@@ -570,6 +582,8 @@ export function buildProjectFromFilmSequence(film: FilmSequence, nodes: readonly
                     startSec,
                     sourceStartSec: 0,
                     sourceDurationSec: shot.baseDurationSec,
+                    sourceMediaDurationSec: nodesById.get(shot.productNodeId || "")?.metadata?.durationMs ? Math.round(nodesById.get(shot.productNodeId || "")!.metadata!.durationMs!) / 1000 : undefined,
+                    shotNo: shot.no,
                     speed: shot.speed,
                     volume: audio.volume ?? shot.volume,
                     fadeInSec: shot.fadeInSec,
@@ -624,6 +638,7 @@ export function buildProjectFromFilmSequence(film: FilmSequence, nodes: readonly
         report.push({ code: "text-clip-timing-axis", message: "有镜头被停用/隐藏/剔除，文本片段仍按时间线原始起点导出，位置可能与成片错位，请在目标软件里核对" });
     }
 
+    report.push(...validateExportSourceRanges({ clips, audioClips } as JianyingProject));
     const frame = resolveSequenceFrame(clips);
     const project: JianyingProject = {
         name: projectName,
@@ -688,6 +703,8 @@ export type CollectedExportMedia = {
     resourceFiles: { name: string; data: Blob }[];
     exported: number;
     droppedTitles: string[];
+    droppedMainTitles: string[];
+    droppedAudioTitles: string[];
     report: ExportReportEntry[];
 };
 
@@ -701,8 +718,10 @@ export async function collectExportMedia(project: JianyingProject): Promise<Coll
     const keptMain: { clip: JianyingClip; blob: Blob }[] = [];
     const keptAudio: { clip: JianyingClip; blob: Blob }[] = [];
     const droppedTitles: string[] = [];
+    const droppedMainTitles: string[] = [];
+    const droppedAudioTitles: string[] = [];
     const report: ExportReportEntry[] = [];
-    const collect = async (clips: JianyingClip[], kept: { clip: JianyingClip; blob: Blob }[]) => {
+    const collect = async (clips: JianyingClip[], kept: { clip: JianyingClip; blob: Blob }[], dropped: string[]) => {
         for (const clip of clips) {
             let blob: Blob | null = null;
             if (clip.storageKey) {
@@ -715,12 +734,13 @@ export async function collectExportMedia(project: JianyingProject): Promise<Coll
             if (blob) kept.push({ clip, blob });
             else {
                 droppedTitles.push(clip.title);
+                dropped.push(clip.title);
                 report.push({ code: "media-unreadable", message: `「${clip.title}」素材读取失败，已从导出包剔除` });
             }
         }
     };
-    await collect(project.clips, keptMain);
-    await collect(project.audioClips ?? [], keptAudio);
+    await collect(project.clips, keptMain, droppedMainTitles);
+    await collect(project.audioClips ?? [], keptAudio, droppedAudioTitles);
     if (!keptMain.length) {
         throw new Error(`全部主序列片段的素材都读取失败，无法导出：${droppedTitles.join("、")}`);
     }
@@ -745,6 +765,36 @@ export async function collectExportMedia(project: JianyingProject): Promise<Coll
         resourceFiles: keptAll.map((item, index) => ({ name: resourcePaths[index], data: item.blob })),
         exported: keptAll.length,
         droppedTitles,
+        droppedMainTitles,
+        droppedAudioTitles,
         report,
     };
+}
+
+/**
+ * 源区间检查（A5）：源入点+源时长不得大于所选视频实测源长（变速按源范围判断，
+ * 不拿目标播放秒数当源长）。无实测值报「时长未核实」，不自动裁掉或补帧。
+ * 图片片段无源长概念，跳过。精度沿用现有 round3（毫秒）。
+ */
+export function validateExportSourceRanges(project: Pick<JianyingProject, "clips" | "audioClips">): ExportReportEntry[] {
+    const report: ExportReportEntry[] = [];
+    const check = (clip: JianyingClip) => {
+        if (clip.kind === "photo") return;
+        const label = clip.shotNo ? `第 ${clip.shotNo} 镜「${clip.title}」` : `「${clip.title}」`;
+        const sourceStart = clip.sourceStartSec ?? 0;
+        const sourceDuration = clip.sourceDurationSec ?? clip.durationSec * (clip.speed ?? 1);
+        if (clip.sourceMediaDurationSec === undefined) {
+            // 只有分镜导出（带镜号）或显式源范围的片段才要求核实；普通节点顺序导出沿用旧行为不新增拦截。
+            if (clip.shotNo !== undefined || clip.sourceDurationSec !== undefined) {
+                report.push({ code: "source-duration-unverified", message: `${label}时长未核实（无实测源长），源区间 ${sourceStart}–${Math.round((sourceStart + sourceDuration) * 1000) / 1000} 秒未经核对，请返回修改或确认后再交付` });
+            }
+            return;
+        }
+        if (sourceStart + sourceDuration > clip.sourceMediaDurationSec + 0.0015) {
+            report.push({ code: "source-out-of-range", message: `${label}源区间越界：需要源 ${sourceStart}–${Math.round((sourceStart + sourceDuration) * 1000) / 1000} 秒，实测源长只有 ${clip.sourceMediaDurationSec} 秒，请返回修改分镜时长或分割点` });
+        }
+    };
+    project.clips.forEach(check);
+    (project.audioClips ?? []).filter((clip) => clip.detachedFromShotKey).forEach(check);
+    return report;
 }

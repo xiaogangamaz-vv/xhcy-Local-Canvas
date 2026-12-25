@@ -6,7 +6,8 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { buildAnchoredShotPrompt } from "@/lib/canvas/storyboard-assets";
 import { storyboardShotKey } from "@/lib/canvas/storyboard-board-edit";
 import { buildScriptBodyCards, deriveScriptStageRing } from "@/lib/canvas/storyboard-forms";
-import type { StoryboardMirror, StoryboardShotMirror, StoryboardShotState } from "@/lib/canvas/storyboard-mirror";
+import { applyShotReview, CONTINUITY_CHECK_IDS, type StoryboardMirror, type StoryboardShotMirror, type StoryboardShotState } from "@/lib/canvas/storyboard-mirror";
+import { filterProductionRows, type ShotProductionRow, type ShotProductionStatus } from "@/lib/canvas/storyboard-view-model";
 import {
     defaultVisibleColumns,
     filterStoryboardShots,
@@ -126,9 +127,12 @@ type TableViewProps = {
     editable: boolean;
     onNodesChange?: (nodes: CanvasNodeData[]) => void;
     onError: (error: string | null) => void;
+    /** C1 生产清单行与筛选（点击统计筛选后只显示该状态镜头）。 */
+    productionRows?: ShotProductionRow[];
+    productionFilter?: ShotProductionStatus | "all";
 };
 
-export function StoryboardTableView({ nodes, boardNodeId, mirror, subjects, editable, onNodesChange, onError }: TableViewProps) {
+export function StoryboardTableView({ nodes, boardNodeId, mirror, subjects, editable, onNodesChange, onError, productionRows, productionFilter }: TableViewProps) {
     const { t, i18n } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [visibleColumns, setVisibleColumns] = useState<Set<StoryboardTableColumnId>>(defaultVisibleColumns);
@@ -141,7 +145,13 @@ export function StoryboardTableView({ nodes, boardNodeId, mirror, subjects, edit
     const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
     const sceneRefs = useMemo(() => listStoryboardSceneRefs(mirror.shots), [mirror.shots]);
-    const filtered = useMemo(() => filterStoryboardShots(mirror.shots, { query, state: stateFilter, sceneRef: sceneFilter, onlyMissingPrompt, onlyUnanchored }), [mirror.shots, query, stateFilter, sceneFilter, onlyMissingPrompt, onlyUnanchored]);
+    const productionByShotId = useMemo(() => new Map((productionRows || []).filter((row) => row.shotId).map((row) => [row.shotId as string, row])), [productionRows]);
+    const filtered = useMemo(() => {
+        const base = filterStoryboardShots(mirror.shots, { query, state: stateFilter, sceneRef: sceneFilter, onlyMissingPrompt, onlyUnanchored });
+        if (!productionFilter || productionFilter === "all" || !productionRows) return base;
+        const allowed = new Set(filterProductionRows(productionRows, productionFilter).map((row) => row.shotId));
+        return base.filter((shot) => shot.id && allowed.has(shot.id));
+    }, [mirror.shots, query, stateFilter, sceneFilter, onlyMissingPrompt, onlyUnanchored, productionFilter, productionRows]);
     const paged = paginateStoryboardShots(filtered, page);
     const columns = STORYBOARD_TABLE_COLUMNS.filter((column) => visibleColumns.has(column.id));
     const subjectName = useMemo(() => new Map(subjects.map((subject) => [subject.id, subject.name])), [subjects]);
@@ -215,6 +225,31 @@ export function StoryboardTableView({ nodes, boardNodeId, mirror, subjects, edit
                         ))}
                     </select>
                 );
+            case "production": {
+                const row = shot.id ? productionByShotId.get(shot.id) : undefined;
+                if (!row) return <span>—</span>;
+                return (
+                    <span className="flex items-center gap-1.5">
+                        {row.thumbnail?.contentUrl ? (
+                            row.thumbnail.kind === "video" ? (
+                                <video src={row.thumbnail.contentUrl} className="h-6 w-10 shrink-0 rounded object-cover" muted preload="metadata" />
+                            ) : (
+                                <img src={row.thumbnail.contentUrl} alt="" className="h-6 w-10 shrink-0 rounded object-cover" />
+                            )
+                        ) : null}
+                        <span className="min-w-0">
+                            <span className="block truncate">
+                                {t(`storyboard.production.status.${row.status}`)}
+                                {row.adoptedLabel ? ` · ${t("storyboard.production.adopted", { label: row.adoptedLabel })}` : ""}
+                            </span>
+                            <span className="block truncate" style={{ color: theme.node.muted }}>
+                                {t("storyboard.production.candidates", { ready: row.readyCandidateCount, total: row.candidateCount })}
+                                {row.plannedSec !== undefined || row.actualSec !== undefined ? ` · ${t("storyboard.production.plannedActual", { planned: row.plannedSec ?? "?", actual: row.actualSec ?? "?" })}` : ""}
+                            </span>
+                        </span>
+                    </span>
+                );
+            }
             case "subjects":
                 return (
                     <span className="block truncate" title={(shot.subjectIds ?? []).map((id) => subjectName.get(id) ?? id).join("、")}>
@@ -369,6 +404,15 @@ export function StoryboardTableView({ nodes, boardNodeId, mirror, subjects, edit
                                                     editable={editable}
                                                     lang={lang}
                                                     onEdit={editField}
+                                                    onReview={(patch) => {
+                                                        if (!shot.id) return onError(t("storyboard.review.noShotId", { defaultValue: "本镜缺少稳定 id，先经分镜表后处理补 id 再审片" }));
+                                                        const result = applyShotReview(nodes, boardNodeId, shot.id, patch);
+                                                        if (result.error) onError(result.error);
+                                                        else {
+                                                            onError(null);
+                                                            onNodesChange?.(result.nodes);
+                                                        }
+                                                    }}
                                                     onAnchor={(subjectId, anchored) => {
                                                         if (editable) apply(setStoryboardShotSubjectAnchor(nodes, boardNodeId, shotKey, subjectId, anchored));
                                                     }}
@@ -403,6 +447,7 @@ function ShotDetail({
     lang,
     onEdit,
     onAnchor,
+    onReview,
 }: {
     shot: StoryboardShotMirror;
     shotKey: string;
@@ -411,6 +456,7 @@ function ShotDetail({
     lang: "zh" | "en";
     onEdit: (shotKey: string, field: StoryboardEditableField, value: string) => void;
     onAnchor: (subjectId: string, anchored: boolean) => void;
+    onReview: (patch: Parameters<typeof applyShotReview>[3]) => void;
 }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -459,6 +505,50 @@ function ShotDetail({
                         })}
                     </div>
                 )}
+            </div>
+            <div className="flex flex-col gap-1.5">
+                <span style={{ color: theme.node.muted }}>{t("storyboard.production.continuityNote")}</span>
+                <div className="flex flex-wrap gap-x-3 gap-y-1">
+                    {CONTINUITY_CHECK_IDS.map((id) => (
+                        <label key={id} className="flex items-center gap-1">
+                            <input
+                                type="checkbox"
+                                disabled={!editable}
+                                checked={(shot.review?.continuityChecks || []).includes(id)}
+                                onChange={(event) => {
+                                    const current = shot.review?.continuityChecks || [];
+                                    onReview({ continuityChecks: event.target.checked ? [...current, id] : current.filter((item) => item !== id) });
+                                }}
+                            />
+                            {t(`storyboard.production.checks.${id}`)}
+                        </label>
+                    ))}
+                </div>
+                <textarea
+                    key={`${shotKey}-continuity-${shot.review?.continuityNote || ""}`}
+                    className={textareaClass}
+                    style={textareaStyle}
+                    rows={2}
+                    defaultValue={shot.review?.continuityNote || ""}
+                    disabled={!editable}
+                    placeholder={t("storyboard.production.continuityNoteHint")}
+                    aria-label={t("storyboard.production.continuityNote")}
+                    onBlur={(event) => {
+                        if (event.target.value.trim() !== (shot.review?.continuityNote || "")) onReview({ continuityNote: event.target.value });
+                    }}
+                />
+                <input
+                    key={`${shotKey}-reshoot-${shot.review?.reshootReason || ""}`}
+                    className={textareaClass}
+                    style={textareaStyle}
+                    defaultValue={shot.review?.reshootReason || ""}
+                    disabled={!editable}
+                    placeholder={t("storyboard.review.reshootPlaceholder")}
+                    aria-label={t("storyboard.production.reshootReason")}
+                    onBlur={(event) => {
+                        if (event.target.value.trim() !== (shot.review?.reshootReason || "")) onReview({ reshootReason: event.target.value.trim() || null });
+                    }}
+                />
             </div>
             <div>
                 <div className="pb-1" style={{ color: theme.node.muted }}>

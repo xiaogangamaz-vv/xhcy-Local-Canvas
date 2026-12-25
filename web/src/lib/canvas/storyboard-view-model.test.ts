@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { buildStoryboardBoard, buildStoryboardBoards } from "./storyboard-view-model";
+import { buildShotProductionRows, buildStoryboardBoard, buildStoryboardBoards, filterProductionRows } from "./storyboard-view-model";
 import type { StoryboardMirror, StoryboardShotMirror } from "./storyboard-mirror";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
@@ -149,5 +149,61 @@ describe("buildStoryboardBoards", () => {
     test("no mirror nodes yields an empty list", () => {
         expect(buildStoryboardBoards([node({ id: "a" }), node({ id: "b", metadata: { storyboard: { version: 2 } } as never })])).toEqual([]);
         expect(buildStoryboardBoards([])).toEqual([]);
+    });
+});
+
+describe("C1 生产清单派生", () => {
+    const video = (id: string, slots: { id: string; storageKey: string; status?: string }[]) =>
+        videoNode(id, {
+            status: "success",
+            content: "blob:x",
+            storageKey: slots[0]?.storageKey,
+            durationMs: 5000,
+            primaryVideoId: slots[0]?.id,
+            videos: slots.map((slot) => ({ id: slot.id, status: (slot.status || "success") as never, content: "blob:x", storageKey: slot.storageKey, durationMs: 5000 })),
+        });
+
+    test("主状态互斥、标签可重叠、100 镜统计之和等于总数", () => {
+        const shots: StoryboardShotMirror[] = [];
+        const nodes: CanvasNodeData[] = [];
+        for (let no = 1; no <= 100; no += 1) {
+            const adopted = no <= 60;
+            shots.push({
+                id: `shot-${no}`,
+                no,
+                title: `镜${no}`,
+                state: "video_done",
+                duration: 5,
+                imageNodeId: `img${no}`,
+                videoNodeId: `v${no}`,
+                review: adopted ? { adopted: { nodeId: `v${no}`, slotId: "s2", storageKey: `video:${no}-2` }, ...(no <= 5 ? { reshootReason: "补拍" } : {}) } : undefined,
+            });
+            nodes.push(video(`v${no}`, [{ id: "s1", storageKey: `video:${no}-1` }, { id: "s2", storageKey: `video:${no}-2` }]));
+        }
+        const delivered = new Map(Array.from({ length: 40 }, (_, i) => [`shot-${i + 6}`, `video:${i + 6}-2`]));
+        const { rows, summary } = buildShotProductionRows(mirror(shots), nodes, { deliveredStorageKeyByShotId: delivered, verifyShotIds: new Set(["shot-61"]) });
+        expect(summary.total).toBe(100);
+        expect(Object.values(summary.byStatus).reduce((a, b) => a + b, 0)).toBe(100);
+        expect(summary.byStatus.reshoot).toBe(5);
+        expect(summary.byStatus.delivered).toBe(40);
+        expect(summary.byStatus.adopted_undelivered).toBe(15);
+        expect(summary.byStatus.verify).toBe(1);
+        expect(summary.byStatus.pending_review).toBe(39);
+        expect(summary.byTag.reference_missing).toBe(100);
+        expect(rows[0].adoptedLabel).toBe("V2");
+        expect(rows[0].actualSec).toBe(5);
+        expect(filterProductionRows(rows, "reshoot").map((row) => row.no)).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    test("采用文件删除显示失效不自动换版；无候选为缺片", () => {
+        const shots = [
+            shot({ id: "a", no: 1, state: "video_done", videoNodeId: "v1", review: { adopted: { nodeId: "v1", slotId: "gone", storageKey: "video:gone" } } }),
+            shot({ id: "b", no: 2, state: "ready" }),
+        ];
+        const { rows, summary } = buildShotProductionRows(mirror(shots), [video("v1", [{ id: "s1", storageKey: "video:1" }])]);
+        expect(rows[0].status).toBe("adopted_invalid");
+        expect(rows[0].adopted?.storageKey).toBe("video:gone");
+        expect(rows[1].status).toBe("missing");
+        expect(summary.byTag.adopted_invalid).toBe(1);
     });
 });

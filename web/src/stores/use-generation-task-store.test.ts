@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { useGenerationTaskStore } from "./use-generation-task-store";
+import { GENERATION_TASK_MAX_UNRESOLVED, generationTaskRetentionRisk, useGenerationTaskStore } from "./use-generation-task-store";
 
 const store = () => useGenerationTaskStore.getState();
 
@@ -81,13 +81,78 @@ describe("useGenerationTaskStore", () => {
         expect(store().tasks).toHaveLength(1);
     });
 
-    test("keeps only the most recent 200 records", () => {
+    test("keeps only the most recent 200 settled records", () => {
         let lastId = "";
         for (let index = 0; index < 205; index += 1) {
             lastId = store().startTask({ source: "canvas", kind: "image", promptSummary: `prompt ${index}` }).id;
+            store().finishTask(lastId, { status: "succeeded" });
         }
         expect(store().tasks).toHaveLength(200);
         expect(store().tasks[0]?.id).toBe(lastId);
+    });
+
+    test("B1: 205 queued records are all protected, none trimmed", () => {
+        const ids: string[] = [];
+        for (let index = 0; index < 205; index += 1) ids.push(store().startTask({ source: "canvas", kind: "video", status: "queued" }).id);
+        expect(store().tasks).toHaveLength(205);
+        expect(ids.every((id) => store().tasks.some((task) => task.id === id))).toBe(true);
+    });
+
+    test("B1: submission_unknown and running survive settled overflow", () => {
+        const unknown = store().startTask({ source: "canvas", kind: "video", status: "queued" });
+        store().finishTask(unknown.id, { status: "submission_unknown", error: "lost" });
+        const running = store().startTask({ source: "canvas", kind: "video", status: "running" });
+        for (let index = 0; index < 205; index += 1) {
+            const done = store().startTask({ source: "canvas", kind: "image", status: "queued" });
+            store().finishTask(done.id, { status: "succeeded" });
+        }
+        expect(store().tasks).toHaveLength(202);
+        expect(store().tasks.some((task) => task.id === unknown.id)).toBe(true);
+        expect(store().tasks.some((task) => task.id === running.id)).toBe(true);
+    });
+
+    test("B1: at unresolved capacity, new paid registration is blocked explicitly, nothing dropped", () => {
+        for (let index = 0; index < GENERATION_TASK_MAX_UNRESOLVED; index += 1) store().startTask({ source: "canvas", kind: "video", status: "queued" });
+        expect(store().tasks).toHaveLength(GENERATION_TASK_MAX_UNRESOLVED);
+        let thrown: Error | null = null;
+        try {
+            store().startTask({ source: "canvas", kind: "video", status: "queued" });
+        } catch (error) {
+            thrown = error as Error;
+        }
+        expect(thrown?.name).toBe("GenerationTaskCapacityExceeded");
+        expect(thrown?.message).toContain(String(GENERATION_TASK_MAX_UNRESOLVED));
+        expect(store().tasks).toHaveLength(GENERATION_TASK_MAX_UNRESOLVED);
+        // 已结算记录登记不受拦截；处理掉一条未完成后再登记恢复。
+        expect(store().startTask({ source: "canvas", kind: "image", status: "succeeded" }).status).toBe("succeeded");
+        const first = store().tasks.find((task) => task.status === "queued");
+        store().finishTask(first!.id, { status: "cancelled" });
+        expect(store().startTask({ source: "canvas", kind: "video", status: "queued" }).status).toBe("queued");
+    });
+
+    test("clearFinished keeps submission_unknown (unresolved, may have been charged)", () => {
+        const unknown = store().startTask({ source: "canvas", kind: "video", status: "queued" });
+        store().finishTask(unknown.id, { status: "submission_unknown", error: "lost" });
+        const done = store().startTask({ source: "canvas", kind: "image", status: "queued" });
+        store().finishTask(done.id, { status: "succeeded" });
+        store().clearFinished();
+        expect(store().tasks.map((task) => task.id)).toEqual([unknown.id]);
+    });
+
+    test("retention risk reports protected unresolved beyond the settled limit", () => {
+        for (let index = 0; index < 205; index += 1) store().startTask({ source: "canvas", kind: "image", status: "queued" });
+        const risk = generationTaskRetentionRisk(store().tasks);
+        expect(risk).toEqual({
+            total: 205,
+            limit: 200,
+            activeCount: 205,
+            unknownCount: 0,
+            settledCount: 0,
+            unresolvedCount: 205,
+            unresolvedLimit: GENERATION_TASK_MAX_UNRESOLVED,
+            atLimit: false,
+            capacityBlocked: false,
+        });
     });
 
     test("clearFinished drops terminal records and keeps active ones", () => {

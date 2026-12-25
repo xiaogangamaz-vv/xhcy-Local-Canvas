@@ -213,7 +213,7 @@ export function parseShotSynthesisResult(text: string): ShotSynthesisParseResult
 
 // ---------------------------------------------------------------- 批量编排
 
-export type BatchBlockReason = "missing_image_prompt" | "missing_motion_prompt" | "missing_storyboard_image" | "missing_character_asset" | "reference_over_limit" | "already_has_image" | "already_has_video";
+export type BatchBlockReason = "missing_shot_id" | "duplicate_shot_id" | "missing_image_prompt" | "missing_motion_prompt" | "missing_storyboard_image" | "missing_character_asset" | "reference_over_limit" | "already_has_image" | "already_has_video";
 
 /** 锚定锁定图参考（主体库引用，建组时落图片节点连线；同图跨镜共享一个节点）。 */
 export type AnchoredShotReference = ReturnType<typeof anchoredSubjectReferences>[number];
@@ -240,6 +240,13 @@ export type StoryboardBatchPlan = {
     dispatch: BatchShotPlan[];
     blocked: BatchShotPlan[];
 };
+
+/** A3：派发前镜头 ID 必须存在且在本表内唯一，否则结果无法按稳定 ID 回绑，逐镜拦截。 */
+function shotIdBlock(mirror: StoryboardMirror, shot: StoryboardShotMirror): { reason: BatchBlockReason } | null {
+    if (!shot.id?.trim()) return { reason: "missing_shot_id" };
+    if (mirror.shots.filter((item) => item.id === shot.id).length > 1) return { reason: "duplicate_shot_id" };
+    return null;
+}
 
 function nodeHasMedia(node: CanvasNodeData | undefined): boolean {
     return Boolean(node?.metadata?.content || node?.metadata?.storageKey || node?.metadata?.images?.some((image) => image.content || image.storageKey));
@@ -292,6 +299,8 @@ export function planStoryboardImageBatch(mirror: StoryboardMirror, nodes: readon
     const blocked: BatchShotPlan[] = [];
     mirror.shots.forEach((shot, index) => {
         const base = { index, no: shot.no, shotId: shot.id, title: shot.title, referenceNodeIds: [] as string[] };
+        const idBlock = shotIdBlock(mirror, shot);
+        if (idBlock) return blocked.push({ ...base, blocked: idBlock });
         const prompt = shot.imagePrompt?.trim();
         if (!prompt) return blocked.push({ ...base, blocked: { reason: "missing_image_prompt" } });
         const existing = shot.imageNodeId ? nodesById.get(shot.imageNodeId) : undefined;
@@ -329,6 +338,8 @@ export function planStoryboardVideoBatch(mirror: StoryboardMirror, nodes: readon
     const blocked: BatchShotPlan[] = [];
     mirror.shots.forEach((shot, index) => {
         const base = { index, no: shot.no, shotId: shot.id, title: shot.title, referenceNodeIds: [] as string[] };
+        const idBlock = shotIdBlock(mirror, shot);
+        if (idBlock) return blocked.push({ ...base, blocked: idBlock });
         const prompt = shot.motionPrompt?.trim();
         if (!prompt) return blocked.push({ ...base, blocked: { reason: "missing_motion_prompt" } });
         const existingVideo = shot.videoNodeId ? nodesById.get(shot.videoNodeId) : undefined;
@@ -361,7 +372,7 @@ export type BatchBuildResult = {
     connections: CanvasConnection[];
     groupId: string;
     /** 派发清单：新建配置节点 id + 模式 + 提示词（调用方逐个走既有生成路径）。 */
-    dispatch: Array<{ nodeId: string; mode: "image" | "video"; prompt: string; shotNo: number; shotIndex: number }>;
+    dispatch: Array<{ nodeId: string; mode: "image" | "video"; prompt: string; shotNo: number; shotIndex: number; shotId: string }>;
 };
 
 const BATCH_CONFIG_WIDTH = 340;
@@ -447,7 +458,7 @@ export function buildStoryboardBatchNodes(
             const referenceNodeId = anchoredNodeIdByKey.get(anchoredMediaKey(reference));
             if (referenceNodeId) connections.push({ id: options.createId("connection", shot), fromNodeId: referenceNodeId, toNodeId: configId });
         }
-        dispatch.push({ nodeId: configId, mode: plan.kind, prompt: shot.prompt || "", shotNo: shot.no, shotIndex: shot.index });
+        dispatch.push({ nodeId: configId, mode: plan.kind, prompt: shot.prompt || "", shotNo: shot.no, shotIndex: shot.index, shotId: shot.shotId || "" });
     });
     anchoredUnique.forEach((reference, index) => {
         const column = index % columns;
@@ -489,19 +500,35 @@ export async function runStoryboardBatch<T extends { nodeId: string }>(items: re
     return { succeeded, failed };
 }
 
+export type ShotRef = { projectId?: string; boardNodeId: string; shotId: string };
+export type UnclaimedShotProduct = { shotId: string; resultNodeId: string; reason: "shot_missing" | "board_missing" };
+
 /**
- * 批量产物回绑：把派发产出的结果节点写回镜像（imageNodeId/videoNodeId + 状态
- * 升级），使「批量分镜图 → 批量视频（首帧）→ 时间线」链路不断。只升级不降级：
- * 绑图不覆盖已有 video_done；绑视频直接 video_done。无变化返回原数组。
+ * 批量产物回绑（A3）：按稳定 shot.id 写回镜像（imageNodeId/videoNodeId + 状态
+ * 升级），调序/倒序完成不串镜。只升级不降级：绑图不覆盖已有 video_done；
+ * 绑视频直接 video_done。镜头/分镜表已不存在的结果进待认领清单（结果节点
+ * 本身保留在画布，不覆盖任何新版本），调用方必须显形。无变化返回原数组。
  */
-export function bindStoryboardShotProducts(nodes: readonly CanvasNodeData[], boardNodeId: string, kind: "image" | "video", productByIndex: ReadonlyMap<number, string>): CanvasNodeData[] {
+export function bindStoryboardShotProductsDetailed(nodes: readonly CanvasNodeData[], boardNodeId: string, kind: "image" | "video", productByShotId: ReadonlyMap<string, string>): { nodes: CanvasNodeData[]; unclaimed: UnclaimedShotProduct[] } {
+    const unclaimed: UnclaimedShotProduct[] = [];
     const index = (nodes || []).findIndex((node) => node?.id === boardNodeId);
-    if (index < 0 || !productByIndex.size) return nodes as CanvasNodeData[];
+    if (!productByShotId.size) return { nodes: nodes as CanvasNodeData[], unclaimed };
+    if (index < 0) {
+        productByShotId.forEach((resultNodeId, shotId) => unclaimed.push({ shotId, resultNodeId, reason: "board_missing" }));
+        return { nodes: nodes as CanvasNodeData[], unclaimed };
+    }
     const mirror = readNodeStoryboardMirror(nodes[index]);
-    if (!mirror) return nodes as CanvasNodeData[];
+    if (!mirror) {
+        productByShotId.forEach((resultNodeId, shotId) => unclaimed.push({ shotId, resultNodeId, reason: "board_missing" }));
+        return { nodes: nodes as CanvasNodeData[], unclaimed };
+    }
+    const knownIds = new Set(mirror.shots.map((shot) => shot.id).filter(Boolean));
+    productByShotId.forEach((resultNodeId, shotId) => {
+        if (!knownIds.has(shotId)) unclaimed.push({ shotId, resultNodeId, reason: "shot_missing" });
+    });
     let changed = false;
-    const shots = mirror.shots.map((shot, shotIndex) => {
-        const productId = productByIndex.get(shotIndex);
+    const shots = mirror.shots.map((shot) => {
+        const productId = shot.id ? productByShotId.get(shot.id) : undefined;
         if (!productId) return shot;
         if (kind === "image") {
             if (shot.imageNodeId === productId) return shot;
@@ -512,8 +539,33 @@ export function bindStoryboardShotProducts(nodes: readonly CanvasNodeData[], boa
         changed = true;
         return { ...shot, videoNodeId: productId, state: "video_done" as const };
     });
-    if (!changed) return nodes as CanvasNodeData[];
+    if (!changed) return { nodes: nodes as CanvasNodeData[], unclaimed };
     const copy = [...nodes];
     copy[index] = { ...nodes[index], metadata: { ...nodes[index].metadata, storyboard: { ...mirror, shots } } };
-    return copy;
+    return { nodes: copy, unclaimed };
+}
+
+export function bindStoryboardShotProducts(nodes: readonly CanvasNodeData[], boardNodeId: string, kind: "image" | "video", productByShotId: ReadonlyMap<string, string>): CanvasNodeData[] {
+    return bindStoryboardShotProductsDetailed(nodes, boardNodeId, kind, productByShotId).nodes;
+}
+
+/**
+ * 同镜尝试注册表（A3）：同一镜重做时新尝试取代旧尝试，旧请求迟到完成时
+ * isCurrent 为 false，结果转待认领、不得覆盖新版本。尝试标识只在本页会话内
+ * 有效；任务级身份仍用既有 clientOperationId，不另造任务身份。
+ */
+export function createShotAttemptRegistry() {
+    const current = new Map<string, number>();
+    let seq = 0;
+    const key = (boardNodeId: string, shotId: string) => `${boardNodeId}\u0000${shotId}`;
+    return {
+        begin(boardNodeId: string, shotId: string): number {
+            seq += 1;
+            current.set(key(boardNodeId, shotId), seq);
+            return seq;
+        },
+        isCurrent(boardNodeId: string, shotId: string, attempt: number): boolean {
+            return current.get(key(boardNodeId, shotId)) === attempt;
+        },
+    };
 }

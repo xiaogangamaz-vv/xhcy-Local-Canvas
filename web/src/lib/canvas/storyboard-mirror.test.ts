@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+    applyShotReview,
     applyStoryboardStepConfirmation,
     deriveStoryboardStages,
     deriveStoryboardStageViews,
@@ -313,5 +314,35 @@ describe("applyStoryboardStepConfirmation", () => {
         expect(applyStoryboardStepConfirmation(nodes, "sb-1", 1, true)).toBe(nodes);
         const broken: FakeNode[] = [{ id: "sb-x", title: "坏", metadata: { storyboard: { version: 9 } } }];
         expect(applyStoryboardStepConfirmation(broken, "sb-x", 1, true)).toBe(broken);
+    });
+});
+
+describe("C1 人工采用记录（shot.review）", () => {
+    const review = { adopted: { nodeId: "v1", slotId: "s2", storageKey: "video:v1-2" }, continuityNote: "服装一致", continuityChecks: ["costume", "props"] as const, reshootReason: "道具穿帮" };
+
+    test("校验白名单保留 review，脏字段逐项丢弃", () => {
+        const validated = validateStoryboardMirror({ version: 1, step: 4, confirmedSteps: [], shots: [{ id: "a", no: 1, state: "video_done", review: { ...review, continuityChecks: ["costume", "bogus", "costume"], extra: "x" } }] });
+        expect(validated?.shots[0].review).toEqual({ ...review, continuityChecks: ["costume"] });
+        const bad = validateStoryboardMirror({ version: 1, step: 4, confirmedSteps: [], shots: [{ id: "a", no: 1, state: "video_done", review: { adopted: { nodeId: "v1" }, continuityNote: "  " } }] });
+        expect(bad?.shots[0].review).toBeUndefined();
+    });
+
+    test("applyShotReview 校验素材身份，补拍保留采用版，跨表同名 shotId 不串", () => {
+        const mkBoard = (id: string) => ({ id, title: id, metadata: { storyboard: { version: 1 as const, step: 4, confirmedSteps: [], shots: [shot({ id: "same", no: 1, state: "video_done", videoNodeId: "v1" })] } } });
+        const video = { id: "v1", title: "v1", metadata: { storageKey: "video:v1-1", videos: [{ id: "s1", storageKey: "video:v1-1" }, { id: "s2", storageKey: "video:v1-2" }] } };
+        const nodes = [mkBoard("board-A"), mkBoard("board-B"), video] as never[];
+        const adopted = applyShotReview(nodes, "board-A", "same", { adopted: review.adopted, continuityNote: "服装一致" });
+        expect(adopted.error).toBeUndefined();
+        const mirrorA = (adopted.nodes[0] as { metadata: { storyboard: StoryboardMirror } }).metadata.storyboard;
+        const mirrorB = (adopted.nodes[1] as { metadata: { storyboard: StoryboardMirror } }).metadata.storyboard;
+        expect(mirrorA.shots[0].review?.adopted?.storageKey).toBe("video:v1-2");
+        expect(mirrorB.shots[0].review).toBeUndefined();
+        const reshoot = applyShotReview(adopted.nodes, "board-A", "same", { reshootReason: "道具穿帮" });
+        const after = (reshoot.nodes[0] as { metadata: { storyboard: StoryboardMirror } }).metadata.storyboard;
+        expect(after.shots[0].review?.adopted).toEqual(review.adopted);
+        expect(after.shots[0].review?.reshootReason).toBe("道具穿帮");
+        // 身份对不上显形拒绝，不写假采用。
+        expect(applyShotReview(nodes, "board-A", "same", { adopted: { nodeId: "v1", slotId: "s2", storageKey: "video:other" } }).error).toContain("不一致");
+        expect(applyShotReview(nodes, "board-A", "missing", { continuityNote: "x" }).error).toContain("不存在");
     });
 });

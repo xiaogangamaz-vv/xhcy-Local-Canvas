@@ -259,3 +259,23 @@ describe("postprocessStoryboardMirror", () => {
         expect(report.durationsUnparsed).toBe(1);
     });
 });
+
+describe("C1 review 后处理继承", () => {
+    const review = { adopted: { nodeId: "v1", slotId: "s2", storageKey: "video:v1-2" }, continuityNote: "服装一致" };
+    test("改稿/重排/提示词更新保留采用记录，Agent 自填 review 被忽略", () => {
+        const prev: StoryboardShotMirror[] = [
+            { id: "a", no: 1, title: "推门", state: "video_done", videoNodeId: "v1", review },
+            { id: "b", no: 2, title: "回头", state: "video_done", videoNodeId: "v2" },
+        ];
+        // 重排 + 改标题 + Agent 试图给 b 自填采用、改 a 的采用版。
+        const next: StoryboardShotDraft[] = [
+            { id: "b", no: 1, title: "回头改", state: "video_done", review: { adopted: { nodeId: "v2", storageKey: "video:fake" } } },
+            { id: "a", no: 2, title: "推门改", state: "video_done", imagePrompt: "新提示词", review: { adopted: { nodeId: "v1", slotId: "s1", storageKey: "video:v1-1" } } },
+            { no: 3, title: "新镜", state: "draft", review: { adopted: { nodeId: "v9", storageKey: "video:fake" } } },
+        ];
+        const { shots } = postprocessStoryboardShots(prev, next);
+        expect(shots[0].review).toBeUndefined();
+        expect(shots[1].review).toEqual(review);
+        expect(shots[2].review).toBeUndefined();
+    });
+});

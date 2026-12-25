@@ -96,6 +96,7 @@ export default function CanvasPage() {
             if (!validation.ok) throw new Error(validation.reason);
             const data = validation.file;
             const missingMedia: string[] = [];
+            const sizeMismatch: string[] = [];
             await Promise.all(
                 data.projects.flatMap((project) =>
                     project.files.map(async (item) => {
@@ -104,6 +105,8 @@ export default function CanvasPage() {
                             missingMedia.push(item.storageKey);
                             return;
                         }
+                        // B5 恢复核对：清单字节与包内实际不一致要点名，不显示完整恢复。
+                        if (typeof item.bytes === "number" && blob.size !== item.bytes) sizeMismatch.push(`${item.storageKey}（清单 ${item.bytes} 字节，包内 ${blob.size} 字节）`);
                         const typedBlob = blob.type ? blob : blob.slice(0, blob.size, item.mimeType);
                         await (item.storageKey.startsWith("image:") ? setImageBlob(item.storageKey, typedBlob) : setMediaBlob(item.storageKey, typedBlob));
                     }),
@@ -119,6 +122,7 @@ export default function CanvasPage() {
             const summary = summarizeSanitizeReports(reports);
             if (summary) message.warning(`导入时已自动处理坏数据：${summary}`);
             if (missingMedia.length) message.warning(`有 ${missingMedia.length} 个媒体文件在压缩包中缺失，对应节点将显示为空：${missingMedia.join("、")}`);
+            if (sizeMismatch.length) message.warning(`有 ${sizeMismatch.length} 个媒体文件字节与清单不一致，恢复不完整：${sizeMismatch.join("、")}`);
         } catch (error) {
             message.error(`${t("canvas.importFailed")}：${error instanceof Error ? error.message : String(error)}`);
         } finally {
@@ -174,7 +178,7 @@ export default function CanvasPage() {
                     </div>
                 </header>
 
-                {saveError ? <Alert type="error" showIcon message={`保存失败：本地存储空间不足或不可用，最近的修改可能未保存（${saveError}）`} /> : null}
+                {saveError ? <Alert type="error" showIcon message={`保存失败：最近的修改未保存（${saveError}）`} action={<Button size="small" danger onClick={() => void exportCanvasProjects(useCanvasStore.getState().projects, "救援副本-未保存项目")}>导出救援副本</Button>} /> : null}
                 {saveConflict ? (
                     <Alert
                         type="warning"

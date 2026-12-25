@@ -4,7 +4,10 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { fillStoryboardShotFromHistory, listStoryboardHistoryCandidates, renameStoryboardBoard, reorderStoryboardShots, type StoryboardEditResult } from "@/lib/canvas/storyboard-board-edit";
-import { buildStoryboardBoards, STORYBOARD_SHOT_STATES, type StoryboardBoardModel, type StoryboardCardModel } from "@/lib/canvas/storyboard-view-model";
+import { buildShotProductionRows, buildStoryboardBoards, filterProductionRows, SHOT_PRODUCTION_STATUSES, STORYBOARD_SHOT_STATES, type ShotProductionStatus, type StoryboardBoardModel, type StoryboardCardModel } from "@/lib/canvas/storyboard-view-model";
+import type { DeliveryManifest } from "@/lib/canvas/delivery-manifest";
+import { useGenerationTaskStore } from "@/stores/use-generation-task-store";
+import { StoryboardReview } from "./storyboard-review";
 import { findStoryboardMirrorNodes } from "@/lib/canvas/storyboard-mirror";
 import { loadSubjectLibrary, saveSubjectLibrary, type Subject } from "@/lib/canvas/subject-library";
 import { SUBJECTS_CHANGED_EVENT } from "@/lib/canvas/subject-library-agent";
@@ -12,6 +15,7 @@ import { StoryboardAssetsView } from "./storyboard-assets-view";
 import { ScriptBodyView, ScriptStageRing, StoryboardTableView } from "./storyboard-script-views";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
 import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
 import { StoryboardOrchestrationBar } from "./storyboard-orchestration-bar";
 
@@ -21,7 +25,7 @@ type StoryboardBoardProps = {
     /** 当前画布的节点列表（页面本地状态，与 project.tsx 的 nodes 同源）。 */
     nodes: CanvasNodeData[];
     /** 重排/填充/改名后把新节点列表交回页面写回（与阶段面板同口径，走既有历史/持久化）。 */
-    onNodesChange?: (nodes: CanvasNodeData[]) => void;
+    onNodesChange?: (nodes: CanvasNodeData[] | ((prev: CanvasNodeData[]) => CanvasNodeData[])) => void;
     /** 可选：定位到节点（卡片优先定位产物节点，无产物时定位分镜表节点）。 */
     onFocusNode?: (nodeId: string) => void;
     /** 受控弹出层：是否展开由外部 chrome（左轨）控制，关闭走 onClose。 */
@@ -31,6 +35,8 @@ type StoryboardBoardProps = {
     connections?: CanvasConnection[];
     onConnectionsChange?: (connections: CanvasConnection[]) => void;
     onGenerateNode?: (nodeId: string, mode: "image" | "video", prompt: string) => Promise<string | undefined>;
+    /** C3 已确认交付基线（按表索引）：生产清单已交付/已选未交据此派生。 */
+    deliveryBaselines?: Record<string, DeliveryManifest>;
 };
 
 /**
@@ -40,10 +46,12 @@ type StoryboardBoardProps = {
  * 写回全部走 storyboard-board-edit 纯函数，失败原因在面板内显形，不静默吞掉。
  * 画布上没有有效镜像节点时不渲染。
  */
-export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClose, connections, onConnectionsChange, onGenerateNode }: StoryboardBoardProps) {
+export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClose, connections, onConnectionsChange, onGenerateNode, deliveryBaselines }: StoryboardBoardProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+    // B4：当前表与时间线/导出弹窗共用同一状态，不再各默选第一张。
+    const selectedNodeId = useCanvasChromeStore((state) => state.currentBoardNodeId);
+    const setSelectedNodeId = useCanvasChromeStore((state) => state.setCurrentBoardNodeId);
     const [dragKey, setDragKey] = useState<string | null>(null);
     const [previewOrder, setPreviewOrder] = useState<string[] | null>(null);
     const [editError, setEditError] = useState<string | null>(null);
@@ -53,6 +61,10 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
     // 剧本两种形态 + 资产管理（ComfyReel 剧本 L 项）：卡片墙之外加分镜表/正文/资产三视图，
     // 阶段环常驻总览区；主体库与主体库面板同源读写（load/save + 变更事件对齐）。
     const [view, setView] = useState<"cards" | "table" | "body" | "assets">("cards");
+    // C1 生产清单筛选 + C2 连续审片开关。
+    const [productionFilter, setProductionFilter] = useState<ShotProductionStatus | "all">("all");
+    const [reviewOpen, setReviewOpen] = useState(false);
+    const tasks = useGenerationTaskStore((state) => state.tasks);
     const [subjects, setSubjects] = useState<Subject[]>([]);
     const [subjectsCorrupt, setSubjectsCorrupt] = useState(false);
 
@@ -128,6 +140,19 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
     };
 
     const { summary } = board;
+    // C1 生产清单：采用/交付/待核实分别派生；点击统计筛选并定位首个匹配镜头。
+    const boardMirror = mirrors.find((item) => item.node.id === board.nodeId)?.mirror;
+    const production = buildShotProductionRows(boardMirror, nodes, {
+        deliveredStorageKeyByShotId: new Map((deliveryBaselines?.[board.nodeId]?.rows || []).map((row) => [row.shotId, row.storageKey])),
+        verifyShotIds: new Set(tasks.filter((task) => task.status === "submission_unknown" && task.boardNodeId === board.nodeId && task.shotId).map((task) => task.shotId as string)),
+    });
+    const productionByKey = new Map(production.rows.map((row) => [row.key, row]));
+    const pickProductionFilter = (status: ShotProductionStatus | "all") => {
+        setProductionFilter(status);
+        setView("table");
+        const first = filterProductionRows(production.rows, status)[0];
+        if (first?.focusNodeId) onFocusNode?.(first.focusNodeId);
+    };
     const stateLine = STORYBOARD_SHOT_STATES.filter((state) => summary.stateCounts[state] > 0)
         .map((state) => `${t(`canvas.storyboardPanel.shotStates.${state}`)} ${summary.stateCounts[state]}`)
         .join(" · ");
@@ -219,6 +244,31 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
                 {stateLine ? <div>{stateLine}</div> : null}
                 {summary.missingProductShots > 0 ? <div style={{ color: theme.error.strong }}>{t("storyboard.board.summaryMissing", { count: summary.missingProductShots })}</div> : null}
                 {editable && board.cards.length > 1 ? <div>{t("storyboard.board.dragHint")}</div> : null}
+                <div className="flex flex-wrap items-center gap-1 pt-1" aria-label={t("storyboard.production.title")}>
+                    <span className="font-medium" style={{ color: theme.node.text }}>
+                        {t("storyboard.production.title")}
+                    </span>
+                    {(["all", ...SHOT_PRODUCTION_STATUSES] as const).map((status) => {
+                        const count = status === "all" ? production.summary.total : production.summary.byStatus[status];
+                        if (status !== "all" && count === 0) return null;
+                        return (
+                            <button
+                                key={status}
+                                type="button"
+                                className="rounded-md px-1.5 py-0.5 transition hover:bg-black/5 dark:hover:bg-white/10"
+                                style={productionFilter === status ? { background: theme.toolbar.activeBg, color: theme.node.text } : { color: theme.node.muted }}
+                                onClick={() => pickProductionFilter(status)}
+                            >
+                                {status === "all" ? t("storyboard.production.all") : t(`storyboard.production.status.${status}`)} {count}
+                            </button>
+                        );
+                    })}
+                    {editable && board.cards.length ? (
+                        <button type="button" className="rounded-md px-1.5 py-0.5 transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={() => setReviewOpen(true)}>
+                            {t("storyboard.production.openReview")}
+                        </button>
+                    ) : null}
+                </div>
                 {editError ? (
                     <div role="alert" style={{ color: theme.error.strong }}>
                         {editError}
@@ -289,7 +339,19 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
                     (() => {
                         const mirrorEntry = mirrors.find((item) => item.node.id === board.nodeId);
                         if (!mirrorEntry) return null;
-                        if (view === "table") return <StoryboardTableView nodes={nodes} boardNodeId={board.nodeId} mirror={mirrorEntry.mirror} subjects={subjects} editable={editable} onNodesChange={onNodesChange} onError={setEditError} />;
+                        if (view === "table") return (
+                            <StoryboardTableView
+                                nodes={nodes}
+                                boardNodeId={board.nodeId}
+                                mirror={mirrorEntry.mirror}
+                                subjects={subjects}
+                                editable={editable}
+                                onNodesChange={onNodesChange}
+                                onError={setEditError}
+                                productionRows={production.rows}
+                                productionFilter={productionFilter}
+                            />
+                        );
                         if (view === "body") return <ScriptBodyView mirror={mirrorEntry.mirror} />;
                         return <StoryboardAssetsView mirror={mirrorEntry.mirror} subjects={subjects} corrupt={subjectsCorrupt} onSubjectsChange={mutateSubjects} />;
                     })()
@@ -318,11 +380,15 @@ export function StoryboardBoard({ nodes, onNodesChange, onFocusNode, open, onClo
                                 onDrop={() => finishDrag(true)}
                                 onDragEnd={() => finishDrag(false)}
                                 onFill={editable && !card.hasImage && !card.hasVideo ? () => setFillShotKey(card.key) : undefined}
+                                production={productionByKey.get(card.key)}
                             />
                         ))}
                     </div>
                 )}
             </div>
+            {reviewOpen && boardMirror && onNodesChange ? (
+                <StoryboardReview nodes={nodes} boardNodeId={board.nodeId} mirror={boardMirror} onNodesChange={onNodesChange} onClose={() => setReviewOpen(false)} />
+            ) : null}
         </div>
     );
 }
@@ -362,8 +428,10 @@ function StoryboardCard({
     onDrop,
     onDragEnd,
     onFill,
+    production,
 }: {
     card: StoryboardCardModel;
+    production?: import("@/lib/canvas/storyboard-view-model").ShotProductionRow;
     displayNo: number;
     board: StoryboardBoardModel;
     theme: CanvasTheme;
@@ -423,6 +491,13 @@ function StoryboardCard({
             {dialogueLine ? (
                 <span className="w-full truncate text-[11px]" style={{ color: theme.node.text }} title={dialogueLine}>
                     {dialogueLine}
+                </span>
+            ) : null}
+            {production ? (
+                <span className="w-full text-[11px]" style={{ color: production.status === "adopted_invalid" || production.status === "missing" ? theme.error.strong : theme.node.muted }}>
+                    {t(`storyboard.production.status.${production.status}`)}
+                    {production.adoptedLabel ? ` · ${t("storyboard.production.adopted", { label: production.adoptedLabel })}` : ""}
+                    {` · ${t("storyboard.production.candidates", { ready: production.readyCandidateCount, total: production.candidateCount })}`}
                 </span>
             ) : null}
             {card.imageMissing || card.videoMissing ? (

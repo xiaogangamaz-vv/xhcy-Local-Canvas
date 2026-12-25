@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
-import { exportCanvasNodes } from "@/lib/canvas/canvas-export";
+import { exportCanvasNodes, exportRawVideos, shotRefsByVideoNode } from "@/lib/canvas/canvas-export";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { cn } from "@/lib/utils";
 import { sortByCreatedAt, type AssetSortOrder } from "@/lib/asset-sort";
@@ -44,6 +44,10 @@ type Props = {
     onNodesChange?: (nodes: CanvasNodeData[]) => void;
     /** 时间线编辑（项目 sequence 字段）：导出对话框据此走时间线口径。 */
     sequenceEdits?: SequenceEdits;
+    /** C3 交付基线与确认回写（透传导出弹窗）。 */
+    projectId?: string;
+    deliveryBaselines?: Record<string, import("@/lib/canvas/delivery-manifest").DeliveryManifest>;
+    onConfirmDelivery?: (baselines: Record<string, import("@/lib/canvas/delivery-manifest").DeliveryManifest>) => void;
 };
 
 const NODE_TYPE_ICON: Record<string, typeof Square> = {
@@ -63,7 +67,7 @@ const STATUS_COLOR: Record<string, string> = {
     idle: "transparent",
 };
 
-export const CanvasSidePanel = memo(function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onNodesChange, sequenceEdits }: Props) {
+export const CanvasSidePanel = memo(function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onNodesChange, sequenceEdits, projectId, deliveryBaselines, onConfirmDelivery }: Props) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const tab = useCanvasSidePanelStore((state) => state.tab);
@@ -132,7 +136,7 @@ export const CanvasSidePanel = memo(function CanvasSidePanel({ nodes, selectedNo
                 </div>
                 <div className="mt-2 min-h-0 flex-1 overflow-hidden">
                     {tab === "canvas" ? (
-                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} onNodesChange={onNodesChange} theme={theme}  sequenceEdits={sequenceEdits} />
+                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} onNodesChange={onNodesChange} theme={theme} sequenceEdits={sequenceEdits} projectId={projectId} deliveryBaselines={deliveryBaselines} onConfirmDelivery={onConfirmDelivery} />
                     ) : tab === "assets" ? (
                         <CanvasAssetsTab onInsert={onInsertAsset} theme={theme} />
                     ) : (
@@ -289,8 +293,8 @@ function nodePreviewText(node: CanvasNodeData) {
     return getNodeDefinition(node.type)?.title || node.type;
 }
 
-function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onNodesChange, sequenceEdits, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; onNodesChange?: (nodes: CanvasNodeData[]) => void; sequenceEdits?: SequenceEdits; theme: CanvasTheme }) {
-    const { message } = App.useApp();
+function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onNodesChange, sequenceEdits, projectId, deliveryBaselines, onConfirmDelivery, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; onNodesChange?: (nodes: CanvasNodeData[]) => void; sequenceEdits?: SequenceEdits; projectId?: string; deliveryBaselines?: Props["deliveryBaselines"]; onConfirmDelivery?: Props["onConfirmDelivery"]; theme: CanvasTheme }) {
+    const { message, modal } = App.useApp();
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const [keyword, setKeyword] = useState("");
@@ -387,6 +391,33 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
         setExporting(true);
         const hide = message.loading(t("canvas.sidePanel.exporting"), 0);
         try {
+            // A4：纯视频选择走原片包（逐镜 manifest 对账）；有缺失先清单确认，部分导出须明确选择。
+            if (targets.every((node) => node.type === CanvasNodeType.Video)) {
+                const name = t("canvas.sidePanel.exportName", { count: targets.length });
+                const shotByNodeId = shotRefsByVideoNode(nodes);
+                const result = await exportRawVideos(targets, name, { shotByNodeId });
+                if (result.status === "all_failed") {
+                    message.error(t("canvas.sidePanel.rawAllFailed", { defaultValue: "所选视频全部取不到有效原片，未下载。缺失：{{names}}", names: result.manifest.skipped.map((item) => item.title).join("、") }));
+                    return;
+                }
+                if (result.status === "needs_confirmation") {
+                    const skippedText = result.manifest.skipped.map((item) => `${item.shotNo ? `第 ${item.shotNo} 镜 ` : ""}${item.title}（${item.reason}）`).join("；");
+                    modal.confirm({
+                        title: t("canvas.sidePanel.rawPartialTitle", { defaultValue: "有 {{count}} 条原片取不到", count: result.manifest.skipped.length }),
+                        content: t("canvas.sidePanel.rawPartialBody", { defaultValue: "缺失：{{names}}。取消则不下载；确认后只导出其余 {{ok}} 条，并在包内 manifest.json 记录跳过原因。", names: skippedText, ok: result.manifest.clips.length }),
+                        okText: t("canvas.sidePanel.rawPartialOk", { defaultValue: "部分导出" }),
+                        cancelText: t("common.cancel"),
+                        onOk: async () => {
+                            const partial = await exportRawVideos(targets, name, { shotByNodeId, allowPartial: true });
+                            if (partial.status === "exported_partial") { message.warning(t("canvas.sidePanel.rawPartialDone", { defaultValue: "已部分导出 {{ok}} 条，缺 {{missing}} 条（见包内 manifest.json）", ok: partial.manifest.clips.length, missing: partial.manifest.skipped.length })); exitSelect(); }
+                        },
+                    });
+                    return;
+                }
+                message.success(t("canvas.sidePanel.exported", { count: result.manifest.clips.length }));
+                exitSelect();
+                return;
+            }
             const { missingMedia } = await exportCanvasNodes(targets, t("canvas.sidePanel.exportName", { count: targets.length }));
             if (missingMedia.length) message.warning(t("canvas.groupActions.zipMissing", { count: missingMedia.length, names: missingMedia.join("、") }));
             else message.success(t("canvas.sidePanel.exported", { count: targets.length }));
@@ -567,7 +598,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                     </button>
                 </div>
             ) : null}
-            <JianyingExportDialog open={jianyingOpen} nodes={checkedNodes} connections={connections} sequenceEdits={sequenceEdits} onClose={() => setJianyingOpen(false)} />
+            <JianyingExportDialog open={jianyingOpen} nodes={checkedNodes} allNodes={nodes} connections={connections} sequenceEdits={sequenceEdits} projectId={projectId} deliveryBaselines={deliveryBaselines} onConfirmDelivery={onConfirmDelivery} onClose={() => setJianyingOpen(false)} />
         </div>
     );
 }

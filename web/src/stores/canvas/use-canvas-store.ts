@@ -3,10 +3,11 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
-import { localForageStorage, onStorageWriteResult } from "@/lib/localforage-storage";
+import { localForageStorage, onStorageWriteResult, readCanvasPrimary, writeCanvasPrimary } from "@/lib/localforage-storage";
 import { detectProjectSaveConflicts, readPersistedRevisions } from "@/lib/canvas/project-save-conflict";
 import { sanitizeProjectData } from "@/lib/canvas/canvas-project-sanitize";
 import { sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
+import type { DeliveryManifest } from "@/lib/canvas/delivery-manifest";
 import { collectKnownSecrets, sanitizeSecretsInData, scrubErrorText } from "@/lib/secret-scrub";
 import { useConfigStore } from "@/stores/use-config-store";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
@@ -27,6 +28,8 @@ export type CanvasProject = {
     showNodeTitles?: boolean;
     /** 成片序列的时间线编辑（B1）：只有顺序/时长覆盖/停用/转场，镜头成员与产物引用不落盘、由 sequence-model 按分镜镜像现算；缺省/旧数据为未编辑。 */
     sequence?: SequenceEdits;
+    /** C3 已确认交接的交付基线（按分镜表 boardNodeId 索引）；生成包不写，只有用户确认已交接才推进，随项目归档/导入。 */
+    deliveryBaselines?: Record<string, DeliveryManifest>;
     viewport: ViewportTransform;
 };
 
@@ -53,7 +56,7 @@ type CanvasStore = {
     renameProject: (id: string, title: string) => void;
     deleteProjects: (ids: string[]) => void;
     replaceProjects: (projects: CanvasProject[], deletedProjects?: CanvasDeletedProject[]) => void;
-    updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo" | "showNodeTitles" | "sequence" | "viewport">>) => void;
+    updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo" | "showNodeTitles" | "sequence" | "deliveryBaselines" | "viewport">>) => void;
 };
 
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
@@ -75,6 +78,19 @@ let baseProjectRevisions = new Map<string, string>();
 /** 检出冲突被拦下的最新 payload；冲突未决期间的新编辑只更新它、不落盘，等用户裁决。 */
 let heldConflictPayload: string | null = null;
 let flushChain: Promise<void> = Promise.resolve();
+/**
+ * 读档阻断（A1）：主库读取异常或存档 JSON 损坏时置位。此时内存里是空/残缺列表，
+ * 任何自动回写都会覆盖原键里可能可恢复的数据，故阻断一切落盘（含冲突覆盖），
+ * 只保留内存稿供救援导出；用户导出后刷新重试读取。
+ */
+let persistBlockedReason: string | null = null;
+export function canvasPersistBlockedReason(): string | null {
+    return persistBlockedReason;
+}
+/** 测试隔离：清除读档阻断（生产不调用）。 */
+export function resetCanvasPersistBlockedForTest() {
+    persistBlockedReason = null;
+}
 
 /**
  * 节点错误净化（密钥净化层接入点，补接画布面）：节点 metadata.errorDetails 与 images/texts
@@ -114,46 +130,70 @@ function syncBaseRevisions(projects: { id: string; updatedAt: string }[]) {
  * （detectProjectSaveConflicts）。有冲突则拦下写入、置 saveConflict 等用户裁决；
  * 无冲突才真正写出并推进基线。检查与写入串行化，避免两次防抖落盘交错。
  */
-function flushCanvasPersist(name: string) {
-    flushChain = flushChain
-        .then(async () => {
-            // 只在有待写状态时序列化+落盘：无待写（如已落盘后 beforeunload 误触）直接跳过，
-            // 绝不把旧 payload 重写一遍覆盖其他标签页的新版本。
-            const pending = pendingPersistValue;
-            if (!pending) return;
-            const payload = JSON.stringify(pending);
-            lastPersistPayload = payload;
-            if (pendingPersistValue === pending) pendingPersistValue = null;
-            if (heldConflictPayload !== null) {
-                // 冲突未决：只把 held 更新为最新状态，仍不落盘。
-                heldConflictPayload = payload;
-                return;
-            }
+function flushCanvasPersist(name: string, forceOverwrite = false) {
+    flushChain = flushChain.then(async () => {
+        // 只在有待写状态时序列化+落盘：无待写（如已落盘后 beforeunload 误触）直接跳过，
+        // 绝不把旧 payload 重写一遍覆盖其他标签页的新版本。
+        const pending = pendingPersistValue;
+        if (!pending) return;
+        if (persistBlockedReason) {
+            // 读损坏阻断：保留待写与内存稿，显形未保存，绝不回写原键。
+            useCanvasStore.setState({ saveError: persistBlockedReason });
+            return;
+        }
+        const payload = JSON.stringify(pending);
+        lastPersistPayload = payload;
+        if (pendingPersistValue === pending) pendingPersistValue = null;
+        if (heldConflictPayload !== null && !forceOverwrite) {
+            // 冲突未决：只把 held 更新为最新状态，仍不落盘。
+            heldConflictPayload = payload;
+            return;
+        }
+        try {
             const outgoing = readPersistedRevisions(payload);
-            const stored = readPersistedRevisions(await localForageStorage.getItem(name));
-            const conflictIds = detectProjectSaveConflicts({ stored: stored.projects, storedDeletedIds: stored.deletedIds, outgoing: outgoing.projects, base: baseProjectRevisions });
-            if (conflictIds.length) {
-                heldConflictPayload = payload;
-                const titles = conflictIds.map((id) => stored.titles.get(id) || outgoing.titles.get(id) || id.slice(0, 8));
-                useCanvasStore.setState({ saveConflict: { projectIds: conflictIds, titles } });
-                return;
+            if (!forceOverwrite) {
+                const stored = readPersistedRevisions(await readCanvasPrimary(name));
+                const conflictIds = detectProjectSaveConflicts({ stored: stored.projects, storedDeletedIds: stored.deletedIds, outgoing: outgoing.projects, base: baseProjectRevisions });
+                if (conflictIds.length) {
+                    heldConflictPayload = payload;
+                    const titles = conflictIds.map((id) => stored.titles.get(id) || outgoing.titles.get(id) || id.slice(0, 8));
+                    useCanvasStore.setState({ saveConflict: { projectIds: conflictIds, titles } });
+                    return;
+                }
             }
+            // 主库专用写入：失败 reject（A1）。只有写成功才推进版本基线并清错（清错由写入结果通道）。
+            await writeCanvasPrimary(name, payload);
             syncBaseRevisions(outgoing.projects);
-            await localForageStorage.setItem(name, payload);
-        })
-        .catch(() => undefined);
+        } catch (error) {
+            // 失败保留最新待写：期间有更新的编辑则以新编辑为准，旧 payload 不回滚覆盖。
+            if (!pendingPersistValue) pendingPersistValue = pending;
+            useCanvasStore.setState({ saveError: error instanceof Error ? error.message : String(error) });
+        }
+    });
     return flushChain;
 }
 
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
-        const value = await localForageStorage.getItem(name);
+        let value: string | null;
+        try {
+            value = await readCanvasPrimary(name);
+        } catch (error) {
+            // 主库读取异常（A1）：不用空列表冒充无项目并阻断回写，原始存档保留待恢复/救援。
+            persistBlockedReason = `项目存档读取失败，已停止自动保存以防覆盖原存档（${error instanceof Error ? error.message : String(error)}）。请先导出救援副本，再刷新重试。`;
+            queueMicrotask(() => useCanvasStore.setState({ saveError: persistBlockedReason }));
+            return null;
+        }
         if (!value) return null;
         let parsed: StorageValue<CanvasStore>;
         try {
             parsed = JSON.parse(value) as StorageValue<CanvasStore>;
-        } catch {
-            // 存档整体损坏时拒绝用坏数据启动，避免坏状态被回写覆盖；项目列表按空库打开，原始值仍留在存储里。
+            const st = parsed.state as PersistedCanvasState | undefined;
+            if (!st || !Array.isArray(st.projects)) throw new Error("存档结构缺少 projects 数组");
+        } catch (error) {
+            // 存档损坏（A1）：禁止空项目列表自动回写原键；原始值保留，内存稿可救援导出。
+            persistBlockedReason = `项目存档已损坏，已停止自动保存以防覆盖原存档（${error instanceof Error ? error.message : String(error)}）。请先导出救援副本，再刷新重试。`;
+            queueMicrotask(() => useCanvasStore.setState({ saveError: persistBlockedReason }));
             return null;
         }
         const state = parsed.state as PersistedCanvasState | undefined;
@@ -195,15 +235,16 @@ onStorageWriteResult((name, error) => {
         return;
     }
     useCanvasStore.setState({ saveError: error.message || String(error) });
-    if (saveRetryCount < SAVE_RETRY_MAX && (pendingPersistValue || lastPersistPayload) && !saveRetryTimer) {
+    if (saveRetryCount < SAVE_RETRY_MAX && pendingPersistValue && !saveRetryTimer) {
         saveRetryCount += 1;
         saveRetryTimer = setTimeout(() => {
             saveRetryTimer = null;
             // 重试写最新状态而非失败当刻的旧 payload（期间的新编辑可能已落盘，旧 payload 回写会回滚）；
             // 冲突 held 未决时不直写绕过裁决，等用户 resolveSaveConflict。
             if (heldConflictPayload !== null) return;
+            // 重试复用串行写与冲突检查（A1）：失败的待写已保留在 pendingPersistValue，
+            // 期间编辑为更新版本时写最新稿；绝不把旧 payload 直接写回绕过冲突检查。
             if (pendingPersistValue) void flushCanvasPersist(CANVAS_STORE_KEY);
-            else if (lastPersistPayload) void localForageStorage.setItem(CANVAS_STORE_KEY, lastPersistPayload);
         }, SAVE_RETRY_DELAY_MS);
     }
 });
@@ -242,17 +283,18 @@ export const useCanvasStore = create<CanvasStore>()(
                     window.location.reload();
                     return;
                 }
-                // 裁决当刻若还有未到防抖的待写编辑，它比 held 更新：序列化待写状态一并覆盖，不丢最后 400ms。
-                const payload = pendingPersistValue ? JSON.stringify(pendingPersistValue) : heldConflictPayload;
-                pendingPersistValue = null;
+                // 裁决当刻若还有未到防抖的待写编辑，它比 held 更新：以待写状态为准覆盖，不丢最后 400ms。
+                // 走串行 flush 的强制覆盖路径：主库写成功后才推进基线；写失败保留待写并显形（A1）。
+                if (!pendingPersistValue && heldConflictPayload) {
+                    try {
+                        pendingPersistValue = JSON.parse(heldConflictPayload) as StorageValue<CanvasStore>;
+                    } catch {
+                        pendingPersistValue = null;
+                    }
+                }
                 heldConflictPayload = null;
                 set({ saveConflict: null });
-                if (payload) {
-                    // 用户明确裁决覆盖：直接写出 held 的最新状态并以它推进基线，后续编辑恢复正常落盘。
-                    lastPersistPayload = payload;
-                    syncBaseRevisions(readPersistedRevisions(payload).projects);
-                    void localForageStorage.setItem(CANVAS_STORE_KEY, payload);
-                }
+                void flushCanvasPersist(CANVAS_STORE_KEY, true);
             },
             projects: [],
             deletedProjects: [],

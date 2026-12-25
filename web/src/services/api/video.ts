@@ -7,7 +7,7 @@ import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@/lib/medi
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
-import { proxyVideoRequest } from "./agent-media-proxy";
+import { isAgentMediaProxyConnected, proxyVideoRequest } from "./agent-media-proxy";
 import { parseImageSeed } from "./image";
 import { isNetworkLayerFailure, isPlatformImageChannel } from "./image-platform-compat";
 import { runModelPlugin } from "./model-plugin";
@@ -121,6 +121,34 @@ export function isVideoTaskFailed(error: unknown) {
 
 export function isVideoTaskLost(error: unknown) {
     return error instanceof Error && error.name === "VideoTaskLost";
+}
+
+/**
+ * B3 提交结果未知：创建请求可能已送达并计费，但响应没取回（断连/超时/响应无任务 ID）。
+ * 与明确参数拒绝（4xx）区分：派发层据此把任务标 submission_unknown 待核实，
+ * 不当普通失败。建任务 POST 禁止不确定状态自动重放（防双创建双扣费）：
+ * 已知需代理的平台渠道在 Agent 已连接时首次即走代理、只发一次，其余直连
+ * 只发一次；查询/下载等只读回退保持原行为。用户在任务中心核实未建上后
+ * 手动另开一次。
+ */
+export function isVideoSubmissionUnknown(error: unknown) {
+    return error instanceof Error && error.name === "VideoSubmissionUnknown";
+}
+
+function videoSubmissionUnknown(message: string) {
+    const error = new Error(message);
+    error.name = "VideoSubmissionUnknown";
+    return error;
+}
+
+function isCreateOutcomeUnknown(error: unknown) {
+    if (axios.isCancel(error)) return false;
+    if (axios.isAxiosError(error) && error.code === "ERR_CANCELED") return false;
+    if (axios.isAxiosError(error)) {
+        if (error.response) return false; // 有明确响应：参数/上游拒绝，结果确定
+        return true; // 无响应：ERR_NETWORK/超时都可能已送达
+    }
+    return error instanceof TypeError;
 }
 
 function isVideoTaskNotFound(error: unknown) {
@@ -421,26 +449,32 @@ export function videoCreateErrorGuidance(status: number | undefined, detail: str
 
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     const body = await buildOpenAIVideoBody(config, model, prompt, references, options);
+    // B3：建任务 POST 只发一次，禁止丢响应后换路径自动重放（平台可能建两个任务双扣费）。
+    // 平台渠道浏览器直连会被跨域预检拒绝、属已知需代理：Agent 已连接时首次即走代理；
+    // 其余情况直连一次。两条路径丢响应都标 submission_unknown 待核实，不自动再发。
+    if (isPlatformImageChannel(config.baseUrl) && isAgentMediaProxyConnected()) {
+        const proxied = await proxyVideoRequest({ baseUrl: config.baseUrl, apiKey: config.apiKey, method: "POST", path: VIDEO_PATH, body }, options);
+        // 代理传输层没取回结果：请求可能已被转发并受理，标未知待核实，不改走直连重发。
+        if (!proxied) throw videoSubmissionUnknown(apiText("videoSubmissionUnknownProxy", { defaultValue: "经本地 Agent 提交视频任务后没取回结果：任务可能已受理并计费，也可能未送达。已停止自动重试，请到任务中心核实（填已核实的上游 ID 续查，或确认未建上后手动另开一次）。" }));
+        if (proxied.status < 200 || proxied.status >= 300) throw new Error(videoCreateErrorGuidance(proxied.status, readApiErrorMessage(proxied.data) || apiText("videoTaskCreateFailed"), model));
+        const created = unwrapVideoResponse(proxied.data as ApiVideoResponse);
+        const taskId = readVideoTaskId(created);
+        if (!taskId) throw videoSubmissionUnknown(apiText("noVideoTaskId"));
+        return { id: taskId, provider: "openai", model };
+    }
     try {
         const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, VIDEO_PATH), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data);
         const taskId = readVideoTaskId(created);
-        if (!taskId) throw new Error(apiText("noVideoTaskId"));
+        if (!taskId) throw videoSubmissionUnknown(apiText("noVideoTaskId"));
         return { id: taskId, provider: "openai", model };
     } catch (error) {
-        // 直连死在网络层（跨域预检被拒、断网等）且本地 Agent 已连接时，回退 Agent 代理重发一次；
-        // 超时不回退——请求可能已送达并计费。代理带回的上游状态与原文按状态码处理，不再二次加工。
-        if (isNetworkLayerFailure(error)) {
-            const proxied = await proxyVideoRequest({ baseUrl: config.baseUrl, apiKey: config.apiKey, method: "POST", path: VIDEO_PATH, body }, options);
-            if (proxied) {
-                if (proxied.status < 200 || proxied.status >= 300) throw new Error(videoCreateErrorGuidance(proxied.status, readApiErrorMessage(proxied.data) || apiText("videoTaskCreateFailed"), model));
-                const created = unwrapVideoResponse(proxied.data as ApiVideoResponse);
-                const taskId = readVideoTaskId(created);
-                if (!taskId) throw new Error(apiText("noVideoTaskId"));
-                return { id: taskId, provider: "openai", model };
-            }
-        }
+        if (isVideoSubmissionUnknown(error)) throw error;
         const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-        throw new Error(videoCreateErrorGuidance(status, readAxiosError(error, apiText("videoTaskCreateFailed")), model));
+        const detail = videoCreateErrorGuidance(status, readAxiosError(error, apiText("videoTaskCreateFailed")), model);
+        // 无响应（断连/超时/跨域拦截无法区分是否送达）：可能已受理，标未知待核实，
+        // 不冒充确定失败，也不再经代理自动重发；核实入口在任务中心。
+        if (isCreateOutcomeUnknown(error)) throw videoSubmissionUnknown(apiText("videoSubmissionUnknownDirect", { detail, defaultValue: `提交视频任务后没取回结果（${detail}）：任务可能已受理并计费，也可能未送达。已停止自动重试，请到任务中心核实后再决定是否手动另开一次；平台渠道请先启动本地 Agent 再生成。` }));
+        throw new Error(detail);
     }
 }
 
@@ -561,10 +595,13 @@ async function createGeminiVideoTask(config: AiConfig, model: string, prompt: st
                 addWatermark: boolConfig(config.videoWatermark, false),
             },
         }, { headers: geminiVideoHeaders(config), signal: options?.signal })).data, apiText("noVideoTask"));
-        if (!created.name) throw new Error(apiText("noVideoTaskId"));
+        if (!created.name) throw videoSubmissionUnknown(apiText("noVideoTaskId"));
         return { id: created.name, provider: "gemini", model };
     } catch (error) {
-        throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+        if (isVideoSubmissionUnknown(error)) throw error;
+        const detail = readAxiosError(error, apiText("videoTaskCreateFailed"));
+        if (isCreateOutcomeUnknown(error)) throw videoSubmissionUnknown(detail);
+        throw new Error(detail);
     }
 }
 

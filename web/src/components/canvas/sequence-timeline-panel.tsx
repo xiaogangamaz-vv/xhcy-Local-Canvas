@@ -35,6 +35,9 @@ import { SequenceTextEditor } from "./sequence-text-editor";
 import { SequenceTextOverlay } from "./sequence-text-overlay";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useCanvasChromeStore } from "@/stores/use-canvas-chrome-store";
+import { findStoryboardMirrorNodes } from "@/lib/canvas/storyboard-mirror";
+import { withSequenceBoardOwner } from "@/lib/canvas/sequence-model";
 import type { CanvasNodeData } from "@/types/canvas";
 
 /** 轨道行高（像素）：标签列与轨道区共用，保证多轨同轴对齐。隐藏轨折叠为 COLLAPSED_LANE_HEIGHT。 */
@@ -88,7 +91,7 @@ const formatSeconds = (sec: number) => (Number.isInteger(sec) ? String(sec) : St
  * 轨道只是组织层（顺序/起点/导出不随轨道变，见 sequence-model）；MP4 成片合成在导出弹窗（mp4-export，WebCodecs+mp4-muxer，上限 10 分钟明示）。
  * 画布上没有分镜表时不渲染。
  */
-export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode, open, onClose, callTextModel }: SequenceTimelinePanelProps) {
+export function SequenceTimelinePanel({ nodes, edits, onEditsChange: rawOnEditsChange, onFocusNode, open, onClose, callTextModel }: SequenceTimelinePanelProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -104,14 +107,47 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
     const [section, setSection] = useState<"preview" | "text" | "ai" | null>(null);
     const lanesRef = useRef<HTMLDivElement | null>(null);
 
-    const film = useMemo(() => assembleFilmSequence(nodes, edits), [nodes, edits]);
+    // B4：当前表与故事板/导出弹窗共用；多表无选择时 film 为 null 显示选表器。
+    const currentBoardNodeId = useCanvasChromeStore((state) => state.currentBoardNodeId);
+    const setCurrentBoardNodeId = useCanvasChromeStore((state) => state.setCurrentBoardNodeId);
+    const boards = useMemo(() => findStoryboardMirrorNodes(nodes), [nodes]);
+    const film = useMemo(() => assembleFilmSequence(nodes, edits, currentBoardNodeId || undefined), [nodes, edits, currentBoardNodeId]);
+    const editsBelongToOtherBoard = Boolean(film && edits?.boardNodeId && edits.boardNodeId !== film.storyboardNodeId);
+    const onEditsChange = (next: SequenceEdits) => {
+        if (!film) return;
+        // 编辑已绑定另一张表：不静默覆盖/套用，本表时间线只读（横幅明示），导出仍可逐场进行。
+        if (editsBelongToOtherBoard) return;
+        rawOnEditsChange(withSequenceBoardOwner(next, film.storyboardNodeId));
+    };
     const selected = film?.shots.find((shot) => shot.key === selectedKey);
 
     useEffect(() => {
         setDurationDraft(null);
     }, [selectedKey]);
 
-    if (!film || !open) return null;
+    if (!open) return null;
+    if (!film) {
+        if (!boards.length) return null;
+        const stopProps = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
+        return (
+            <div className="absolute inset-x-3 bottom-3 z-40 rounded-xl border px-3 py-3 shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} {...stopProps}>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span>{t("canvas.jianying.selectBoard", { defaultValue: "选择分镜表（共 {{count}} 张）", count: boards.length })}</span>
+                    {boards.map(({ node: board, mirror }) => (
+                        <button key={board.id} type="button" className="rounded-md border px-2 py-1 transition hover:bg-black/5 dark:hover:bg-white/10" style={{ borderColor: theme.toolbar.border }} onClick={() => setCurrentBoardNodeId(board.id)}>
+                            {board.title || board.id}（{mirror.shots.length} 镜）
+                        </button>
+                    ))}
+                    <button type="button" className="ml-auto rounded-md px-1.5 py-0.5 transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }} onClick={onClose} aria-label={t("storyboard.timeline.collapse")}>
+                        <X className="size-4" />
+                    </button>
+                </div>
+                <div className="mt-1 text-[11px]" style={{ color: theme.node.muted }}>
+                    {t("storyboard.timeline.boardOwnerUnknown", { defaultValue: "项目有多张分镜表，时间线范围须先明确选择一张，不会自动采用第一张。" })}
+                </div>
+            </div>
+        );
+    }
     const stop = { onMouseDown: (event: React.MouseEvent) => event.stopPropagation(), onPointerDown: (event: React.PointerEvent) => event.stopPropagation() };
 
     const axisPx = Math.max(1, Math.round(film.axisDurationSec * pxPerSec));
@@ -308,6 +344,17 @@ export function SequenceTimelinePanel({ nodes, edits, onEditsChange, onFocusNode
                 </span>
             </div>
 
+            {boards.length > 1 ? (
+                <div className="flex flex-wrap items-center gap-2 px-3 pb-1 text-[11px]" style={{ color: theme.node.muted }}>
+                    <span>{t("canvas.jianying.selectBoard", { defaultValue: "选择分镜表（共 {{count}} 张）", count: boards.length })}</span>
+                    <select value={film.storyboardNodeId} onChange={(event) => setCurrentBoardNodeId(event.target.value)} className="rounded border bg-transparent px-1.5 py-0.5" style={{ borderColor: theme.toolbar.border, color: theme.node.text }}>
+                        {boards.map(({ node: board, mirror }) => (
+                            <option key={board.id} value={board.id}>{board.title || board.id}（{mirror.shots.length} 镜）</option>
+                        ))}
+                    </select>
+                    {editsBelongToOtherBoard ? <span role="alert">{t("storyboard.timeline.editsOtherBoard", { defaultValue: "现有时间线编辑属于另一张分镜表，本表只读查看、未套用该编辑；逐场导出不受影响。" })}</span> : null}
+                </div>
+            ) : null}
             {film.missingReport.length ? (
                 <div className="px-3 pb-1 text-[11px]" style={{ color: theme.error.strong }} role="alert">
                     {t("storyboard.timeline4a.missingTitle")}：

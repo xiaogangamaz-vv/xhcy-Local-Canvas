@@ -21,7 +21,7 @@ import type { CanvasNodeData } from "@/types/canvas";
 export const STORYBOARD_TABLE_PAGE_SIZE = 50;
 
 /** 表格列定义：id 与镜头字段对应，defaultVisible 决定初始可见性开关状态。 */
-export type StoryboardTableColumnId = "no" | "title" | "shotSize" | "duration" | "sceneRef" | "speaker" | "dialogue" | "state" | "subjects" | "imagePrompt" | "motionPrompt" | "composition" | "narrative" | "cameraMovement" | "action" | "audioNote";
+export type StoryboardTableColumnId = "no" | "title" | "shotSize" | "duration" | "sceneRef" | "speaker" | "dialogue" | "state" | "subjects" | "imagePrompt" | "motionPrompt" | "composition" | "narrative" | "cameraMovement" | "action" | "audioNote" | "production";
 
 export const STORYBOARD_TABLE_COLUMNS: readonly { id: StoryboardTableColumnId; defaultVisible: boolean }[] = [
     { id: "no", defaultVisible: true },
@@ -32,6 +32,7 @@ export const STORYBOARD_TABLE_COLUMNS: readonly { id: StoryboardTableColumnId; d
     { id: "speaker", defaultVisible: false },
     { id: "dialogue", defaultVisible: false },
     { id: "state", defaultVisible: true },
+    { id: "production", defaultVisible: true },
     { id: "subjects", defaultVisible: true },
     { id: "imagePrompt", defaultVisible: false },
     { id: "motionPrompt", defaultVisible: false },
@@ -90,7 +91,7 @@ export function paginateStoryboardShots(shots: readonly StoryboardShotMirror[], 
 }
 
 /** 可在表格里直编的镜头字段（no 由重排管理、产物引用由填充/生成管理，不开放直编）。 */
-export type StoryboardEditableField = "title" | "shotSize" | "duration" | "sceneRef" | "speaker" | "dialogue" | "state" | "imagePrompt" | "motionPrompt" | "composition" | "narrative" | "cameraMovement" | "action" | "audioNote";
+export type StoryboardEditableField = "title" | "shotSize" | "duration" | "sceneRef" | "speaker" | "dialogue" | "state" | "imagePrompt" | "motionPrompt" | "composition" | "narrative" | "cameraMovement" | "action" | "audioNote" | "production";
 
 const SHOT_STATES: readonly StoryboardShotState[] = ["draft", "ready", "generating", "image_done", "video_done", "failed"];
 

@@ -146,3 +146,68 @@ describe("canvas persist serialization debounce", () => {
         expect(counter.count).toBe(1);
     });
 });
+
+import { setStorageBackendsForTest } from "@/lib/localforage-storage";
+
+describe("A1 save failure is visible, never fake success", () => {
+    const KEY = "xhcy-canvas:canvas_store";
+    function fakePrimary() {
+        const primary = new Map<string, string>();
+        const local = new Map<string, string>();
+        const flags = { failWrite: false };
+        setStorageBackendsForTest({
+            primary: {
+                getItem: async (n: string) => primary.get(n) ?? null,
+                setItem: async (n: string, v: string) => { if (flags.failWrite) throw new Error("QuotaExceededError"); primary.set(n, v); return v; },
+                removeItem: async (n: string) => { primary.delete(n); },
+            },
+            local: { getItem: (n: string) => local.get(n) ?? null, setItem: (n: string, v: string) => { local.set(n, v); }, removeItem: (n: string) => { local.delete(n); } },
+        });
+        return { primary, local, flags };
+    }
+
+    test("primary write rejects: saveError set, localStorage untouched, retry after edit C stores C and clears error", async () => {
+        const { primary, local, flags } = fakePrimary();
+        try {
+            const id = store().createProject("B稿");
+            flags.failWrite = true;
+            await flushPendingCanvasPersist();
+            expect(store().saveError).toBeTruthy();
+            expect(primary.has(KEY)).toBe(false);
+            expect(local.has(KEY)).toBe(false);
+            // 恢复后又编辑为 C：重试/下一次 flush 写最新稿 C，不回滚到 B。
+            flags.failWrite = false;
+            store().renameProject(id, "C稿");
+            await flushPendingCanvasPersist();
+            expect(store().saveError).toBeNull();
+            expect(primary.get(KEY)).toContain("C稿");
+        } finally {
+            setStorageBackendsForTest(null);
+        }
+    });
+
+    test("another tab saved D meanwhile: flush enters conflict instead of overwriting D", async () => {
+        const { primary } = fakePrimary();
+        try {
+            const id = store().createProject("本页稿");
+            await flushPendingCanvasPersist();
+            expect(store().saveError).toBeNull();
+            // 另一标签页保存 D（同项目、更新的 updatedAt）。
+            const stored = JSON.parse(primary.get(KEY)!);
+            stored.state.projects = stored.state.projects.map((p: { id: string }) => p.id === id ? { ...p, title: "D稿", updatedAt: "2999-01-01T00:00:00.000Z" } : p);
+            primary.set(KEY, JSON.stringify(stored));
+            store().renameProject(id, "本页新稿");
+            await flushPendingCanvasPersist();
+            expect(store().saveConflict?.projectIds).toContain(id);
+            expect(primary.get(KEY)).toContain("D稿");
+            expect(primary.get(KEY)).not.toContain("本页新稿");
+            // 用户裁决覆盖后才写出本页稿。
+            store().resolveSaveConflict("overwrite");
+            await flushPendingCanvasPersist();
+            await new Promise((r) => setTimeout(r, 10));
+            expect(primary.get(KEY)).toContain("本页新稿");
+        } finally {
+            setStorageBackendsForTest(null);
+        }
+    });
+});

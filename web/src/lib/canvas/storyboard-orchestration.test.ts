@@ -117,7 +117,7 @@ describe("planStoryboardImageBatch（批量分镜图）", () => {
             version: 1,
             step: 3,
             confirmedSteps: [],
-            shots: [{ no: 1, imagePrompt: "图", characterNodeIds: Array.from({ length: 11 }, (_, i) => `c${i}`), state: "ready" }],
+            shots: [{ id: "s1", no: 1, imagePrompt: "图", characterNodeIds: Array.from({ length: 11 }, (_, i) => `c${i}`), state: "ready" }],
         };
         const chars = Array.from({ length: 11 }, (_, i) => node(`c${i}`, CanvasNodeType.Character));
         expect(planStoryboardImageBatch(many, chars, { model: "seedream-v5.5" }).blocked[0].blocked).toEqual({ reason: "reference_over_limit", detail: "11/10" });
@@ -132,10 +132,10 @@ describe("planStoryboardVideoBatch（批量视频逐镜拦截）", () => {
             step: 4,
             confirmedSteps: [],
             shots: [
-                { no: 1, motionPrompt: "推镜", characterNodeIds: ["char-a"], imageNodeId: "img1", state: "image_done" },
-                { no: 2, imageNodeId: "img1", state: "image_done" },
-                { no: 3, motionPrompt: "摇镜", state: "ready" },
-                { no: 4, motionPrompt: "拉镜", imageNodeId: "img1", videoNodeId: "vid1", state: "video_done" },
+                { id: "s1", no: 1, motionPrompt: "推镜", characterNodeIds: ["char-a"], imageNodeId: "img1", state: "image_done" },
+                { id: "s2", no: 2, imageNodeId: "img1", state: "image_done" },
+                { id: "s3", no: 3, motionPrompt: "摇镜", state: "ready" },
+                { id: "s4", no: 4, motionPrompt: "拉镜", imageNodeId: "img1", videoNodeId: "vid1", state: "video_done" },
             ],
         };
         const nodes = [node("char-a", CanvasNodeType.Character), node("img1", CanvasNodeType.Image, { content: "x.png" }), node("vid1", CanvasNodeType.Video, { content: "v.mp4" })];
@@ -167,7 +167,7 @@ describe("buildStoryboardBatchNodes + runStoryboardBatch（建组与派发，假
         expect(config.metadata?.composerContent).toBe("推镜");
         expect(config.metadata?.shotNo).toBe(1);
         expect(built.connections).toEqual([{ id: "connection-2", fromNodeId: "img1", toNodeId: config.id }]);
-        expect(built.dispatch).toEqual([{ nodeId: config.id, mode: "video", prompt: "推镜", shotNo: 1, shotIndex: 0 }]);
+        expect(built.dispatch).toEqual([{ nodeId: config.id, mode: "video", prompt: "推镜", shotNo: 1, shotIndex: 0, shotId: "s1" }]);
     });
 
     test("派发失败不连坐，原文带回", async () => {
@@ -187,8 +187,8 @@ describe("bindStoryboardShotProducts（批量产物回绑）", () => {
                 step: 4,
                 confirmedSteps: [],
                 shots: [
-                    { no: 1, state: "ready" },
-                    { no: 2, state: "video_done", videoNodeId: "v2" },
+                    { id: "s1", no: 1, state: "ready" },
+                    { id: "s2", no: 2, state: "video_done", videoNodeId: "v2" },
                 ],
             },
         });
@@ -197,15 +197,15 @@ describe("bindStoryboardShotProducts（批量产物回绑）", () => {
             "board",
             "image",
             new Map([
-                [0, "img1"],
-                [1, "img2"],
+                ["s1", "img1"],
+                ["s2", "img2"],
             ]),
         );
         expect(boundImage[0].metadata?.storyboard?.shots[0]).toMatchObject({ imageNodeId: "img1", state: "image_done" });
         expect(boundImage[0].metadata?.storyboard?.shots[1]).toMatchObject({ imageNodeId: "img2", state: "video_done" });
-        const boundVideo = bindStoryboardShotProducts(boundImage, "board", "video", new Map([[0, "vid1"]]));
+        const boundVideo = bindStoryboardShotProducts(boundImage, "board", "video", new Map([["s1", "vid1"]]));
         expect(boundVideo[0].metadata?.storyboard?.shots[0]).toMatchObject({ videoNodeId: "vid1", state: "video_done" });
-        expect(bindStoryboardShotProducts(boundVideo, "board", "video", new Map([[0, "vid1"]]))).toBe(boundVideo);
+        expect(bindStoryboardShotProducts(boundVideo, "board", "video", new Map([["s1", "vid1"]]))).toBe(boundVideo);
     });
 });
 
@@ -269,7 +269,7 @@ describe("锚定注入接线（泳道 D 残余：批量派发注入设定与锁�
             version: 1,
             step: 3,
             confirmedSteps: [],
-            shots: [{ no: 1, characterNodeIds: ["char-a", "char-b"], subjectIds: manySubjects.map((subject) => subject.id), imagePrompt: "图", state: "ready" }],
+            shots: [{ id: "s1", no: 1, characterNodeIds: ["char-a", "char-b"], subjectIds: manySubjects.map((subject) => subject.id), imagePrompt: "图", state: "ready" }],
         };
         const overNodes = [node("char-a", CanvasNodeType.Character), node("char-b", CanvasNodeType.Character)];
         const plan = planStoryboardImageBatch(overMirror, overNodes, { model: "seedream-v5.5", subjects: manySubjects });
@@ -312,5 +312,62 @@ describe("锚定注入接线（泳道 D 残余：批量派发注入设定与锁�
         const built = buildStoryboardBatchNodes(plan, { origin: { x: 0, y: 0 }, groupTitle: "批量分镜图", shotTitle: (shot) => `第 ${shot.no} 镜`, createId: (kind) => `${kind}-${seq++}` });
         expect(built.nodes.filter((item) => item.type === CanvasNodeType.Image)).toHaveLength(0);
         expect(built.nodes).toHaveLength(3);
+    });
+});
+
+import { bindStoryboardShotProductsDetailed, createShotAttemptRegistry } from "./storyboard-orchestration";
+
+describe("A3 按稳定 shot.id 逐镜回写", () => {
+    const boardWith = (shots: Array<Record<string, unknown>>) => node("board", CanvasNodeType.Text, { storyboard: { version: 1, step: 4, confirmedSteps: [], shots } as never });
+
+    test("发出后调序、倒序完成不串镜；第一条完成时第二条仍挂起也可单独落绑", async () => {
+        let nodes: CanvasNodeData[] = [boardWith([{ id: "A", no: 1, state: "ready" }, { id: "B", no: 2, state: "ready" }])];
+        const gates = new Map<string, (v: string) => void>();
+        const run = (shotId: string) => new Promise<string>((resolve) => gates.set(shotId, resolve)).then((resultId) => {
+            nodes = bindStoryboardShotProducts(nodes, "board", "video", new Map([[shotId, resultId]]));
+        });
+        const pa = run("A"); const pb = run("B");
+        // 生成中交换两行（B 在前、A 在后），再让 B 先完成。
+        nodes = [boardWith([{ id: "B", no: 1, state: "ready" }, { id: "A", no: 2, state: "ready" }])];
+        gates.get("B")!("video-B");
+        await pb;
+        let shots = nodes[0].metadata!.storyboard!.shots;
+        expect(shots.find((s) => s.id === "B")?.videoNodeId).toBe("video-B");
+        expect(shots.find((s) => s.id === "A")?.videoNodeId).toBeUndefined();
+        gates.get("A")!("video-A");
+        await pa;
+        shots = nodes[0].metadata!.storyboard!.shots;
+        expect(shots.find((s) => s.id === "A")?.videoNodeId).toBe("video-A");
+        expect(shots.find((s) => s.id === "B")?.videoNodeId).toBe("video-B");
+    });
+
+    test("镜头已删/表已删：结果进待认领，不写到别的镜", () => {
+        const nodes = [boardWith([{ id: "A", no: 1, state: "ready" }])];
+        const r1 = bindStoryboardShotProductsDetailed(nodes, "board", "video", new Map([["gone", "video-x"]]));
+        expect(r1.unclaimed).toEqual([{ shotId: "gone", resultNodeId: "video-x", reason: "shot_missing" }]);
+        expect(r1.nodes[0].metadata!.storyboard!.shots[0].videoNodeId).toBeUndefined();
+        const r2 = bindStoryboardShotProductsDetailed(nodes, "no-board", "video", new Map([["A", "video-a"]]));
+        expect(r2.unclaimed[0].reason).toBe("board_missing");
+    });
+
+    test("同镜重做后旧请求迟到：attempt 注册表判旧尝试失效", () => {
+        const registry = createShotAttemptRegistry();
+        const oldAttempt = registry.begin("board", "A");
+        const newAttempt = registry.begin("board", "A");
+        expect(registry.isCurrent("board", "A", oldAttempt)).toBe(false);
+        expect(registry.isCurrent("board", "A", newAttempt)).toBe(true);
+        expect(registry.isCurrent("board", "B", newAttempt)).toBe(false);
+    });
+
+    test("缺 shot.id 或同表重复 id 的镜被逐镜拦截并给原因，其余镜照常派发", () => {
+        const m: StoryboardMirror = { version: 1, step: 4, confirmedSteps: [], shots: [
+            { id: "ok", no: 1, imagePrompt: "图", state: "ready" },
+            { no: 2, imagePrompt: "图", state: "ready" },
+            { id: "dup", no: 3, imagePrompt: "图", state: "ready" },
+            { id: "dup", no: 4, imagePrompt: "图", state: "ready" },
+        ] };
+        const plan = planStoryboardImageBatch(m, []);
+        expect(plan.dispatch.map((d) => d.shotId)).toEqual(["ok"]);
+        expect(plan.blocked.map((b) => b.blocked?.reason)).toEqual(["missing_shot_id", "duplicate_shot_id", "duplicate_shot_id"]);
     });
 });

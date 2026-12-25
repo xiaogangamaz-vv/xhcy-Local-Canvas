@@ -40,6 +40,18 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
     return url;
 }
 
+/** 严格解析（A2）：本地 Blob 不存在返回 null，调用方据此明示缺失，不拿失效 blob URL 冒充恢复成功。 */
+export async function resolveMediaUrlStrict(storageKey?: string): Promise<string | null> {
+    if (!storageKey) return null;
+    const cached = objectUrls.get(storageKey);
+    if (cached) return cached;
+    const blob = await store.getItem<Blob>(storageKey);
+    if (!blob) return null;
+    const url = URL.createObjectURL(blob);
+    objectUrls.set(storageKey, url);
+    return url;
+}
+
 export async function getMediaBlob(storageKey: string) {
     return store.getItem<Blob>(storageKey);
 }

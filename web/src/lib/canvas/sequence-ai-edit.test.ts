@@ -18,6 +18,8 @@ function shot(partial: Partial<SequenceShotClip> & { key: string; no: number }):
         productNodeId: `prod-${partial.key}`,
         productKind: "video",
         productMissing: false,
+        referenceImageMissing: false,
+        videoProductMissing: false,
         focusNodeId: `prod-${partial.key}`,
         durationSec: 5,
         durationSource: "mirror",

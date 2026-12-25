@@ -76,6 +76,8 @@ export const SEQUENCE_CLIP_SOFT_LIMIT = 30;
 /** 落盘的时间线编辑（项目数据 sequence 字段）：只记用户改动，镜头成员不落盘、按镜像现算对账。 */
 export type SequenceEdits = {
     version: 1;
+    /** B4 时间线编辑所属分镜表：编辑只套到该表；缺省=旧项目级编辑归属不明，多表时须用户明确指定。 */
+    boardNodeId?: string;
     /** 期望的镜头顺序（shotKey 列表）；组装时与镜像对账：失效键忽略，新镜头按镜像序追加。 */
     order: string[];
     /** 镜头时长覆盖（秒），键为 shotKey；删除键即恢复推导。 */
@@ -119,8 +121,15 @@ export type SequenceShotClip = {
     /** 产物引用：视频产物优先，其次图片（成片口径，与故事板缩略图/定位目标一致）。 */
     productNodeId?: string;
     productKind?: "video" | "image";
-    /** 镜像引用了产物但节点已被删除（图或视频任一缺失即标，与故事板「产物缺失」同口径）。 */
+    /**
+     * 选定交付产物缺失（A5）：视频可用时参考图缺失不算产物缺失；视频已删但图片
+     * 仍在时静帧产物可用、productMissing 为 false，视频缺失另见 videoProductMissing。
+     */
     productMissing: boolean;
+    /** 参考图（分镜图）引用存在但节点已删：分镜卡可提示缺图，不剔除可用视频。 */
+    referenceImageMissing: boolean;
+    /** 视频产物引用存在但节点已删：视频交付必须报缺视频，不能自动用静帧替代。 */
+    videoProductMissing: boolean;
     /** 展示用缩略图（故事板同口径：视频优先）；产物无可用媒体时缺省。 */
     thumbnail?: StoryboardCardThumbnail;
     /** 点击定位目标：产物节点优先，无产物时为分镜表节点。 */
@@ -215,7 +224,7 @@ export type FilmSequence = {
     /** 文本系统片段（按 startSec 升序）。 */
     textClips: SequenceTextClip[];
     /** 素材同步报告：产物缺失/无产物的镜头逐条列明，导出与面板据此显形报错。 */
-    missingReport: { key: string; no: number; reason: "product-missing" | "no-product" }[];
+    missingReport: { key: string; no: number; reason: "product-missing" | "no-product"; enabled: boolean }[];
     /** 启用片段总数（分割展开后）；超过 SEQUENCE_CLIP_SOFT_LIMIT 时 overClipLimit 为真（只警告）。 */
     enabledSegmentCount: number;
     overClipLimit: boolean;
@@ -377,6 +386,7 @@ export function sanitizeSequenceEdits(value: unknown): SequenceEdits | undefined
         detachedAudioShotKeys: sanitizeKeyList(raw.detachedAudioShotKeys),
         textClips: sanitizeTextClips(raw.textClips),
         exportTargetNodeId: typeof raw.exportTargetNodeId === "string" && raw.exportTargetNodeId ? raw.exportTargetNodeId : undefined,
+        boardNodeId: typeof raw.boardNodeId === "string" && raw.boardNodeId ? raw.boardNodeId : undefined,
     };
 }
 
@@ -397,6 +407,13 @@ function editsBase(edits: SequenceEdits | undefined): SequenceEdits {
               textClips: (edits.textClips || []).map((clip) => ({ ...clip, transform: clip.transform ? { ...clip.transform } : undefined })),
           }
         : { version: 1, order: [], durationOverridesSec: {}, disabledShotKeys: [], transitions: {}, tracks: {}, clipEdits: {}, splits: {}, disabledSegments: [], trackStates: {}, detachedAudioShotKeys: [], textClips: [] };
+}
+
+/** B4：把时间线编辑绑定到所属分镜表（用户明确指定/首次在该表编辑时写入）。 */
+export function withSequenceBoardOwner(edits: SequenceEdits | undefined, boardNodeId: string | undefined): SequenceEdits {
+    const next = editsBase(edits);
+    next.boardNodeId = boardNodeId || undefined;
+    return next;
 }
 
 /** 写入镜头顺序（拖拽排序的落盘口径：整表替换，组装时再与镜像对账）。 */
@@ -571,6 +588,8 @@ export type TimelineEditInput = {
     transitions?: Record<string, SequenceTransitionKind>;
     /** 镜头所在视频轨（0 起），键为 shotKey。 */
     tracks?: Record<string, number>;
+    /** B4 目标分镜表；多表且编辑无所属时必填。 */
+    boardNodeId?: string;
 };
 
 export type TimelineEditResult = {
@@ -588,8 +607,14 @@ export type TimelineEditResult = {
  */
 export function applyTimelineEdit(nodes: readonly CanvasNodeData[], edits: SequenceEdits | undefined, input: TimelineEditInput): TimelineEditResult {
     const base = editsBase(edits);
-    const film = assembleFilmSequence(nodes, edits);
-    if (!film) return { edits: base, errors: ["当前画布没有分镜表，无法编辑时间线"], summary: [] };
+    const film = assembleFilmSequence(nodes, edits, input.boardNodeId);
+    if (!film) {
+        const boards = findStoryboardMirrorNodes(nodes || []);
+        return { edits: base, errors: [boards.length > 1 ? `项目有多张分镜表（${boards.map((item) => item.node.id).join("、")}），edit_timeline 须带 boardNodeId 明确指定一张` : "当前画布没有分镜表，无法编辑时间线"], summary: [] };
+    }
+    if (edits?.boardNodeId && edits.boardNodeId !== film.storyboardNodeId) {
+        return { edits: base, errors: [`现有时间线编辑属于分镜表 ${edits.boardNodeId}，不能套到 ${film.storyboardNodeId}；请先在画布明确指定归属`], summary: [] };
+    }
     const known = new Set(film.shots.map((shot) => shot.key));
     const errors: string[] = [];
     const checkKeys = (keys: readonly string[], label: string) => {
@@ -649,6 +674,7 @@ export function applyTimelineEdit(nodes: readonly CanvasNodeData[], edits: Seque
         summary.push(`轨道已更新（${Object.keys(input.tracks).length} 镜）`);
     }
     if (!summary.length) return { edits: base, errors: ["edit_timeline 没有给出任何改动（order / durationsSec / disabledShotKeys / enabledShotKeys / transitions / tracks 至少给一项）"], summary: [] };
+    next.boardNodeId = film.storyboardNodeId;
     return { edits: next, errors: [], summary };
 }
 
@@ -666,15 +692,22 @@ function mediaDurationSec(node: CanvasNodeData | undefined): number | undefined 
  * 镜头顺序：编辑 order 里仍存在的键在前（按编辑序），其余镜头按镜像序追加；
  * 时长推导优先级：用户覆盖 > 镜像时长 > 视频产物媒体时长 > 兜底常量。
  */
-export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: SequenceEdits): FilmSequence | null {
+export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: SequenceEdits, boardNodeId?: string): FilmSequence | null {
     const found = findStoryboardMirrorNodes(nodes || []);
     if (!found.length) return null;
-    const { node: storyboardNode, mirror } = found[0];
+    // B4：显式选表只认该表（已删返回 null）；无显式选择时认编辑所属表；
+    // 单表自动确定；多表且归属不明返回 null 由 UI 显示选表器，禁止默取第一张。
+    const wantedBoardId = boardNodeId || edits?.boardNodeId;
+    const entry = wantedBoardId ? found.find((item) => item.node.id === wantedBoardId) : found.length === 1 ? found[0] : undefined;
+    if (!entry) return null;
+    const { node: storyboardNode, mirror } = entry;
     const nodesById = new Map((nodes || []).map((node) => [node.id, node]));
     // 故事板卡片已按同一口径算好产物存在性/缺失/缩略图，按下标与镜像镜头对齐复用。
     const { cards } = buildStoryboardBoard(mirror, nodes || []);
 
-    const cleanEdits = sanitizeSequenceEdits(edits);
+    const sanitized = sanitizeSequenceEdits(edits);
+    // 编辑属于另一张表时整份不套用（同名 shotId 跨表不串顺序/停用/字幕）。
+    const cleanEdits = sanitized?.boardNodeId && sanitized.boardNodeId !== entry.node.id ? undefined : sanitized;
     const keyed = mirror.shots.map((shot, index) => ({ shot, card: cards[index], key: sequenceShotKey(shot, index) }));
     const byKey = new Map(keyed.map((item) => [item.key, item]));
     const ordered: typeof keyed = [];
@@ -737,7 +770,9 @@ export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: S
             shotSize: shot.shotSize,
             productNodeId: productNode?.id,
             productKind: videoNode ? "video" : imageNode ? "image" : undefined,
-            productMissing: Boolean(card?.imageMissing || card?.videoMissing),
+            productMissing: Boolean((shot.videoNodeId && !videoNode && !imageNode) || (!shot.videoNodeId && shot.imageNodeId && !imageNode)),
+            referenceImageMissing: Boolean(shot.imageNodeId && !imageNode),
+            videoProductMissing: Boolean(shot.videoNodeId && !videoNode),
             thumbnail: card?.thumbnail,
             focusNodeId: productNode?.id || storyboardNode.id,
             durationSec: effectiveDurationSec,
@@ -768,9 +803,20 @@ export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: S
         .filter((shot) => shot.enabled && !!shot.dialogue)
         .map((shot) => ({ key: shot.key, text: shot.dialogue as string, speaker: shot.speaker, startSec: shot.startSec, endSec: round3(shot.startSec + shot.durationSec) }));
 
+    // B4 配音归属：带 boardNodeId 只归该表；只有 shotId 时须在本表且不与他表同名歧义；
+    // 无镜头归属的自由音频（BGM 等）保留。字幕来自本表镜头台词，不混他表。
+    const selectedShotIds = new Set(mirror.shots.map((shot) => shot.id).filter(Boolean));
+    const otherShotIds = new Set(found.filter((item) => item.node.id !== entry.node.id).flatMap((item) => item.mirror.shots.map((shot) => shot.id).filter(Boolean)));
     let audioCursor = 0;
     const audioClips: SequenceAudioClip[] = (nodes || [])
         .filter((node) => node.type === CanvasNodeType.Audio)
+        .filter((node) => {
+            const owner = (node.metadata as { boardNodeId?: string } | undefined)?.boardNodeId;
+            if (owner) return owner === entry.node.id;
+            const shotId = node.metadata?.shotId;
+            if (!shotId) return true;
+            return selectedShotIds.has(shotId) && !otherShotIds.has(shotId);
+        })
         .map((node) => {
             const durationSec = mediaDurationSec(node);
             const clip: SequenceAudioClip = { nodeId: node.id, title: node.title || "", startSec: round3(audioCursor), durationSec, hasMedia: Boolean(node.metadata?.content) };
@@ -807,8 +853,12 @@ export function assembleFilmSequence(nodes: readonly CanvasNodeData[], edits?: S
         trackCount: shots.reduce((max, shot) => Math.max(max, shot.track + 1), 1),
         trackStates: cleanEdits?.trackStates || {},
         textClips: cleanEdits?.textClips || [],
-        missingReport: shots.flatMap((shot): { key: string; no: number; reason: "product-missing" | "no-product" }[] =>
-            shot.productMissing ? [{ key: shot.key, no: shot.no, reason: "product-missing" }] : !shot.productNodeId ? [{ key: shot.key, no: shot.no, reason: "no-product" }] : [],
+        missingReport: shots.flatMap((shot): FilmSequence["missingReport"] =>
+            shot.productMissing
+                ? [{ key: shot.key, no: shot.no, reason: "product-missing" as const, enabled: shot.enabled }]
+                : !shot.productNodeId
+                  ? [{ key: shot.key, no: shot.no, reason: "no-product" as const, enabled: shot.enabled }]
+                  : [],
         ),
         enabledSegmentCount,
         overClipLimit: enabledSegmentCount > SEQUENCE_CLIP_SOFT_LIMIT,

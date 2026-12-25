@@ -6,7 +6,7 @@ import { nanoid } from "nanoid";
 import { requestEdit, requestGeneration, requestImageQuestion } from "@/services/api/image";
 import { scrubPresentedErrorText } from "@/services/api/request";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
-import { createVideoGenerationTask, isVideoTaskFailed, isVideoTaskLost, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
+import { createVideoGenerationTask, isVideoSubmissionUnknown, isVideoTaskFailed, isVideoTaskLost, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { uploadImage } from "@/services/image-storage";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { buildNodeGenerationContext, buildNodeResponseMessages, hydrateNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
@@ -37,7 +37,7 @@ import { applyStackSlot, createStackSlots } from "@/lib/canvas/result-stack";
 import { appendTextVersion } from "@/lib/canvas/text-node-appearance";
 import { generationCanceledNoteKey, generationStopCopyKeys, resolveGenerationStopPhase } from "@/lib/canvas/generation-stop-copy";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
-import { useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { decodeChannelModel, resolveModelChannel, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useGenerationTaskStore, type GenerationTaskOrigin, type GenerationTaskRecord } from "@/stores/use-generation-task-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeImage, type CanvasNodeText } from "@/types/canvas";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -121,6 +121,9 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                 if (activeTask) useGenerationTaskStore.getState().upsertTask({ id: activeTask.id, upstreamTaskId: task.id });
             }
             const video = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task, { signal }));
+            // B2：下载落盘即登记 storageKey（不等整批结束），刷新后只做关联不重查。
+            const boundTask = slot ? useGenerationTaskStore.getState().tasks.find((item) => item.id === slot.taskRecordId) : findActiveGenerationTask(nodeId);
+            if (boundTask) useGenerationTaskStore.getState().upsertTask({ id: boundTask.id, storageKey: video.storageKey, upstreamTaskId: task.provider === "plugin" ? boundTask.upstreamTaskId : task.id });
             // seed 留痕与图像同口径：记当次实际带上的值（留空 = 随机、不可复现，故不记）。
             setNodes((prev) =>
                 prev.map((item) => {
@@ -134,68 +137,92 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
         [],
     );
 
+    // B2：按候选续查已受理任务。slotId 给定时只查该槽（主槽已成功也不挡备槽），
+    // 去重键含节点+槽+上游 ID，重复挂载/切项目不重复轮询；原渠道对不上时等待配置，
+    // 不换另一渠道查。未提交/待核实候选不在这里自动重发（见 video-recovery）。
     const pollVideoNodeTask = useCallback(
-        async (node: CanvasNodeData, silent = false) => {
-            const taskId = node.metadata?.videoTaskId;
-            if (!taskId || node.metadata?.content || generationRequestsRef.current.has(node.id) || videoPollIdsRef.current.has(node.id)) return;
-            videoPollIdsRef.current.add(node.id);
+        async (node: CanvasNodeData, silent = false, recovery?: { slotId?: string; upstreamTaskId?: string; taskId?: string; channelId?: string }) => {
+            const slot = recovery?.slotId ? node.metadata?.videos?.find((item) => item.id === recovery.slotId) : undefined;
+            const taskId = recovery?.upstreamTaskId || slot?.videoTaskId || node.metadata?.videoTaskId;
+            const slotStored = slot ? Boolean(slot.storageKey && slot.content) : Boolean(node.metadata?.content);
+            if (!taskId || slotStored) return;
+            const pollKey = `${node.id}:${recovery?.slotId || "primary"}:${taskId}`;
+            if (videoPollIdsRef.current.has(pollKey)) return;
+            if (!recovery?.slotId && generationRequestsRef.current.has(node.id)) return;
+            videoPollIdsRef.current.add(pollKey);
             let controller: AbortController | undefined;
+            const finishRecoveryTask = (patch: Partial<GenerationTaskRecord>) => {
+                const store = useGenerationTaskStore.getState();
+                const task = (recovery?.taskId ? store.tasks.find((item) => item.id === recovery.taskId) : undefined)
+                    || store.tasks.find((item) => item.nodeId === node.id && item.upstreamTaskId === taskId && (item.status === "running" || item.status === "queued" || item.status === "submission_unknown"));
+                if (task) store.finishTask(task.id, patch);
+                else if (!recovery?.slotId) finishBoundGenerationTask(node, patch);
+            };
             try {
                 const generationConfig = buildGenerationConfig(effectiveConfig, node, "video");
+                const currentChannelId = resolveModelChannel(effectiveConfig, generationConfig.model)?.id;
+                if (recovery?.channelId && currentChannelId !== recovery.channelId) {
+                    if (!silent) message.warning(t("canvas.generation.recoveryChannelMismatch", { defaultValue: "该候选原渠道当前不可用，已保留上游任务 ID，等待原渠道配置恢复后再续查，不会换渠道查询" }));
+                    return;
+                }
                 if (!isAiConfigReady(generationConfig, generationConfig.model)) {
-                    // 静默领养时配置还没配好：不标错、不动节点（videoTaskId 保留），等配置就绪后由领养扫描补跑；手动触发才弹配置框。
                     if (!silent) openConfigDialog(true);
                     return;
                 }
                 setRunningNodeId(node.id);
-                setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined } } : item)));
-                controller = startGenerationRequest(node.id, node.id, node.id);
+                if (recovery?.slotId) {
+                    setNodes((prev) => prev.map((item) => (item.id === node.id ? applyStackSlot(item, recovery.slotId!, { status: NODE_STATUS_LOADING, errorDetails: undefined }) : item)));
+                } else {
+                    setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined } } : item)));
+                }
+                controller = startGenerationRequest(node.id, node.id, node.id, new AbortController(), pollKey);
                 const video = await storeGeneratedVideo(await waitForVideoGenerationTask(generationConfig, { id: taskId, provider: node.metadata?.videoTaskProvider === "gemini" ? "gemini" : "openai", model: generationConfig.model }, { signal: controller.signal }));
                 setNodes((prev) =>
-                    prev.map((item) =>
-                        item.id === node.id
-                            ? applyGeneratedVideo(item, video, {
-                                  prompt: item.metadata?.prompt,
-                                  model: generationConfig.model,
-                                  size: generationConfig.size,
-                                  seconds: generationConfig.videoSeconds,
-                                  vquality: generationConfig.vquality,
-                                  generateAudio: generationConfig.videoGenerateAudio,
-                                  watermark: generationConfig.videoWatermark,
-                                  videoMode: generationConfig.videoMode,
-                                  ...(generationConfig.seed?.trim() ? { seed: generationConfig.seed.trim() } : {}),
-                              })
-                            : item,
-                    ),
+                    prev.map((item) => {
+                        if (item.id !== node.id) return item;
+                        // 迟到响应只回绑原槽：槽已被删则 applyStackSlot 原样返回，不串到其他候选。
+                        if (recovery?.slotId) return applyStackSlot(item, recovery.slotId, { status: NODE_STATUS_SUCCESS, content: video.url, storageKey: video.storageKey, mimeType: video.mimeType || "video/mp4", bytes: video.bytes, durationMs: video.durationMs, naturalWidth: video.width, naturalHeight: video.height, errorDetails: undefined });
+                        return applyGeneratedVideo(item, video, {
+                            prompt: item.metadata?.prompt,
+                            model: generationConfig.model,
+                            size: generationConfig.size,
+                            seconds: generationConfig.videoSeconds,
+                            vquality: generationConfig.vquality,
+                            generateAudio: generationConfig.videoGenerateAudio,
+                            watermark: generationConfig.videoWatermark,
+                            videoMode: generationConfig.videoMode,
+                            ...(generationConfig.seed?.trim() ? { seed: generationConfig.seed.trim() } : {}),
+                        });
+                    }),
                 );
-                finishBoundGenerationTask(node, { status: "succeeded" });
+                finishRecoveryTask({ status: "succeeded", storageKey: video.storageKey });
             } catch (error) {
                 if (isGenerationCanceled(error)) {
-                    finishBoundGenerationTask(node, { status: "cancelled" });
+                    finishRecoveryTask({ status: "cancelled" });
                     return;
                 }
                 const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
-                finishBoundGenerationTask(node, { status: "failed", error: errorDetails });
+                finishRecoveryTask({ status: "failed", error: errorDetails });
                 message.error(errorDetails);
                 setNodes((prev) =>
-                    prev.map((item) =>
-                        item.id === node.id
-                            ? {
-                                  ...item,
-                                  metadata: {
-                                      ...item.metadata,
-                                      status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
-                                      errorDetails: item.metadata?.content ? undefined : errorDetails,
-                                      ...(isVideoTaskFailed(error) || isVideoTaskLost(error) ? { videoTaskId: undefined } : {}),
-                                  },
-                              }
-                            : item,
-                    ),
+                    prev.map((item) => {
+                        if (item.id !== node.id) return item;
+                        if (recovery?.slotId) return applyStackSlot(item, recovery.slotId, { status: NODE_STATUS_ERROR, errorDetails, ...(isVideoTaskFailed(error) || isVideoTaskLost(error) ? { videoTaskId: undefined } : {}) });
+                        return {
+                            ...item,
+                            metadata: {
+                                ...item.metadata,
+                                status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                                errorDetails: item.metadata?.content ? undefined : errorDetails,
+                                ...(isVideoTaskFailed(error) || isVideoTaskLost(error) ? { videoTaskId: undefined } : {}),
+                            },
+                        };
+                    }),
                 );
             } finally {
-                videoPollIdsRef.current.delete(node.id);
+                videoPollIdsRef.current.delete(pollKey);
                 if (controller) {
-                    finishGenerationRequest(node.id, controller);
+                    finishGenerationRequest(node.id, controller, pollKey);
                     setRunningNodeId((current) => (current === node.id ? null : current));
                 }
             }
@@ -658,7 +685,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         const slotIds = Array.from({ length: videoPlan.taskCount }, () => nanoid());
                         const jobs = slotIds.map((slotId, index) => ({
                             slotId,
-                            task: useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "video", nodeId: rootId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" }),
+                            task: useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "video", nodeId: rootId, projectId, slotId, shotId: sourceNode?.metadata?.shotId, channelId: decodeChannelModel(generationConfig.model)?.channelId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" }),
                             jobConfig: { ...generationConfig, seed: videoPlan.seeds[index] ?? "" },
                         }));
                         const rootNode: CanvasNodeData = {
@@ -723,7 +750,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                                 } catch (error) {
                                     const canceled = isGenerationCanceled(error);
                                     const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
-                                    useGenerationTaskStore.getState().finishTask(job.task.id, canceled ? { status: "cancelled" } : { status: "failed", error: errorDetails });
+                                    useGenerationTaskStore.getState().finishTask(job.task.id, canceled ? { status: "cancelled" } : isVideoSubmissionUnknown(error) ? { status: "submission_unknown", error: errorDetails } : { status: "failed", error: errorDetails });
                                     setNodes((prev) => prev.map((node) => (node.id === rootId ? applyStackSlot(node, job.slotId, { status: NODE_STATUS_ERROR, errorDetails: canceled ? t("canvas.generation.canceledUpstreamNote") : errorDetails, ...(isVideoTaskFailed(error) || isVideoTaskLost(error) ? { videoTaskId: undefined } : {}) }) : node)));
                                     throw error;
                                 } finally {
@@ -741,7 +768,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     }
                     const videoId = reuseVideoNode ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
-                    activeTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "video", nodeId: videoId, projectId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
+                    activeTask = useGenerationTaskStore.getState().startTask({ ...taskOrigin, kind: "video", nodeId: videoId, projectId, shotId: sourceNode?.metadata?.shotId, channelId: decodeChannelModel(generationConfig.model)?.channelId, model: generationConfig.model, promptSummary: effectivePrompt, status: "queued" });
                     // finishActiveTask 调用后会把 activeTask 置 null，finally 释放调度槽必须用这里预存的 id，不能再读 activeTask.id。
                     const videoSlotTaskId = activeTask.id;
                     const videoNode: CanvasNodeData = {
@@ -791,7 +818,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                         }, generationContext.referenceVideos, generationContext.referenceAudios);
                         finishActiveTask({ status: "succeeded" });
                     } catch (error) {
-                        finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : { status: "failed", error: error instanceof Error ? scrubPresentedErrorText(error.message) : undefined });
+                        finishActiveTask(isGenerationCanceled(error) ? { status: "cancelled" } : isVideoSubmissionUnknown(error) ? { status: "submission_unknown", error: error instanceof Error ? scrubPresentedErrorText(error.message) : undefined } : { status: "failed", error: error instanceof Error ? scrubPresentedErrorText(error.message) : undefined });
                         throw error;
                     } finally {
                         releaseGenerationSlot(videoSlotTaskId);
@@ -837,7 +864,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                                 } catch (error) {
                                     const canceled = isGenerationCanceled(error);
                                     const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
-                                    useGenerationTaskStore.getState().finishTask(job.task.id, canceled ? { status: "cancelled" } : { status: "failed", error: errorDetails });
+                                    useGenerationTaskStore.getState().finishTask(job.task.id, canceled ? { status: "cancelled" } : isVideoSubmissionUnknown(error) ? { status: "submission_unknown", error: errorDetails } : { status: "failed", error: errorDetails });
                                     setNodes((prev) => prev.map((node) => (node.id === rootId ? applyStackSlot(node, job.slotId, { status: NODE_STATUS_ERROR, errorDetails: canceled ? t("canvas.generation.canceledUpstreamNote") : errorDetails }) : node)));
                                     throw error;
                                 } finally {
@@ -1127,7 +1154,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
             const retryKind = node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image";
             const previousTask = node.metadata?.taskId ? useGenerationTaskStore.getState().tasks.find((item) => item.id === node.metadata?.taskId) : undefined;
             const retryOrigin: { source: "canvas" | "agent"; agentTurnId?: string } = previousTask?.source === "agent" ? { source: "agent", ...(previousTask.agentTurnId ? { agentTurnId: previousTask.agentTurnId } : {}) } : { source: "canvas" };
-            const retryTask = useGenerationTaskStore.getState().startTask({ ...retryOrigin, kind: retryKind, retryOf: node.metadata?.taskId, nodeId: node.id, projectId, model: generationConfig.model, promptSummary: prompt, status: "queued" });
+            const retryTask = useGenerationTaskStore.getState().startTask({ ...retryOrigin, kind: retryKind, retryOf: node.metadata?.taskId, nodeId: node.id, projectId, slotId: imageId && node.metadata?.videos?.some((item) => item.id === imageId) ? imageId : undefined, shotId: node.metadata?.shotId, channelId: decodeChannelModel(generationConfig.model)?.channelId, model: generationConfig.model, promptSummary: prompt, status: "queued" });
             let retryTaskFinished = false;
             const finishRetryTask = (patch: Partial<GenerationTaskRecord>) => {
                 if (retryTaskFinished) return;
@@ -1246,7 +1273,7 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                     return;
                 }
                 const errorDetails = scrubPresentedErrorText(error instanceof Error ? error.message : t("canvas.projectPage.generationFailed"));
-                finishRetryTask({ status: "failed", error: errorDetails });
+                finishRetryTask(isVideoSubmissionUnknown(error) ? { status: "submission_unknown", error: errorDetails } : { status: "failed", error: errorDetails });
                 message.error(errorDetails);
                 setNodes((prev) =>
                     prev.map((item) =>
@@ -1294,8 +1321,19 @@ export function useGenerationDispatch(params: GenerationDispatchParams) {
                 const node = task.nodeId ? nodesRef.current.find((item) => item.id === task.nodeId) : undefined;
                 if (node) void handleRetryNode(node);
             },
+            resumeUnknown: (task, upstreamTaskId) => {
+                const node = task.nodeId ? nodesRef.current.find((item) => item.id === task.nodeId) : undefined;
+                if (!node || !upstreamTaskId.trim()) return;
+                const upstream = upstreamTaskId.trim();
+                useGenerationTaskStore.getState().upsertTask({ id: task.id, upstreamTaskId: upstream, status: "running" });
+                setNodes((prev) => prev.map((item) => {
+                    if (item.id !== node.id) return item;
+                    return task.slotId ? applyStackSlot(item, task.slotId, { videoTaskId: upstream, status: NODE_STATUS_LOADING, errorDetails: undefined }) : { ...item, metadata: { ...item.metadata, videoTaskId: upstream, status: NODE_STATUS_LOADING, errorDetails: undefined } };
+                }));
+                void pollVideoNodeTask(node, false, { slotId: task.slotId, upstreamTaskId: upstream, taskId: task.id, channelId: task.channelId });
+            },
         });
         return () => registerGenerationControls(null);
-    }, [handleRetryNode, stopGenerationByRunningId]);
+    }, [handleRetryNode, pollVideoNodeTask, stopGenerationByRunningId]);
     return { startGenerationRequest, finishGenerationRequest, pollVideoNodeTask, confirmStopGeneration, handleGenerateNode, handleRetryNode };
 }

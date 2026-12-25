@@ -83,6 +83,8 @@ import { isLayerDecompositionModel, LAYER_DECOMPOSITION_MODEL_IDS, normalizeLaye
 import { resolveModelForCapability } from "@/stores/use-config-store";
 import { DocumentWorkspacePanel } from "@/components/canvas/document-workspace-panel";
 import { assembleFilmSequence, sanitizeSequenceEdits, type SequenceEdits } from "@/lib/canvas/sequence-model";
+import { sanitizeDeliveryBaselines, type DeliveryManifest } from "@/lib/canvas/delivery-manifest";
+import { planVideoRecovery } from "@/lib/canvas/video-recovery";
 import { addProjectToTrash, createProjectSnapshot, type ProjectSnapshotEntry, type ProjectTrashEntry } from "@/lib/canvas/project-versions";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { buildErasePrompt, runErase, runImageToolEdit, runOutpaint, runRemoveBackground, toImageToolReference, type ImageToolSource } from "@/lib/canvas/image-tools";
@@ -400,6 +402,8 @@ function InfiniteCanvasPage() {
     const [showNodeTitles, setShowNodeTitles] = useState(false);
     // 成片序列时间线编辑（B1）：与 showNodeTitles 同口径按项目持久化并进历史快照，undefined = 未编辑。
     const [sequence, setSequence] = useState<SequenceEdits | undefined>(undefined);
+    // C3 已确认交接的交付基线（按分镜表索引）：随项目持久化，不进历史快照（交接确认不可撤销回滚）。
+    const [deliveryBaselines, setDeliveryBaselines] = useState<Record<string, DeliveryManifest> | undefined>(undefined);
     const [sequenceEditorNodeId, setSequenceEditorNodeId] = useState<string | null>(null);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
@@ -518,6 +522,7 @@ function InfiniteCanvasPage() {
             setShowNodeTitles(project.showNodeTitles || false);
             const restoredSequence = sanitizeSequenceEdits(project.sequence);
             setSequence(restoredSequence);
+            setDeliveryBaselines(sanitizeDeliveryBaselines(project.deliveryBaselines));
             setViewport(project.viewport);
             historyRef.current = { past: [], future: [] };
             if (historyCommitTimerRef.current) {
@@ -551,7 +556,14 @@ function InfiniteCanvasPage() {
     );
     useEffect(() => {
         if (!projectLoaded) return;
-        nodesRef.current.filter(hasResumableVideoTask).forEach((node) => void pollVideoNodeTask(node, true));
+        // B2：按候选恢复计划只续查已受理槽位（备槽亦可），未提交不重发、待核实保留。
+        const recoveryNodes = nodesRef.current;
+        planVideoRecovery(recoveryNodes, useGenerationTaskStore.getState().tasks, { projectId })
+            .filter((entry) => entry.action === "poll")
+            .forEach((entry) => {
+                const node = recoveryNodes.find((item) => item.id === entry.nodeId);
+                if (node) void pollVideoNodeTask(node, true, entry);
+            });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [projectLoaded, channelReadinessSignature]);
 
@@ -669,8 +681,8 @@ function InfiniteCanvasPage() {
 
     useEffect(() => {
         if (!projectLoaded || historyPausedRef.current) return;
-        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo, showNodeTitles, sequence });
-    }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, sequence, showImageInfo, showNodeTitles, updateProject]);
+        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo, showNodeTitles, sequence, deliveryBaselines });
+    }, [activeChatId, backgroundMode, chatSessions, connections, deliveryBaselines, nodes, projectId, projectLoaded, sequence, showImageInfo, showNodeTitles, updateProject]);
 
     useEffect(() => {
         if (!dialogNodeId) setNodeImageSettingsOpen(false);
@@ -1372,16 +1384,23 @@ function InfiniteCanvasPage() {
     // 状态判成败并抛原文（与 handleGroupRun 同口径），供分镜批量/组内重生成逐项显形。
     const handleGenerateNodeChecked = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
+            // A3：派发前快照下游产物及其任务标识，完成后只认本次新建/任务标识变化的产物，
+            // 不再"找第一条有内容的出边"（旧产物/别镜产物会被误绑）。
+            const beforeOps = new Map(nodesRef.current.map((entry) => [entry.id, entry.metadata?.taskClientOperationId]));
             await handleGenerateNode(nodeId, mode, prompt);
             const node = nodesRef.current.find((entry) => entry.id === nodeId);
             if (node?.metadata?.status === "error") throw new Error(node.metadata.errorDetails || t("canvas.projectPage.generationFailed"));
             if (node?.metadata?.status === "loading") throw new Error(t("canvas.projectPage.generationFailed"));
-            // 返回下游产物节点 id（配置→产物连线），供分镜批量回绑镜像；无产物返回 undefined。
-            const resultIds = connectionsRef.current.filter((conn) => conn.fromNodeId === nodeId).map((conn) => conn.toNodeId);
-            return resultIds.find((id) => {
-                const result = nodesRef.current.find((entry) => entry.id === id);
-                return Boolean(result?.metadata?.content || result?.metadata?.storageKey || result?.metadata?.images?.some((image) => image.content || image.storageKey));
-            });
+            const hasMedia = (entry: CanvasNodeData | undefined) => Boolean(entry?.metadata?.content || entry?.metadata?.storageKey || entry?.metadata?.images?.some((image) => image.content || image.storageKey));
+            const candidates = connectionsRef.current
+                .filter((conn) => conn.fromNodeId === nodeId)
+                .map((conn) => nodesRef.current.find((entry) => entry.id === conn.toNodeId))
+                .filter((entry): entry is CanvasNodeData => hasMedia(entry));
+            const fresh = candidates.filter((entry) => !beforeOps.has(entry.id) || (entry.metadata?.taskClientOperationId && entry.metadata.taskClientOperationId !== beforeOps.get(entry.id)));
+            if (fresh.length === 1) return fresh[0].id;
+            if (fresh.length > 1) return undefined;
+            // 复用既有产物节点且任务标识未变化时无法确定归属：返回 undefined，由调用方按未回绑显形。
+            return candidates.length === 1 && !beforeOps.has(candidates[0].id) ? candidates[0].id : undefined;
         },
         [handleGenerateNode, t],
     );
@@ -4987,7 +5006,8 @@ function InfiniteCanvasPage() {
         },
         [effectiveConfig, isAiConfigReady, t],
     );
-    const sequenceFilm = useMemo(() => assembleFilmSequence(nodes, sequence), [nodes, sequence]);
+    const currentBoardNodeId = useCanvasChromeStore((state) => state.currentBoardNodeId);
+    const sequenceFilm = useMemo(() => assembleFilmSequence(nodes, sequence, currentBoardNodeId || undefined), [nodes, sequence, currentBoardNodeId]);
 
     const renderNodeContentPanel = useCallback(
         (contentNode: CanvasNodeData) =>
@@ -5268,7 +5288,7 @@ function InfiniteCanvasPage() {
 
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
-            <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={(nodeId) => { setPreviewNodeId(nodeId); setPreviewImageId(null); }} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onNodesChange={setNodes} sequenceEdits={sequence} />
+            <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={(nodeId) => { setPreviewNodeId(nodeId); setPreviewImageId(null); }} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onNodesChange={setNodes} sequenceEdits={sequence} projectId={projectId} deliveryBaselines={deliveryBaselines} onConfirmDelivery={setDeliveryBaselines} />
             <section
                 className="relative min-w-0 flex-1 overflow-hidden"
                 onMouseMoveCapture={(event) => {
@@ -5493,8 +5513,11 @@ function InfiniteCanvasPage() {
                 ) : null}
 
                 {saveError ? (
-                    <div role="alert" className="absolute left-1/2 top-4 z-[90] max-w-[80%] -translate-x-1/2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}>
-                        {`保存失败：本地存储空间不足或不可用，最近的修改可能未保存（${saveError}）`}
+                    <div role="alert" className="absolute left-1/2 top-4 z-[90] flex max-w-[86%] -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-2 text-sm font-medium shadow-lg backdrop-blur" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}>
+                        {`保存失败：最近的修改未保存（${saveError}）`}
+                        <button type="button" className="ml-3 shrink-0 rounded-full border px-3 py-1 text-xs font-semibold" style={{ borderColor: theme.error.strong, color: theme.error.strong }} onClick={() => void exportCanvasProjects(useCanvasStore.getState().projects, "救援副本-未保存项目")}>
+                            导出救援副本
+                        </button>
                     </div>
                 ) : null}
 
@@ -5641,7 +5664,7 @@ function InfiniteCanvasPage() {
                 <CanvasShortcutsDialog />
                 <GenerationTaskPanel open={chromeActivePanel === "tasks"} onClose={chromeClosePanel} onFocusNode={focusNode} />
                 <StoryboardStagePanel nodes={nodes} onNodesChange={setNodes} connections={connections} onConnectionsChange={setConnections} onFocusNode={focusNode} open={chromeActivePanel === "stage"} onClose={chromeClosePanel} />
-                <StoryboardBoard nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} open={chromeActivePanel === "board"} onClose={chromeClosePanel} connections={connections} onConnectionsChange={setConnections} onGenerateNode={handleGenerateNodeChecked} />
+                <StoryboardBoard nodes={nodes} onNodesChange={setNodes} onFocusNode={focusNode} open={chromeActivePanel === "board"} onClose={chromeClosePanel} connections={connections} onConnectionsChange={setConnections} onGenerateNode={handleGenerateNodeChecked} deliveryBaselines={deliveryBaselines} />
                 <CanvasGroupToolsPanel groupId={groupToolsNodeId} nodes={nodes} connections={connections} onNodesChange={setNodes} onConnectionsChange={setConnections} onGenerateNode={handleGenerateNodeChecked} onFocusNode={focusNode} onClose={() => setGroupToolsNodeId(null)} />
                 <SubjectLibraryPanel onUseSubject={applySubjectToCanvas} onDeployCharacter={applyCharacterStudioToCanvas} onDeriveCharacterSheet={deriveCharacterSheetToCanvas} open={chromeActivePanel === "subjects"} onClose={chromeClosePanel} />
                 <ProjectHistoryPanel currentProject={currentProject ?? null} onRestoreSnapshot={(entry) => void handleRestoreSnapshot(entry)} onRestoreTrashProject={handleRestoreTrashProject} open={chromeActivePanel === "history"} onClose={chromeClosePanel} />

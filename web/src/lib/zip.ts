@@ -6,6 +6,12 @@ type ZipFile = {
 };
 
 export async function createZip(files: ZipFile[]) {
+    // B5：重复路径不得静默覆盖（Object.fromEntries 会吞掉先写文件），打包前显形拒绝。
+    const seen = new Set<string>();
+    for (const file of files) {
+        if (seen.has(file.name)) throw new Error(`ZIP 内存在重复路径：${file.name}，已取消打包，避免静默覆盖`);
+        seen.add(file.name);
+    }
     const entries = await Promise.all(
         files.map(async (file) => {
             const data = new Uint8Array(await new Blob([file.data]).arrayBuffer());

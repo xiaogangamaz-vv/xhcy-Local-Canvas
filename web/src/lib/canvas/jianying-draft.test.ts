@@ -1,7 +1,7 @@
 // @ts-ignore bun:test 仅在 bun test 运行时可用，类型声明不在 web 的 tsconfig 范围内。
 import { describe, expect, test } from "bun:test";
 
-import { buildJianyingDraftFiles } from "./jianying-draft";
+import { buildJianyingDraftFiles, buildJianyingDraftPackage } from "./jianying-draft";
 import { alignSubtitles, buildJianyingProject, type JianyingClip, type JianyingProject } from "./jianying-project";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
@@ -401,5 +401,41 @@ describe("timeline mapping in jianying draft", () => {
         expect(files.map((file) => file.name)).toEqual(["draft_content.json", "draft_meta_info.json", "asset_manifest.json", "README.md"]);
         expect(files[3].content).toContain("按剪映草稿格式导出，未在 CapCut 实测");
         expect(report.some((entry) => entry.code === "capcut-unverified")).toBe(true);
+    });
+});
+
+describe("C3 asset_manifest 交付追溯", () => {
+    test("保留既有字段并补充 shotId/slotId/storageKey/deliveryPath 与 delivery 清单", () => {
+        const adoptedProject: JianyingProject = {
+            ...project,
+            clips: project.clips.map((clip, index) => ({ ...clip, shotKey: `shot-${index + 1}`, shotNo: index + 1, sourceStartSec: 0, sourceDurationSec: clip.durationSec, sourceMediaDurationSec: clip.durationSec })),
+        };
+        const delivery = {
+            version: 1 as const,
+            projectId: "p1",
+            boardNodeId: "board",
+            generatedAt: "2026-12-25T00:00:00.000Z",
+            rows: adoptedProject.clips.map((clip, index) => ({
+                projectId: "p1",
+                boardNodeId: "board",
+                shotId: `shot-${index + 1}`,
+                shotNo: index + 1,
+                order: index,
+                nodeId: clip.nodeId,
+                slotId: `s${index + 1}-2`,
+                storageKey: clip.storageKey,
+                path: `00${index + 1}-镜.mp4`,
+                durationMs: clip.durationSec * 1000,
+                segments: [{ startMs: 0, endMs: clip.durationSec * 1000 }],
+            })),
+            problems: [],
+            sharedMedia: [],
+        };
+        const { files } = buildJianyingDraftPackage(adoptedProject, resourcePaths, "jianying", delivery);
+        const manifest = JSON.parse(files.find((file) => file.name === "asset_manifest.json")!.content);
+        expect(manifest.generatedBy).toBe("xhcy-canvas");
+        expect(manifest.assets[0]).toMatchObject({ index: 0, nodeId: "n1", packedPath: resourcePaths[0], shotId: "shot-1", slotId: "s1-2", storageKey: "video:aaa", deliveryPath: "001-镜.mp4" });
+        expect(manifest.delivery.rows).toHaveLength(2);
+        expect(JSON.stringify(manifest)).not.toContain("blob:");
     });
 });

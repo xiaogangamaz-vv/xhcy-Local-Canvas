@@ -199,7 +199,7 @@ describe("buildProjectFromFilmSequence", () => {
         ]);
         expect(project.clips[0].transitionAfter).toBe("fade-black");
         expect(project.clips[0].volume).toBe(0.5);
-        expect(project.missingReport).toEqual([{ key: "s3", no: 3, reason: "product-missing" }]);
+        expect(project.missingReport).toEqual([{ key: "s3", no: 3, reason: "product-missing", enabled: true }]);
         const codes = report.map((entry) => entry.code);
         expect(codes).toContain("missing-product");
         expect(codes).toContain("shot-disabled");
@@ -222,5 +222,32 @@ describe("buildProjectFromFilmSequence", () => {
         expect(project.clips.some((clip) => clip.shotKey === "s2")).toBe(false);
         expect(report.some((entry) => entry.code === "track-hidden" && entry.message.includes("第 2 镜"))).toBe(true);
         expect(report.some((entry) => entry.code === "track-muted")).toBe(true);
+    });
+});
+
+import { validateExportSourceRanges } from "./jianying-project";
+
+describe("A5 源区间越界检查", () => {
+    const board = (shots: StoryboardMirror["shots"]): CanvasNodeData => ({ id: "sb", type: CanvasNodeType.Text, title: "分镜表", position: { x: 0, y: 0 }, width: 320, height: 200, metadata: { storyboard: { version: 1, step: 4, confirmedSteps: [], shots } } });
+
+    test("5 秒素材搭配 12 秒分镜准确报镜号；0.5 倍速播放 10 秒允许；分割第二段源起点正确", () => {
+        const nodes = [board([{ id: "s1", no: 1, state: "video_done", title: "长镜", duration: 12, videoNodeId: "v1" }]),
+            videoNode("v1", "产物", 0, 0, { storageKey: "video:v1", durationMs: 5000, naturalWidth: 1280, naturalHeight: 720 })];
+        const { project, report } = buildProjectFromFilmSequence(assembleFilmSequence(nodes)!, nodes, "成片");
+        expect(report.some((e) => e.code === "source-out-of-range" && e.message.includes("第 1 镜"))).toBe(true);
+        expect(validateExportSourceRanges(project).some((e) => e.code === "source-out-of-range")).toBe(true);
+
+        const slowEdits: SequenceEdits = { version: 1, order: [], durationOverridesSec: { s1: 5 }, disabledShotKeys: [], transitions: {}, clipEdits: { s1: { speed: 0.5 } }, splits: { s1: [2] }, disabledSegments: [], trackStates: {}, detachedAudioShotKeys: [], textClips: [] };
+        const slowNodes = [board([{ id: "s1", no: 1, state: "video_done", title: "慢镜", duration: 5, videoNodeId: "v1" }]), nodes[1]];
+        const slow = buildProjectFromFilmSequence(assembleFilmSequence(slowNodes, slowEdits)!, slowNodes, "成片");
+        expect(slow.project.clips.map((c) => [c.sourceStartSec, c.sourceDurationSec, c.durationSec])).toEqual([[0, 2, 4], [2, 3, 6]]);
+        expect(validateExportSourceRanges(slow.project)).toEqual([]);
+    });
+
+    test("无实测时长明确报时长未核实，不假定源长", () => {
+        const nodes = [board([{ id: "s1", no: 1, state: "video_done", title: "镜", duration: 5, videoNodeId: "v1" }]),
+            videoNode("v1", "产物", 0, 0, { storageKey: "video:v1", naturalWidth: 1280, naturalHeight: 720 })];
+        const { project } = buildProjectFromFilmSequence(assembleFilmSequence(nodes)!, nodes, "成片");
+        expect(validateExportSourceRanges(project).some((e) => e.code === "source-duration-unverified" && e.message.includes("时长未核实"))).toBe(true);
     });
 });

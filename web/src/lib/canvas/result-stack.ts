@@ -166,3 +166,32 @@ export function stackPageTarget(node: CanvasNodeData, direction: -1 | 1): string
     const next = slots[(index + direction + slots.length) % slots.length];
     return next?.content ? next.id : slots.find((slot) => slot.content && slot.id !== primarySlotId(node))?.id;
 }
+
+/**
+ * 重开恢复（A2）：把每个槽位按 storageKey 重新解析的结果写回。resolved 里
+ * content=null 表示本地文件缺失：该槽置 error 并点名 storageKey，其余槽不受影响。
+ * 主槽位 ID 保持不变（不因回读顺序改选）；顶层镜像同步主槽的 content/storageKey/时长/尺寸。
+ * 未出现在 resolved 的槽位（外链/生成中无素材）原样保留。
+ */
+export function applyRehydratedSlots(node: CanvasNodeData, resolved: ReadonlyMap<string, string | null>): CanvasNodeData {
+    const kind = stackKindOf(node);
+    if (!kind || !resolved.size) return node;
+    const slots = stackSlots(node).map((slot) => {
+        if (!resolved.has(slot.id)) return slot;
+        const url = resolved.get(slot.id);
+        if (url) return { ...slot, content: url, status: slot.status === "loading" ? slot.status : ("success" as const), errorDetails: undefined };
+        return { ...slot, content: "", status: "error" as const, errorDetails: `本地文件缺失（${slot.storageKey || slot.id}），该候选无法播放或导出，其余候选不受影响` };
+    });
+    const primary = slots.find((slot) => slot.id === primarySlotId(node)) || slots[0];
+    const anyOk = slots.some((slot) => slot.content);
+    return {
+        ...node,
+        metadata: {
+            ...node.metadata,
+            ...slotsPatch(kind, slots),
+            ...mirrorPatch(kind, primary),
+            status: anyOk ? "success" : slots.some((slot) => slot.status === "loading") ? "loading" : "error",
+            errorDetails: primary && !primary.content && primary.status === "error" ? primary.errorDetails : undefined,
+        },
+    };
+}

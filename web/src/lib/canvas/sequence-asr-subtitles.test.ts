@@ -31,6 +31,8 @@ function shot(partial: Partial<SequenceShotClip> & { key: string; no: number }):
         productNodeId: `prod-${partial.key}`,
         productKind: "video",
         productMissing: false,
+        referenceImageMissing: false,
+        videoProductMissing: false,
         thumbnail: { kind: "video", nodeId: `prod-${partial.key}`, storageKey: `media:${partial.key}` },
         focusNodeId: `prod-${partial.key}`,
         durationSec,

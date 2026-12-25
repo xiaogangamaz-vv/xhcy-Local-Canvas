@@ -10,6 +10,30 @@ import { normalizeStoryboardShotDuration, normalizeStoryboardShotSize } from "./
 
 export type StoryboardShotState = "draft" | "ready" | "generating" | "image_done" | "video_done" | "failed";
 
+/**
+ * 人工采用版（C1）：绑定不可变的具体素材身份（节点 + 候选槽 + 存储键）。
+ * 与主槽（预览/切主）、任务状态、评分完全独立：切主、重做新版、评分都不得改写它，
+ * 只有用户在审片/清单里明确采用或换版（applyShotReview）才能变更。
+ */
+export type AdoptedTake = { nodeId: string; slotId?: string; storageKey: string };
+
+/** 连续性检查项（C2）：人工勾选记录，不做自动视觉审片。 */
+export const CONTINUITY_CHECK_IDS = ["costume", "screenDirection", "eyeline", "props", "weatherLight", "actionMatch"] as const;
+export type ContinuityCheckId = (typeof CONTINUITY_CHECK_IDS)[number];
+
+/**
+ * 每镜人工审片记录（C1/C2 权威来源：镜像 shot.review）。
+ * 写入纪律与 confirmedSteps 同口径：只有用户事件经 applyShotReview 写；
+ * Agent/改稿经后处理层时 review 一律继承旧镜、自填忽略（见 storyboard-postprocess），
+ * 程序不得自行确认采用。reshootReason 存在表示待补拍，原采用版保留不删。
+ */
+export type ShotReview = {
+    adopted?: AdoptedTake;
+    continuityNote?: string;
+    continuityChecks?: ContinuityCheckId[];
+    reshootReason?: string;
+};
+
 export type StoryboardShotMirror = {
     /** 镜头稳定 id：由后处理层分配/继承，改稿时不变（见 storyboard-postprocess）；早期镜像可缺省。 */
     id?: string;
@@ -68,6 +92,8 @@ export type StoryboardShotMirror = {
     audioNote?: string;
     imageNodeId?: string;
     videoNodeId?: string;
+    /** 人工采用/连续性/补拍记录（C1）；缺省 = 未审。校验白名单保留，后处理只继承不接受自填。 */
+    review?: ShotReview;
     state: StoryboardShotState;
 };
 
@@ -161,6 +187,29 @@ export function validateStoryboardMirror(value: unknown): StoryboardMirror | nul
         };
         return atmo.timeId || atmo.weatherId || atmo.lightingId ? atmo : undefined;
     };
+    // 人工审片记录消毒：adopted 三要素须为非空字符串（slotId 可缺），备注去空白，
+    // 检查项只保留词表内 id 并去重；全空则整字段丢弃（未审与空记录同义）。
+    const reviewOf = (field: unknown): ShotReview | undefined => {
+        if (!field || typeof field !== "object" || Array.isArray(field)) return undefined;
+        const rawReview = field as Record<string, unknown>;
+        const review: ShotReview = {};
+        const rawAdopted = rawReview.adopted;
+        if (rawAdopted && typeof rawAdopted === "object" && !Array.isArray(rawAdopted)) {
+            const adopted = rawAdopted as Record<string, unknown>;
+            if (typeof adopted.nodeId === "string" && adopted.nodeId && typeof adopted.storageKey === "string" && adopted.storageKey) {
+                review.adopted = { nodeId: adopted.nodeId, slotId: text(adopted.slotId), storageKey: adopted.storageKey };
+            }
+        }
+        const note = typeof rawReview.continuityNote === "string" ? rawReview.continuityNote.trim() : "";
+        if (note) review.continuityNote = note;
+        const reshoot = typeof rawReview.reshootReason === "string" ? rawReview.reshootReason.trim() : "";
+        if (reshoot) review.reshootReason = reshoot;
+        if (Array.isArray(rawReview.continuityChecks)) {
+            const checks = [...new Set(rawReview.continuityChecks.filter((item): item is ContinuityCheckId => (CONTINUITY_CHECK_IDS as readonly string[]).includes(item as string)))];
+            if (checks.length) review.continuityChecks = checks;
+        }
+        return Object.keys(review).length ? review : undefined;
+    };
     const shots: StoryboardShotMirror[] = [];
     for (const item of raw.shots) {
         if (!item || typeof item !== "object" || Array.isArray(item)) return null;
@@ -192,6 +241,7 @@ export function validateStoryboardMirror(value: unknown): StoryboardMirror | nul
             audioNote: text(shot.audioNote),
             imageNodeId: text(shot.imageNodeId),
             videoNodeId: text(shot.videoNodeId),
+            review: reviewOf(shot.review),
             state: (shot.state as StoryboardShotState | undefined) || "draft",
         });
     }
@@ -257,4 +307,64 @@ export function applyStoryboardStepConfirmation<N extends { id: string; metadata
     const copy = [...nodes];
     copy[index] = { ...node, metadata: { ...node.metadata, storyboard: next } };
     return copy;
+}
+
+export type ShotReviewEditResult<N> = { nodes: N[]; error?: string };
+
+/**
+ * 人工审片记录的唯一写入 API（用户事件专用，Agent 不得调用，与 confirmedSteps 同纪律）：
+ * patch 逐字段合并，字段给 null 表示清除该字段（adopted=null 撤销采用、reshootReason=null 取消补拍）；
+ * 未给的字段原样保留。采用版校验素材身份真实存在：节点在画布上、给了 slotId 时该槽存在
+ * 且存储键与记录一致、没给 slotId 时节点主存储键一致——对不上显形拒绝，不写假采用。
+ * 镜头须有稳定 id（无 id 的早期镜头先经后处理补 id 再审片，避免按镜号串记录）。
+ */
+export function applyShotReview<N extends { id: string; metadata?: { storyboard?: unknown; storageKey?: string; videos?: { id: string; storageKey?: string }[] } | null }>(
+    nodes: readonly N[],
+    boardNodeId: string,
+    shotId: string,
+    patch: { adopted?: AdoptedTake | null; continuityNote?: string | null; continuityChecks?: ContinuityCheckId[] | null; reshootReason?: string | null },
+): ShotReviewEditResult<N> {
+    const index = (nodes || []).findIndex((node) => node?.id === boardNodeId);
+    if (index < 0) return { nodes: nodes as N[], error: "分镜表节点不存在，无法记录审片结果" };
+    const mirror = readNodeStoryboardMirror(nodes[index]);
+    if (!mirror) return { nodes: nodes as N[], error: "分镜表镜像无效，无法记录审片结果" };
+    const shotIndex = mirror.shots.findIndex((shot) => shot.id === shotId);
+    if (shotIndex < 0) return { nodes: nodes as N[], error: "镜头不存在或缺少稳定 id（可能已被删除），请刷新后重试" };
+    if (patch.adopted) {
+        const target = (nodes || []).find((node) => node?.id === patch.adopted!.nodeId);
+        if (!target) return { nodes: nodes as N[], error: `采用的素材节点不存在：${patch.adopted.nodeId}` };
+        if (patch.adopted.slotId) {
+            const slot = target.metadata?.videos?.find((item) => item.id === patch.adopted!.slotId);
+            if (!slot) return { nodes: nodes as N[], error: `采用的候选槽不存在：${patch.adopted.slotId}` };
+            if (slot.storageKey !== patch.adopted.storageKey) return { nodes: nodes as N[], error: "采用记录的存储键与候选槽不一致，已拒绝写入" };
+        } else if (target.metadata?.storageKey !== patch.adopted.storageKey) {
+            return { nodes: nodes as N[], error: "采用记录的存储键与节点素材不一致，已拒绝写入" };
+        }
+    }
+    const shot = mirror.shots[shotIndex];
+    const review: ShotReview = { ...shot.review };
+    if (patch.adopted !== undefined) {
+        if (patch.adopted) review.adopted = { ...patch.adopted };
+        else delete review.adopted;
+    }
+    if (patch.continuityNote !== undefined) {
+        const note = patch.continuityNote?.trim();
+        if (note) review.continuityNote = note;
+        else delete review.continuityNote;
+    }
+    if (patch.reshootReason !== undefined) {
+        const reason = patch.reshootReason?.trim();
+        if (reason) review.reshootReason = reason;
+        else delete review.reshootReason;
+    }
+    if (patch.continuityChecks !== undefined) {
+        const checks = patch.continuityChecks ? [...new Set(patch.continuityChecks.filter((item) => (CONTINUITY_CHECK_IDS as readonly string[]).includes(item)))] : [];
+        if (checks.length) review.continuityChecks = checks;
+        else delete review.continuityChecks;
+    }
+    const nextShots = mirror.shots.map((item, i) => (i === shotIndex ? { ...item, review: Object.keys(review).length ? review : undefined } : item));
+    const nextMirror = validateStoryboardMirror({ ...mirror, shots: nextShots }) ?? mirror;
+    const copy = [...nodes];
+    copy[index] = { ...nodes[index], metadata: { ...nodes[index].metadata, storyboard: nextMirror } };
+    return { nodes: copy };
 }
