@@ -25,7 +25,9 @@
 
 ## 🧡 赞助与支持
 
-感谢 [ai.xhcyai.org](https://ai.xhcyai.org) 赞助了本项目！ai.xhcyai.org 是专注 AI 图片/视频生成的 API 中转站，星火画布已预置接入：打开配置填入 API Key 即可使用，模型列表自动同步，无需自己找渠道、不用填 Base URL。图片、视频、音频、文本模型一套接口通吃，按量付费、无月费（NB3 生图 ¥0.16/张起、Kling 视频 ¥1.40/秒起，价格以[模型广场](https://ai.xhcyai.org/models)公示为准）。通过[注册链接](https://ai.xhcyai.org)开通即可开用，费用在 ai.xhcyai.org 账户里统一结算。
+<table><tr><td><a href="https://ai.xhcyai.org"><img src="https://ai.xhcyai.org/brand/xhcy-logo-512.png" width="56" alt="ai.xhcyai.org logo"></a></td><td><a href="https://ai.xhcyai.org"><strong>ai.xhcyai.org</strong></a></td></tr></table>
+
+感谢 [ai.xhcyai.org](https://ai.xhcyai.org) 赞助了本项目！ai.xhcyai.org 是专注 AI 图片/视频生成的 API 中转站，星火画布已预置接入：打开配置填入 API Key 即可使用，模型列表自动同步，无需自己找渠道、不用填 Base URL。图片、视频、音频、文本模型一套接口通吃，按量付费、无月费（NB3 生图 ¥0.16/张起、MiniMax H3 视频低至 ¥0.06/秒，价格以[模型广场](https://ai.xhcyai.org/models)公示为准）。无需部署 GPU，直接在网站生图、生视频。通过[注册链接](https://ai.xhcyai.org)开通即可开用，费用在 ai.xhcyai.org 账户里统一结算。
 
 优惠活动以 ai.xhcyai.org 站内公告为准。
 <!-- 优惠活动占位：活动名称/折扣或赠额/适用模型/起止时间待确认后填入此处，确认前不写具体数字。 -->

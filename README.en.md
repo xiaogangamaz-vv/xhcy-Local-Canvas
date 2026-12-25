@@ -25,7 +25,9 @@ Models come through the preset [ai.xhcyai.org](https://ai.xhcyai.org) relay: no 
 
 ## 🧡 Sponsors
 
-Thanks to [ai.xhcyai.org](https://ai.xhcyai.org) for sponsoring this project! ai.xhcyai.org is an API relay focused on AI image and video generation, and Xinghuo Canvas comes preset for it: open Settings, enter an API key, and you are ready — the model list syncs automatically, with no provider hunting and no Base URL to fill in. Image, video, audio, and text models all run through one interface, pay-as-you-go with no monthly fee (NB3 images from ¥0.16 each, Kling video from ¥1.40/second; prices subject to the [model plaza](https://ai.xhcyai.org/models) listings). Sign up via the [registration link](https://ai.xhcyai.org) to get started, with billing settled in your ai.xhcyai.org account.
+<table><tr><td><a href="https://ai.xhcyai.org"><img src="https://ai.xhcyai.org/brand/xhcy-logo-512.png" width="56" alt="ai.xhcyai.org logo"></a></td><td><a href="https://ai.xhcyai.org"><strong>ai.xhcyai.org</strong></a></td></tr></table>
+
+Thanks to [ai.xhcyai.org](https://ai.xhcyai.org) for sponsoring this project! ai.xhcyai.org is an API relay focused on AI image and video generation, and Xinghuo Canvas comes preset for it: open Settings, enter an API key, and you are ready — the model list syncs automatically, with no provider hunting and no Base URL to fill in. Image, video, audio, and text models all run through one interface, pay-as-you-go with no monthly fee (NB3 images from ¥0.16 each, MiniMax H3 video from ¥0.06/second; prices subject to the [model plaza](https://ai.xhcyai.org/models) listings). No GPU deployment needed — generate images and videos directly on the website. Sign up via the [registration link](https://ai.xhcyai.org) to get started, with billing settled in your ai.xhcyai.org account.
 
 Promotions follow the announcements on ai.xhcyai.org.
 <!-- Promotion placeholder: campaign name / discount or credit / eligible models / dates to be filled in once confirmed; no specific figures until then. -->
